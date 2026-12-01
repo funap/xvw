@@ -329,11 +329,13 @@ impl DiffView {
         let appearance = cx.global::<Appearance>().clone();
         let left_view = cx.new(|cx| {
             HexView::new(left_editor.clone(), window, cx)
+                .with_diff_pane(true)
                 .font_family(appearance.font_family.clone())
                 .font_size(px(appearance.font_size))
         });
         let right_view = cx.new(|cx| {
             HexView::new(right_editor.clone(), window, cx)
+                .with_diff_pane(true)
                 .font_family(appearance.font_family.clone())
                 .font_size(px(appearance.font_size))
         });

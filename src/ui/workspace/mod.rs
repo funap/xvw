@@ -562,7 +562,7 @@ impl Workspace {
         let mut has_any_editor = self.effective_editor_view(cx).is_some();
         for group in &all_groups {
             for tab in group.read(cx).tabs() {
-                if !can_compare_open_files && tab.path(cx).is_some() {
+                if !can_compare_open_files && tab.path(cx).is_some_and(|p| p.is_absolute()) {
                     can_compare_open_files = true;
                 }
                 if !has_any_editor && tab.content.downcast::<Entity<EditorView>>().is_some() {
@@ -577,8 +577,8 @@ impl Workspace {
             }
         }
         let can_compare_visible_panes = if all_groups.len() >= 2 {
-            let g0_path = all_groups[0].read(cx).active_tab().and_then(|t| t.path(cx));
-            let g1_path = all_groups[1].read(cx).active_tab().and_then(|t| t.path(cx));
+            let g0_path = all_groups[0].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
+            let g1_path = all_groups[1].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
             matches!((g0_path, g1_path), (Some(left), Some(right)) if left != right)
         } else {
             false

@@ -72,6 +72,10 @@ pub enum MenuItemDef {
         is_checked: Option<StatePredicate>,
         os_action: Option<OsAction>,
     },
+    /// Non-actionable disabled menu placeholder (shown in menus, omitted from the Command Palette).
+    Placeholder {
+        label: SharedString,
+    },
     Submenu {
         label: SharedString,
         items: Vec<MenuItemDef>,
@@ -133,6 +137,10 @@ impl MenuItemDef {
         }
     }
 
+    pub fn placeholder(label: impl Into<SharedString>) -> Self {
+        Self::Placeholder { label: label.into() }
+    }
+
     pub fn submenu(label: impl Into<SharedString>, items: Vec<MenuItemDef>) -> Self {
         Self::Submenu { label: label.into(), items }
     }
@@ -155,6 +163,13 @@ impl MenuItemDef {
                 os_action: *os_action,
                 checked: is_checked.as_ref().is_some_and(|f| f(state)),
                 disabled: is_enabled.is_some_and(|f| !f(state)),
+            },
+            MenuItemDef::Placeholder { label } => MenuItem::Action {
+                name: label.clone(),
+                action: Box::new(gpui_kit::NoAction),
+                os_action: None,
+                checked: false,
+                disabled: true,
             },
             MenuItemDef::Submenu { label, items } => MenuItem::submenu(Menu {
                 name: label.clone(),
@@ -181,6 +196,7 @@ impl MenuItemDef {
                     menu.menu_with_disabled(label.clone(), (action)(), disabled)
                 }
             }
+            MenuItemDef::Placeholder { label } => menu.menu_with_disabled(label.clone(), Box::new(gpui_kit::NoAction), true),
             MenuItemDef::Submenu { label, items } => {
                 let sub_items = items.clone();
                 let state_copy = *state;
@@ -254,6 +270,7 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("Edit", "as Hex Dump") | ("Edit > Copy As", "as Hex Dump") => Some("⇧⌘C"),
             ("Edit", "Select All") => Some("⌘A"),
             ("Edit", "Find") => Some("⌘F"),
+            ("Edit", "Replace...") => Some("⌥⌘F"),
             ("Edit", "Find in File (Scan All)") => Some("⇧⌘F"),
             ("Edit", "Find Next") | ("Go", "Find Next") => Some("⌘G"),
             ("Edit", "Find Previous") | ("Go", "Find Previous") => Some("⇧⌘G"),
@@ -268,6 +285,9 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("View", "Focus Active Editor") => Some("Esc"),
             ("View", "Command Palette...") => Some("⇧⌘P"),
             ("View", "Search") => Some("⇧⌘F"),
+            ("View", "Zoom In") => Some("⌘+"),
+            ("View", "Zoom Out") => Some("⌘-"),
+            ("View", "Reset Zoom") => Some("⌘0"),
             ("View", "Break Line")
             | ("View", "Add Line Break")
             | ("Edit", "Break Line")
@@ -294,8 +314,11 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             | ("Edit > Custom Line Breaks", "Reset Breaks in Selection")
             | ("View > Custom Line Breaks", "Reset Breaks in Selection") => Some("⇧Enter"),
             ("Go", "Go to Address...") => Some("⌘L"),
+            ("Go", "Navigate Back") => Some("⌃-"),
+            ("Go", "Navigate Forward") => Some("⌃⇧-"),
             ("Go", "Go to Beginning") | ("Go", "Beginning of File") => Some("⌘Home"),
             ("Go", "Go to End") | ("Go", "End of File") => Some("⌘End"),
+            ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
             ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
             ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("⇧F3"),
             ("Analysis", "Load Definition...") => Some("⇧⌘K"),
@@ -335,6 +358,7 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("Edit", "as Hex Dump") | ("Edit > Copy As", "as Hex Dump") => Some("Ctrl+Shift+C"),
             ("Edit", "Select All") => Some("Ctrl+A"),
             ("Edit", "Find") => Some("Ctrl+F"),
+            ("Edit", "Replace...") => Some("Ctrl+H"),
             ("Edit", "Find in File (Scan All)") => Some("Ctrl+Shift+F"),
             ("Edit", "Find Next") | ("Go", "Find Next") => Some("F3"),
             ("Edit", "Find Previous") | ("Go", "Find Previous") => Some("Shift+F3"),
@@ -349,6 +373,9 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("View", "Focus Active Editor") => Some("Esc"),
             ("View", "Command Palette...") => Some("Ctrl+Shift+P"),
             ("View", "Search") => Some("Ctrl+Shift+F"),
+            ("View", "Zoom In") => Some("Ctrl++"),
+            ("View", "Zoom Out") => Some("Ctrl+-"),
+            ("View", "Reset Zoom") => Some("Ctrl+0"),
             ("View", "Break Line")
             | ("View", "Add Line Break")
             | ("Edit", "Break Line")
@@ -375,8 +402,11 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             | ("Edit > Custom Line Breaks", "Reset Breaks in Selection")
             | ("View > Custom Line Breaks", "Reset Breaks in Selection") => Some("Shift+Enter"),
             ("Go", "Go to Address...") => Some("Ctrl+L"),
+            ("Go", "Navigate Back") => Some("Alt+Left"),
+            ("Go", "Navigate Forward") => Some("Alt+Right"),
             ("Go", "Go to Beginning") | ("Go", "Beginning of File") => Some("Ctrl+Home"),
             ("Go", "Go to End") | ("Go", "End of File") => Some("Ctrl+End"),
+            ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
             ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
             ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("Shift+F3"),
             ("Analysis", "Load Definition...") => Some("Ctrl+Shift+K"),
@@ -425,7 +455,7 @@ fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], 
                 };
                 collect_items_into(category, &next_prefix, items, out);
             }
-            MenuItemDef::Separator => {}
+            MenuItemDef::Placeholder { .. } | MenuItemDef::Separator => {}
         }
     }
 }
@@ -481,7 +511,7 @@ fn store_last_menu_state(state: MenuEditorState) {
     *guard = Some(state);
 }
 
-fn load_last_menu_state() -> MenuEditorState {
+pub(crate) fn last_menu_state() -> MenuEditorState {
     let guard = LAST_MENU_STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.unwrap_or_default()
 }
@@ -494,7 +524,7 @@ pub fn update_application_menus_with_state(state: &MenuEditorState, cx: &gpui_ki
 
 /// Refreshes the system menu bar (e.g. during startup or scratchpad list updates) while preserving the last known editor state.
 pub fn update_application_menus(cx: &gpui_kit::App) {
-    let state = load_last_menu_state();
+    let state = last_menu_state();
     cx.set_menus(build_native_menus(&state, cfg!(target_os = "macos")));
 }
 
@@ -941,9 +971,7 @@ fn build_scratch_menu() -> MenuDef {
     let recent_scratches = crate::service::ScratchService::list_scratches();
     let mut recent_items = Vec::new();
     if recent_scratches.is_empty() {
-        recent_items.push(MenuItemDef::action_with_condition("No Recent Scratches", crate::actions::NewScratchpad, |_| {
-            false
-        }));
+        recent_items.push(MenuItemDef::placeholder("No Recent Scratches"));
     } else {
         for entry in recent_scratches.into_iter().take(15) {
             let label = if entry.title != entry.filename {
@@ -2000,7 +2028,57 @@ mod tests {
             ..Default::default()
         };
         super::store_last_menu_state(state);
-        assert_eq!(super::load_last_menu_state(), state);
+        assert_eq!(super::last_menu_state(), state);
+    }
+
+    #[test]
+    fn test_command_palette_omits_placeholders_and_includes_shortcuts() {
+        let menus = vec![super::MenuDef {
+            name: "Scratch",
+            items: vec![
+                MenuItemDef::action("New Scratchpad", crate::actions::NewScratchpad),
+                MenuItemDef::submenu("Recent Scratches", vec![MenuItemDef::placeholder("No Recent Scratches")]),
+            ],
+        }];
+        let commands = super::collect_palette_commands(&menus);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].title, "Scratch: New Scratchpad");
+
+        // Verify real application menus never expose "No Recent Scratches" in the Command Palette
+        let app_commands = super::collect_palette_commands(&application_menus());
+        assert!(
+            !app_commands.iter().any(|c| c.label.as_ref() == "No Recent Scratches"),
+            "Placeholder entries must not appear in Command Palette"
+        );
+
+        let find_shortcut = |title: &str| {
+            app_commands
+                .iter()
+                .find(|c| c.title == title)
+                .unwrap_or_else(|| panic!("missing command {title}"))
+                .shortcut
+                .as_deref()
+        };
+
+        assert_eq!(find_shortcut("Go: Switch Hex / ASCII Column"), Some("Tab"));
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(find_shortcut("Edit: Replace..."), Some("⌥⌘F"));
+            assert_eq!(find_shortcut("View: Zoom In"), Some("⌘+"));
+            assert_eq!(find_shortcut("View: Zoom Out"), Some("⌘-"));
+            assert_eq!(find_shortcut("View: Reset Zoom"), Some("⌘0"));
+            assert_eq!(find_shortcut("Go: Navigate Back"), Some("⌃-"));
+            assert_eq!(find_shortcut("Go: Navigate Forward"), Some("⌃⇧-"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(find_shortcut("Edit: Replace..."), Some("Ctrl+H"));
+            assert_eq!(find_shortcut("View: Zoom In"), Some("Ctrl++"));
+            assert_eq!(find_shortcut("View: Zoom Out"), Some("Ctrl+-"));
+            assert_eq!(find_shortcut("View: Reset Zoom"), Some("Ctrl+0"));
+            assert_eq!(find_shortcut("Go: Navigate Back"), Some("Alt+Left"));
+            assert_eq!(find_shortcut("Go: Navigate Forward"), Some("Alt+Right"));
+        }
     }
 
     #[test]

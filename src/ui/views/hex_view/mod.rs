@@ -75,6 +75,7 @@ pub struct HexView {
     show_offset: bool,
     show_header: bool,
     show_ascii: bool,
+    pub(super) is_diff_pane: bool,
     encoding: Encoding,
     radix: DisplayRadix,
     group_size: ByteGroupSize,
@@ -301,6 +302,7 @@ impl HexView {
             show_offset: true,
             show_header: true,
             show_ascii: true,
+            is_diff_pane: false,
             encoding,
             radix,
             group_size,
@@ -1147,6 +1149,11 @@ impl HexView {
 
     pub fn with_ascii(mut self, show: bool) -> Self {
         self.show_ascii = show;
+        self
+    }
+
+    pub fn with_diff_pane(mut self, is_diff_pane: bool) -> Self {
+        self.is_diff_pane = is_diff_pane;
         self
     }
 

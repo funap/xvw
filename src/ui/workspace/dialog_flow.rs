@@ -220,6 +220,7 @@ impl Workspace {
         for group in self.pane_tree.read(cx).all_groups() {
             for tab in group.read(cx).tabs() {
                 if let Some(p) = tab.path(cx)
+                    && p.is_absolute()
                     && !open_paths.contains(&p)
                 {
                     open_paths.push(p);
@@ -230,7 +231,8 @@ impl Workspace {
         if open_paths.len() >= 2 {
             let active_path = self.active_editor(cx).and_then(|ed| {
                 let doc = ed.read(cx).document.read().ok()?;
-                Some(doc.path().to_path_buf())
+                let p = doc.path().to_path_buf();
+                p.is_absolute().then_some(p)
             });
 
             let (left, right) = if let Some(active_p) = active_path {
@@ -283,8 +285,8 @@ impl Workspace {
     pub(crate) fn on_action_compare_visible_panes(&mut self, _: &CompareVisiblePanes, window: &mut Window, cx: &mut Context<Self>) {
         let groups = self.pane_tree.read(cx).all_groups();
         if groups.len() >= 2 {
-            let g0_path = groups[0].read(cx).active_tab().and_then(|t| t.path(cx));
-            let g1_path = groups[1].read(cx).active_tab().and_then(|t| t.path(cx));
+            let g0_path = groups[0].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
+            let g1_path = groups[1].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
             if let (Some(left), Some(right)) = (g0_path, g1_path)
                 && left != right
             {

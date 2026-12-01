@@ -223,6 +223,8 @@ impl TableDelegate for ZlibTableDelegate {
             .map(|label| label.to_string())
             .unwrap_or_default();
 
+        let preview_empty = preview_value.is_empty();
+
         menu.action_context(self.focus_handle.clone())
             .menu_with_icon(
                 "Decompress to New Document",
@@ -231,7 +233,7 @@ impl TableDelegate for ZlibTableDelegate {
             )
             .separator()
             .menu_with_icon("Copy Address", IconName::Hash, Box::new(CopyAddress { value: offset_value }))
-            .menu_with_icon("Copy Preview", IconName::Copy, Box::new(CopyPreview { value: preview_value }))
+            .menu_with_icon_and_disabled("Copy Preview", IconName::Copy, Box::new(CopyPreview { value: preview_value }), preview_empty)
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
