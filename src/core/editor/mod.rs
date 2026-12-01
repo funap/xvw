@@ -88,8 +88,16 @@ impl<'a> BookmarkSessionRef<'a> {
         self.guard.metadata.bookmarks.is_item_hidden(item)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.guard.metadata.bookmarks.is_empty()
+    }
+
     pub fn is_hide_unbookmarked(&self) -> bool {
         self.guard.metadata.bookmarks.is_hide_unbookmarked()
+    }
+
+    pub fn has_any_visibility_filter(&self) -> bool {
+        self.guard.metadata.bookmarks.has_any_visibility_filter()
     }
 }
 
@@ -274,6 +282,10 @@ impl<'a> CustomLayoutSessionRef<'a> {
 
     pub fn empty_lines_at(&self, offset: usize) -> usize {
         self.guard.metadata.custom_layout.empty_lines_at(offset)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.guard.metadata.custom_layout.is_empty()
     }
 
     pub fn count(&self, folded_count: usize) -> usize {

@@ -1587,7 +1587,7 @@ impl Render for HexView {
                         let view_ref = view.read(cx);
                         let can_copy = view_ref.copy_range(cx).is_some();
                         let has_structure = ed.ksy_definition().is_some() || ed.parse_result().is_some();
-                        let is_struct_mode = ed.structure.show_inline_structure_view && ed.parse_result().is_some();
+                        let can_switch_column = view_ref.can_switch_edit_column(cx);
                         (
                             ed.is_read_only(),
                             ed.can_undo(),
@@ -1595,7 +1595,7 @@ impl Render for HexView {
                             ed.has_selection(),
                             can_copy,
                             has_structure,
-                            view_ref.show_ascii && !is_struct_mode,
+                            can_switch_column,
                         )
                     };
                     menu.action_context(focus_handle.clone())

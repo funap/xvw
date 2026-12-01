@@ -1167,6 +1167,13 @@ impl HexView {
         cx.notify();
     }
 
+    /// Returns whether switching between the Hex and ASCII edit columns is currently available.
+    pub fn can_switch_edit_column(&self, cx: &App) -> bool {
+        let ed = self.editor.read(cx);
+        let is_struct_mode = ed.structure.show_inline_structure_view && ed.parse_result().is_some();
+        self.show_ascii && !is_struct_mode
+    }
+
     pub fn set_encoding(&mut self, encoding: Encoding, cx: &mut Context<Self>) {
         self.encoding = encoding;
         cx.notify();

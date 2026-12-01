@@ -706,6 +706,11 @@ impl DiffView {
         format!("Diff: {left_name} ↔ {right_name}")
     }
 
+    /// Returns `true` when the latest diff result contains at least one differing chunk.
+    pub fn has_differences(&self) -> bool {
+        self.diff_result.as_ref().is_some_and(|result| modified_chunk_count(result) > 0)
+    }
+
     /// Returns the current text encoding used by both diff panes.
     pub fn encoding(&self) -> Encoding {
         self.encoding
