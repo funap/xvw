@@ -429,6 +429,7 @@ impl Render for StatusBar {
             .on_action(cx.listener(Self::on_copy_status_text))
             .w_full()
             .context_menu(move |menu, window, cx| {
+                let menu = menu.action_context(status_focus_handle.clone());
                 let menu = if has_editor {
                     menu.menu_with_icon("Find...", IconName::Search, Box::new(ToggleSearch))
                         .menu_with_check("Read-only", is_read_only, Box::new(ToggleReadOnly))

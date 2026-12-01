@@ -75,6 +75,7 @@ pub struct HexView {
     show_offset: bool,
     show_header: bool,
     show_ascii: bool,
+    pub(super) is_diff_pane: bool,
     encoding: Encoding,
     radix: DisplayRadix,
     group_size: ByteGroupSize,
@@ -301,6 +302,7 @@ impl HexView {
             show_offset: true,
             show_header: true,
             show_ascii: true,
+            is_diff_pane: false,
             encoding,
             radix,
             group_size,
@@ -1150,6 +1152,11 @@ impl HexView {
         self
     }
 
+    pub fn with_diff_pane(mut self, is_diff_pane: bool) -> Self {
+        self.is_diff_pane = is_diff_pane;
+        self
+    }
+
     pub fn set_show_offset(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_offset = show;
         self.cursor_reveal_pending = true;
@@ -1165,6 +1172,13 @@ impl HexView {
         self.show_ascii = show;
         self.cursor_reveal_pending = true;
         cx.notify();
+    }
+
+    /// Returns whether switching between the Hex and ASCII edit columns is currently available.
+    pub fn can_switch_edit_column(&self, cx: &App) -> bool {
+        let ed = self.editor.read(cx);
+        let is_struct_mode = ed.structure.show_inline_structure_view && ed.parse_result().is_some();
+        self.show_ascii && !is_struct_mode
     }
 
     pub fn set_encoding(&mut self, encoding: Encoding, cx: &mut Context<Self>) {

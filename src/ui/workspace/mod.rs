@@ -444,6 +444,12 @@ impl Workspace {
         })
         .detach();
 
+        let file_tree = left_panel.read(cx).file_tree.clone();
+        cx.observe(&file_tree, |this, _, cx| {
+            this.sync_native_menus(cx);
+        })
+        .detach();
+
         let workspace = Self {
             pane_tree,
             title_bar,
@@ -548,7 +554,35 @@ impl Workspace {
         let has_scratch = self.active_scratchpad(cx).is_some();
         let active_diff = self.active_diff_view(cx);
         let has_diff = active_diff.is_some();
+        let has_open_folder = self.left_panel.read(cx).file_tree.read(cx).root_path().is_some();
         let is_insert_mode = crate::app_state::InsertModeState::is_enabled(cx);
+
+        let all_groups = self.pane_tree.read(cx).all_groups();
+        let mut can_compare_open_files = false;
+        let mut has_any_editor = self.effective_editor_view(cx).is_some();
+        for group in &all_groups {
+            for tab in group.read(cx).tabs() {
+                if !can_compare_open_files && tab.path(cx).is_some_and(|p| p.is_absolute()) {
+                    can_compare_open_files = true;
+                }
+                if !has_any_editor && tab.content.downcast::<Entity<EditorView>>().is_some() {
+                    has_any_editor = true;
+                }
+                if can_compare_open_files && has_any_editor {
+                    break;
+                }
+            }
+            if can_compare_open_files && has_any_editor {
+                break;
+            }
+        }
+        let can_compare_visible_panes = if all_groups.len() >= 2 {
+            let g0_path = all_groups[0].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
+            let g1_path = all_groups[1].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
+            matches!((g0_path, g1_path), (Some(left), Some(right)) if left != right)
+        } else {
+            false
+        };
 
         let (has_tab, can_close_others, can_close_right, has_saved) = if let Some(group) = self.pane_tree.read(cx).active_group(cx) {
             let g = group.read(cx);
@@ -564,25 +598,66 @@ impl Workspace {
 
         if let Some(editor) = self.active_editor(cx) {
             let ed = editor.read(cx);
+            let (has_file_path, has_non_empty_doc) = ed
+                .document
+                .read()
+                .map(|doc| (doc.path().is_absolute(), !doc.is_empty()))
+                .unwrap_or((false, false));
             let is_ro = ed.is_read_only();
             let can_u = !is_ro && ed.can_undo();
             let can_r = !is_ro && ed.can_redo();
             let has_sel = ed.has_selection();
-            let can_copy = if let Some(editor_view) = self.active_editor_view(cx) {
-                editor_view.read(cx).hex_view().read(cx).copy_range(cx).is_some()
+            let (can_copy, can_switch_column) = if let Some(editor_view) = self.active_editor_view(cx) {
+                let hex_view = editor_view.read(cx).hex_view();
+                let hv = hex_view.read(cx);
+                (hv.copy_range(cx).is_some(), hv.can_switch_edit_column(cx))
             } else {
-                has_sel
+                (has_sel, true)
             };
+            let has_search_query = !ed.find_state.query.is_empty() || !ed.search_state.query.is_empty();
+            let can_navigate_back = ed.nav_history.can_go_back();
+            let can_navigate_forward = ed.nav_history.can_go_forward();
+            let (has_bookmarks, has_bookmark_filter, hide_unbookmarked) = {
+                let bookmarks = ed.bookmarks();
+                (!bookmarks.is_empty(), bookmarks.has_any_visibility_filter(), bookmarks.is_hide_unbookmarked())
+            };
+            let can_unfold_bookmark_at_cursor = ed.is_folded(ed.cursor.offset);
+            let (has_custom_layout, can_remove_break_backward, can_remove_break_forward) = {
+                let layout = ed.custom_layout();
+                let offset = ed.cursor.offset;
+                (!layout.is_empty(), offset > 0 && layout.has_break(offset - 1), layout.has_break(offset))
+            };
+            let has_structure_result = ed.parse_result().is_some();
+            let has_structure = ed.ksy_definition().is_some() || has_structure_result;
             MenuEditorState {
                 has_doc: true,
                 has_tab,
-                has_diff,
+                has_diff: false,
+                has_any_editor: true,
+                has_open_folder,
+                has_file_path,
+                has_non_empty_doc,
                 is_read_only: is_ro,
                 is_insert_mode,
                 can_undo: can_u,
                 can_redo: can_r,
                 has_selection: has_sel,
                 can_copy,
+                has_search_query,
+                can_switch_column,
+                can_navigate_back,
+                can_navigate_forward,
+                has_bookmarks,
+                has_bookmark_filter,
+                can_unfold_bookmark_at_cursor,
+                has_custom_layout,
+                can_remove_break_backward,
+                can_remove_break_forward,
+                has_structure,
+                has_structure_result,
+                can_compare_open_files,
+                can_compare_visible_panes,
+                has_diff_differences: false,
                 can_close_others,
                 can_close_right,
                 has_saved,
@@ -596,29 +671,47 @@ impl Workspace {
                     crate::core::radix::ByteOrder::LittleEndian
                 }),
                 inline_structure_view: ed.structure.show_inline_structure_view,
-                hide_unbookmarked: ed.bookmarks().is_hide_unbookmarked(),
+                hide_unbookmarked,
             }
         } else if let Some(diff) = active_diff {
-            let (side_editor, side_hex_view, diff_encoding) = {
+            let (side_editor, side_hex_view, diff_encoding, has_diff_differences) = {
                 let d = diff.read(cx);
-                (d.active_side_editor(), d.active_side_hex_view(), d.encoding())
+                (d.active_side_editor(), d.active_side_hex_view(), d.encoding(), d.has_differences())
             };
             let ed = side_editor.read(cx);
+            let (has_file_path, has_non_empty_doc) = ed
+                .document
+                .read()
+                .map(|doc| (doc.path().is_absolute(), !doc.is_empty()))
+                .unwrap_or((false, false));
             let is_ro = ed.is_read_only();
             let can_u = !is_ro && ed.can_undo();
             let can_r = !is_ro && ed.can_redo();
             let has_sel = ed.has_selection();
-            let can_copy = side_hex_view.read(cx).copy_range(cx).is_some();
+            let (can_copy, can_switch_column) = {
+                let hv = side_hex_view.read(cx);
+                (hv.copy_range(cx).is_some(), hv.can_switch_edit_column(cx))
+            };
+            let has_search_query = !ed.find_state.query.is_empty();
             MenuEditorState {
-                has_doc: true,
+                has_doc: false,
                 has_tab,
-                has_diff,
+                has_diff: true,
+                has_any_editor,
+                has_open_folder,
+                has_file_path,
+                has_non_empty_doc,
                 is_read_only: is_ro,
                 is_insert_mode,
                 can_undo: can_u,
                 can_redo: can_r,
                 has_selection: has_sel,
                 can_copy,
+                has_search_query,
+                can_switch_column,
+                can_compare_open_files,
+                can_compare_visible_panes,
+                has_diff_differences,
                 can_close_others,
                 can_close_right,
                 has_saved,
@@ -637,8 +730,12 @@ impl Workspace {
             MenuEditorState {
                 has_tab,
                 has_diff,
+                has_any_editor,
+                has_open_folder,
                 is_read_only: true,
                 is_insert_mode,
+                can_compare_open_files,
+                can_compare_visible_panes,
                 can_close_others,
                 can_close_right,
                 has_saved,

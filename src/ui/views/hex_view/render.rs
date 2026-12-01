@@ -1582,112 +1582,394 @@ impl Render for HexView {
                 let editor = self.editor.clone();
                 let view = view.clone();
                 move |menu, window, cx| {
-                    let (is_read_only, can_undo, can_redo, has_selection, can_copy, has_structure, can_switch_column) = {
+                    let state = {
                         let ed = editor.read(cx);
                         let view_ref = view.read(cx);
-                        let can_copy = view_ref.copy_range(cx).is_some();
-                        let has_structure = ed.ksy_definition().is_some() || ed.parse_result().is_some();
-                        let is_struct_mode = ed.structure.show_inline_structure_view && ed.parse_result().is_some();
-                        (
-                            ed.is_read_only(),
-                            ed.can_undo(),
-                            ed.can_redo(),
-                            ed.has_selection(),
-                            can_copy,
-                            has_structure,
-                            view_ref.show_ascii && !is_struct_mode,
-                        )
+                        let (has_bookmarks, has_bookmark_filter, hide_unbookmarked) = {
+                            let bookmarks = ed.bookmarks();
+                            (!bookmarks.is_empty(), bookmarks.has_any_visibility_filter(), bookmarks.is_hide_unbookmarked())
+                        };
+                        HexContextMenuState {
+                            is_diff_pane: view_ref.is_diff_pane,
+                            is_read_only: ed.is_read_only(),
+                            can_undo: ed.can_undo(),
+                            can_redo: ed.can_redo(),
+                            has_selection: ed.has_selection(),
+                            has_non_empty_doc: ed.total_size() > 0,
+                            can_copy: view_ref.copy_range(cx).is_some(),
+                            has_structure: ed.ksy_definition().is_some() || ed.parse_result().is_some(),
+                            inline_structure_view: ed.structure.show_inline_structure_view,
+                            can_switch_column: view_ref.can_switch_edit_column(cx),
+                            has_bookmarks,
+                            has_bookmark_filter,
+                            hide_unbookmarked,
+                            can_unfold_bookmark_at_cursor: ed.is_folded(ed.cursor.offset),
+                            has_custom_layout: !ed.custom_layout().is_empty(),
+                        }
                     };
                     menu.action_context(focus_handle.clone())
-                        .menu_with_disabled("Undo", Box::new(Undo), is_read_only || !can_undo)
-                        .menu_with_disabled("Redo", Box::new(Redo), is_read_only || !can_redo)
-                        .menu_with_disabled("Cut", Box::new(Cut), is_read_only || !has_selection)
-                        .menu_with_disabled("Copy", Box::new(Copy), !can_copy)
+                        .menu_with_disabled("Undo", Box::new(Undo), state.undo_disabled())
+                        .menu_with_disabled("Redo", Box::new(Redo), state.redo_disabled())
+                        .menu_with_disabled("Cut", Box::new(Cut), state.cut_disabled())
+                        .menu_with_disabled("Copy", Box::new(Copy), state.copy_disabled())
                         .submenu("Copy As", window, cx, move |menu, _window, _cx| {
-                            menu.menu_with_disabled("Hex Dump", Box::new(CopyAsHexDump), !can_copy)
-                                .menu_with_disabled("C++ Array", Box::new(CopyAsCppArray), !can_copy)
-                                .menu_with_disabled("Hex Stream", Box::new(CopyAsHexStream), !can_copy)
-                                .menu_with_disabled("Hex with Spaces", Box::new(CopyAsHexSpaces), !can_copy)
-                                .menu_with_disabled("Printable Text", Box::new(CopyAsPrintableText), !can_copy)
-                                .menu_with_disabled("Base64", Box::new(CopyAsBase64), !can_copy)
-                                .menu_with_disabled("Escaped String", Box::new(CopyAsEscapedString), !can_copy)
-                                .menu_with_disabled("Binary", Box::new(CopyAsBinary), !can_copy)
-                                .menu_with_disabled("Rust Array", Box::new(CopyAsRustArray), !can_copy)
-                                .menu_with_disabled("JSON Array", Box::new(CopyAsJsonArray), !can_copy)
+                            let disabled = state.copy_disabled();
+                            menu.menu_with_disabled("Hex Dump", Box::new(CopyAsHexDump), disabled)
+                                .menu_with_disabled("C++ Array", Box::new(CopyAsCppArray), disabled)
+                                .menu_with_disabled("Hex Stream", Box::new(CopyAsHexStream), disabled)
+                                .menu_with_disabled("Hex with Spaces", Box::new(CopyAsHexSpaces), disabled)
+                                .menu_with_disabled("Printable Text", Box::new(CopyAsPrintableText), disabled)
+                                .menu_with_disabled("Base64", Box::new(CopyAsBase64), disabled)
+                                .menu_with_disabled("Escaped String", Box::new(CopyAsEscapedString), disabled)
+                                .menu_with_disabled("Binary", Box::new(CopyAsBinary), disabled)
+                                .menu_with_disabled("Rust Array", Box::new(CopyAsRustArray), disabled)
+                                .menu_with_disabled("JSON Array", Box::new(CopyAsJsonArray), disabled)
                         })
-                        .menu_with_disabled("Paste", Box::new(Paste), is_read_only)
-                        .menu_with_disabled("Fill Selection...", Box::new(FillSelection), is_read_only || !has_selection)
+                        .menu_with_disabled("Paste", Box::new(Paste), state.paste_disabled())
+                        .menu_with_disabled("Fill Selection...", Box::new(FillSelection), state.fill_selection_disabled())
                         .separator()
                         .submenu("Send to Scratchpad", window, cx, move |menu, _window, _cx| {
-                            menu.menu_with_icon("Offset", IconName::Hash, Box::new(crate::actions::InsertActiveOffsetOnly))
-                                .menu_with_icon("Hex Bytes", IconName::Binary, Box::new(crate::actions::InsertActiveHexBytes))
-                                .menu_with_icon("Text / String", IconName::FileText, Box::new(crate::actions::InsertActiveText))
+                            menu.menu_with_icon_and_disabled(
+                                "Offset",
+                                IconName::Hash,
+                                Box::new(crate::actions::InsertActiveOffsetOnly),
+                                state.send_offset_to_scratchpad_disabled(),
+                            )
+                            .menu_with_icon_and_disabled(
+                                "Hex Bytes",
+                                IconName::Binary,
+                                Box::new(crate::actions::InsertActiveHexBytes),
+                                state.send_bytes_to_scratchpad_disabled(),
+                            )
+                            .menu_with_icon_and_disabled(
+                                "Text / String",
+                                IconName::FileText,
+                                Box::new(crate::actions::InsertActiveText),
+                                state.send_bytes_to_scratchpad_disabled(),
+                            )
                         })
                         .separator()
                         .submenu("Bookmark", window, cx, move |menu, _window, _cx| {
-                            menu.menu("Red", Box::new(BookmarkRed))
-                                .menu("Orange", Box::new(BookmarkOrange))
-                                .menu("Yellow", Box::new(BookmarkYellow))
-                                .menu("Green", Box::new(BookmarkGreen))
-                                .menu("Cyan", Box::new(BookmarkCyan))
-                                .menu("Blue", Box::new(BookmarkBlue))
-                                .menu("Purple", Box::new(BookmarkPurple))
-                                .menu("Pink", Box::new(BookmarkPink))
+                            let add_disabled = state.add_bookmark_disabled();
+                            let clear_disabled = state.clear_bookmark_disabled();
+                            menu.menu_with_disabled("Red", Box::new(BookmarkRed), add_disabled)
+                                .menu_with_disabled("Orange", Box::new(BookmarkOrange), add_disabled)
+                                .menu_with_disabled("Yellow", Box::new(BookmarkYellow), add_disabled)
+                                .menu_with_disabled("Green", Box::new(BookmarkGreen), add_disabled)
+                                .menu_with_disabled("Cyan", Box::new(BookmarkCyan), add_disabled)
+                                .menu_with_disabled("Blue", Box::new(BookmarkBlue), add_disabled)
+                                .menu_with_disabled("Purple", Box::new(BookmarkPurple), add_disabled)
+                                .menu_with_disabled("Pink", Box::new(BookmarkPink), add_disabled)
                                 .separator()
-                                .menu("Clear Bookmark", Box::new(ClearBookmark))
-                                .menu("Clear All Bookmarks", Box::new(ClearAllBookmarks))
+                                .menu_with_disabled("Clear Bookmark", Box::new(ClearBookmark), clear_disabled)
+                                .menu_with_disabled("Clear All Bookmarks", Box::new(ClearAllBookmarks), clear_disabled)
                                 .separator()
                                 .menu("Show Bookmarks Panel", Box::new(ShowBookmarksTab))
-                                .menu("Export Bookmarks...", Box::new(ExportBookmarks))
-                                .menu("Import Bookmarks...", Box::new(ImportBookmarks))
+                                .menu_with_disabled("Export Bookmarks...", Box::new(ExportBookmarks), state.export_bookmarks_disabled())
+                                .menu_with_disabled("Import Bookmarks...", Box::new(ImportBookmarks), state.import_bookmarks_disabled())
                         })
                         .submenu("Bookmark Visibility", window, cx, move |menu, window, cx| {
-                            menu.menu("Show All Bookmarks", Box::new(ShowAllBookmarks))
-                                .menu("Hide All Bookmarks", Box::new(HideAllBookmarks))
+                            let color_filter_disabled = state.bookmark_color_filter_disabled();
+                            menu.menu_with_disabled("Show All Bookmarks", Box::new(ShowAllBookmarks), state.show_all_bookmarks_disabled())
+                                .menu_with_disabled("Hide All Bookmarks", Box::new(HideAllBookmarks), state.hide_all_bookmarks_disabled())
                                 .separator()
-                                .menu("Show Only Bookmarked Regions", Box::new(ToggleHideUnbookmarked))
+                                .menu_with_check_and_disabled(
+                                    "Show Only Bookmarked Regions",
+                                    state.hide_unbookmarked,
+                                    Box::new(ToggleHideUnbookmarked),
+                                    state.toggle_hide_unbookmarked_disabled(),
+                                )
                                 .separator()
-                                .menu("Unfold at Cursor", Box::new(UnfoldBookmarkAtCursor))
+                                .menu_with_disabled("Unfold at Cursor", Box::new(UnfoldBookmarkAtCursor), state.unfold_at_cursor_disabled())
                                 .separator()
                                 .submenu("Toggle by Color", window, cx, move |m, _window, _cx| {
-                                    m.menu("Red", Box::new(ToggleBookmarkRed))
-                                        .menu("Orange", Box::new(ToggleBookmarkOrange))
-                                        .menu("Yellow", Box::new(ToggleBookmarkYellow))
-                                        .menu("Green", Box::new(ToggleBookmarkGreen))
-                                        .menu("Cyan", Box::new(ToggleBookmarkCyan))
-                                        .menu("Blue", Box::new(ToggleBookmarkBlue))
-                                        .menu("Purple", Box::new(ToggleBookmarkPurple))
-                                        .menu("Pink", Box::new(ToggleBookmarkPink))
+                                    m.menu_with_disabled("Red", Box::new(ToggleBookmarkRed), color_filter_disabled)
+                                        .menu_with_disabled("Orange", Box::new(ToggleBookmarkOrange), color_filter_disabled)
+                                        .menu_with_disabled("Yellow", Box::new(ToggleBookmarkYellow), color_filter_disabled)
+                                        .menu_with_disabled("Green", Box::new(ToggleBookmarkGreen), color_filter_disabled)
+                                        .menu_with_disabled("Cyan", Box::new(ToggleBookmarkCyan), color_filter_disabled)
+                                        .menu_with_disabled("Blue", Box::new(ToggleBookmarkBlue), color_filter_disabled)
+                                        .menu_with_disabled("Purple", Box::new(ToggleBookmarkPurple), color_filter_disabled)
+                                        .menu_with_disabled("Pink", Box::new(ToggleBookmarkPink), color_filter_disabled)
                                 })
                                 .submenu("Show Only Color", window, cx, move |m, _window, _cx| {
-                                    m.menu("Only Red", Box::new(ShowOnlyBookmarkRed))
-                                        .menu("Only Orange", Box::new(ShowOnlyBookmarkOrange))
-                                        .menu("Only Yellow", Box::new(ShowOnlyBookmarkYellow))
-                                        .menu("Only Green", Box::new(ShowOnlyBookmarkGreen))
-                                        .menu("Only Cyan", Box::new(ShowOnlyBookmarkCyan))
-                                        .menu("Only Blue", Box::new(ShowOnlyBookmarkBlue))
-                                        .menu("Only Purple", Box::new(ShowOnlyBookmarkPurple))
-                                        .menu("Only Pink", Box::new(ShowOnlyBookmarkPink))
+                                    m.menu_with_disabled("Only Red", Box::new(ShowOnlyBookmarkRed), color_filter_disabled)
+                                        .menu_with_disabled("Only Orange", Box::new(ShowOnlyBookmarkOrange), color_filter_disabled)
+                                        .menu_with_disabled("Only Yellow", Box::new(ShowOnlyBookmarkYellow), color_filter_disabled)
+                                        .menu_with_disabled("Only Green", Box::new(ShowOnlyBookmarkGreen), color_filter_disabled)
+                                        .menu_with_disabled("Only Cyan", Box::new(ShowOnlyBookmarkCyan), color_filter_disabled)
+                                        .menu_with_disabled("Only Blue", Box::new(ShowOnlyBookmarkBlue), color_filter_disabled)
+                                        .menu_with_disabled("Only Purple", Box::new(ShowOnlyBookmarkPurple), color_filter_disabled)
+                                        .menu_with_disabled("Only Pink", Box::new(ShowOnlyBookmarkPink), color_filter_disabled)
                                 })
                         })
                         .submenu("Structure", window, cx, move |menu, _window, _cx| {
-                            menu.menu("Toggle Inline Structure View", Box::new(ToggleInlineStructureView))
-                                .menu("Load Structure Definition...", Box::new(LoadStructureDefinition))
-                                .menu_with_disabled("Clear Structure Definition", Box::new(ClearStructureDefinition), !has_structure)
-                                .separator()
-                                .menu("Show Structure Panel", Box::new(ShowStructureTab))
+                            menu.menu_with_check_and_disabled(
+                                "Toggle Inline Structure View",
+                                state.inline_structure_checked(),
+                                Box::new(ToggleInlineStructureView),
+                                state.structure_action_disabled(),
+                            )
+                            .menu_with_disabled(
+                                "Load Structure Definition...",
+                                Box::new(LoadStructureDefinition),
+                                state.structure_action_disabled(),
+                            )
+                            .menu_with_disabled(
+                                "Clear Structure Definition",
+                                Box::new(ClearStructureDefinition),
+                                state.clear_structure_disabled(),
+                            )
+                            .separator()
+                            .menu("Show Structure Panel", Box::new(ShowStructureTab))
                         })
                         .separator()
                         .menu("Find / Replace...", Box::new(ToggleSearch))
                         .menu("Go to Address...", Box::new(crate::actions::ToggleGoToAddress))
-                        .menu_with_disabled("Switch Hex / ASCII Column", Box::new(crate::actions::ToggleEditColumn), !can_switch_column)
-                        .menu("Select All", Box::new(SelectAll))
+                        .menu_with_disabled(
+                            "Switch Hex / ASCII Column",
+                            Box::new(crate::actions::ToggleEditColumn),
+                            state.switch_column_disabled(),
+                        )
+                        .menu_with_disabled("Select All", Box::new(SelectAll), state.select_all_disabled())
                         .separator()
-                        .menu("Break Line", Box::new(AddCustomBreak))
-                        .menu("Join Lines", Box::new(JoinLine))
-                        .menu_with_disabled("Reset Breaks in Selection", Box::new(RemoveCustomBreaksInRange), !has_selection)
-                        .menu("Reset Layout", Box::new(ClearAllCustomBreaks))
+                        .menu_with_disabled("Break Line", Box::new(AddCustomBreak), state.add_break_or_join_disabled())
+                        .menu_with_disabled("Join Lines", Box::new(JoinLine), state.add_break_or_join_disabled())
+                        .menu_with_disabled(
+                            "Reset Breaks in Selection",
+                            Box::new(RemoveCustomBreaksInRange),
+                            state.reset_breaks_in_selection_disabled(),
+                        )
+                        .menu_with_disabled("Reset Layout", Box::new(ClearAllCustomBreaks), state.reset_layout_disabled())
                 }
             })
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct HexContextMenuState {
+    is_diff_pane: bool,
+    is_read_only: bool,
+    can_undo: bool,
+    can_redo: bool,
+    has_selection: bool,
+    has_non_empty_doc: bool,
+    can_copy: bool,
+    has_structure: bool,
+    inline_structure_view: bool,
+    can_switch_column: bool,
+    has_bookmarks: bool,
+    has_bookmark_filter: bool,
+    hide_unbookmarked: bool,
+    can_unfold_bookmark_at_cursor: bool,
+    has_custom_layout: bool,
+}
+
+impl HexContextMenuState {
+    const fn undo_disabled(&self) -> bool {
+        self.is_read_only || !self.can_undo
+    }
+
+    const fn redo_disabled(&self) -> bool {
+        self.is_read_only || !self.can_redo
+    }
+
+    const fn cut_disabled(&self) -> bool {
+        self.is_read_only || !self.has_selection
+    }
+
+    const fn copy_disabled(&self) -> bool {
+        !self.can_copy
+    }
+
+    const fn paste_disabled(&self) -> bool {
+        self.is_read_only
+    }
+
+    const fn fill_selection_disabled(&self) -> bool {
+        self.is_diff_pane || self.is_read_only || !self.has_selection
+    }
+
+    const fn send_offset_to_scratchpad_disabled(&self) -> bool {
+        self.is_diff_pane
+    }
+
+    const fn send_bytes_to_scratchpad_disabled(&self) -> bool {
+        self.is_diff_pane || !self.has_non_empty_doc
+    }
+
+    const fn add_bookmark_disabled(&self) -> bool {
+        !self.has_non_empty_doc
+    }
+
+    const fn clear_bookmark_disabled(&self) -> bool {
+        !self.has_bookmarks
+    }
+
+    const fn export_bookmarks_disabled(&self) -> bool {
+        self.is_diff_pane || !self.has_bookmarks
+    }
+
+    const fn import_bookmarks_disabled(&self) -> bool {
+        self.is_diff_pane
+    }
+
+    const fn show_all_bookmarks_disabled(&self) -> bool {
+        !self.has_bookmark_filter
+    }
+
+    const fn hide_all_bookmarks_disabled(&self) -> bool {
+        !self.has_bookmarks
+    }
+
+    const fn toggle_hide_unbookmarked_disabled(&self) -> bool {
+        !(self.has_bookmarks || self.hide_unbookmarked)
+    }
+
+    const fn unfold_at_cursor_disabled(&self) -> bool {
+        !self.can_unfold_bookmark_at_cursor
+    }
+
+    const fn bookmark_color_filter_disabled(&self) -> bool {
+        !(self.has_bookmarks || self.has_bookmark_filter)
+    }
+
+    const fn structure_action_disabled(&self) -> bool {
+        self.is_diff_pane
+    }
+
+    const fn clear_structure_disabled(&self) -> bool {
+        self.is_diff_pane || !self.has_structure
+    }
+
+    const fn inline_structure_checked(&self) -> bool {
+        !self.is_diff_pane && self.inline_structure_view
+    }
+
+    const fn switch_column_disabled(&self) -> bool {
+        !self.can_switch_column
+    }
+
+    const fn select_all_disabled(&self) -> bool {
+        !self.has_non_empty_doc
+    }
+
+    const fn add_break_or_join_disabled(&self) -> bool {
+        !self.has_non_empty_doc
+    }
+
+    const fn reset_breaks_in_selection_disabled(&self) -> bool {
+        !self.has_selection || !self.has_custom_layout
+    }
+
+    const fn reset_layout_disabled(&self) -> bool {
+        !self.has_custom_layout
+    }
+}
+
+#[cfg(test)]
+mod context_menu_tests {
+    use super::HexContextMenuState;
+
+    #[test]
+    fn test_diff_pane_disables_single_editor_workspace_actions() {
+        let diff_state = HexContextMenuState {
+            is_diff_pane: true,
+            is_read_only: false,
+            can_undo: true,
+            can_redo: true,
+            has_selection: true,
+            has_non_empty_doc: true,
+            can_copy: true,
+            has_structure: true,
+            inline_structure_view: true,
+            can_switch_column: true,
+            has_bookmarks: true,
+            has_bookmark_filter: true,
+            hide_unbookmarked: false,
+            can_unfold_bookmark_at_cursor: true,
+            has_custom_layout: true,
+        };
+
+        // Direct HexView actions still work inside DiffView
+        assert!(!diff_state.undo_disabled());
+        assert!(!diff_state.redo_disabled());
+        assert!(!diff_state.cut_disabled());
+        assert!(!diff_state.copy_disabled());
+        assert!(!diff_state.paste_disabled());
+        assert!(!diff_state.add_bookmark_disabled());
+        assert!(!diff_state.clear_bookmark_disabled());
+        assert!(!diff_state.switch_column_disabled());
+
+        // Workspace single-editor-only actions are disabled in DiffView
+        assert!(diff_state.fill_selection_disabled());
+        assert!(diff_state.send_offset_to_scratchpad_disabled());
+        assert!(diff_state.send_bytes_to_scratchpad_disabled());
+        assert!(diff_state.export_bookmarks_disabled());
+        assert!(diff_state.import_bookmarks_disabled());
+        assert!(diff_state.structure_action_disabled());
+        assert!(diff_state.clear_structure_disabled());
+        assert!(!diff_state.inline_structure_checked());
+    }
+
+    #[test]
+    fn test_empty_doc_and_missing_metadata_disable_relevant_items() {
+        let empty = HexContextMenuState {
+            has_non_empty_doc: false,
+            ..Default::default()
+        };
+
+        assert!(!empty.send_offset_to_scratchpad_disabled());
+        assert!(empty.send_bytes_to_scratchpad_disabled());
+        assert!(empty.add_bookmark_disabled());
+        assert!(empty.clear_bookmark_disabled());
+        assert!(empty.export_bookmarks_disabled());
+        assert!(!empty.import_bookmarks_disabled());
+        assert!(empty.show_all_bookmarks_disabled());
+        assert!(empty.hide_all_bookmarks_disabled());
+        assert!(empty.toggle_hide_unbookmarked_disabled());
+        assert!(empty.unfold_at_cursor_disabled());
+        assert!(empty.bookmark_color_filter_disabled());
+        assert!(empty.select_all_disabled());
+        assert!(empty.add_break_or_join_disabled());
+        assert!(empty.reset_breaks_in_selection_disabled());
+        assert!(empty.reset_layout_disabled());
+
+        // Active hide_unbookmarked filter stays toggleable so user can turn it off
+        let filter_only = HexContextMenuState {
+            hide_unbookmarked: true,
+            has_bookmark_filter: true,
+            ..empty
+        };
+        assert!(!filter_only.toggle_hide_unbookmarked_disabled());
+        assert!(!filter_only.show_all_bookmarks_disabled());
+        assert!(!filter_only.bookmark_color_filter_disabled());
+    }
+
+    #[test]
+    fn test_reset_breaks_in_selection_requires_selection_and_custom_layout() {
+        let sel_only = HexContextMenuState {
+            has_selection: true,
+            has_custom_layout: false,
+            ..Default::default()
+        };
+        assert!(sel_only.reset_breaks_in_selection_disabled());
+        assert!(sel_only.reset_layout_disabled());
+
+        let layout_only = HexContextMenuState {
+            has_selection: false,
+            has_custom_layout: true,
+            ..Default::default()
+        };
+        assert!(layout_only.reset_breaks_in_selection_disabled());
+        assert!(!layout_only.reset_layout_disabled());
+
+        let both = HexContextMenuState {
+            has_selection: true,
+            has_custom_layout: true,
+            ..Default::default()
+        };
+        assert!(!both.reset_breaks_in_selection_disabled());
+        assert!(!both.reset_layout_disabled());
     }
 }

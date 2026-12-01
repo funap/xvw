@@ -329,11 +329,13 @@ impl DiffView {
         let appearance = cx.global::<Appearance>().clone();
         let left_view = cx.new(|cx| {
             HexView::new(left_editor.clone(), window, cx)
+                .with_diff_pane(true)
                 .font_family(appearance.font_family.clone())
                 .font_size(px(appearance.font_size))
         });
         let right_view = cx.new(|cx| {
             HexView::new(right_editor.clone(), window, cx)
+                .with_diff_pane(true)
                 .font_family(appearance.font_family.clone())
                 .font_size(px(appearance.font_size))
         });
@@ -704,6 +706,11 @@ impl DiffView {
         let left_name = file_display_name(&self.left_document, "Left");
         let right_name = file_display_name(&self.right_document, "Right");
         format!("Diff: {left_name} ↔ {right_name}")
+    }
+
+    /// Returns `true` when the latest diff result contains at least one differing chunk.
+    pub fn has_differences(&self) -> bool {
+        self.diff_result.as_ref().is_some_and(|result| modified_chunk_count(result) > 0)
     }
 
     /// Returns the current text encoding used by both diff panes.

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::core::encoding::Encoding;
 use crate::core::radix::{ByteGroupSize, ByteOrder, DisplayRadix};
@@ -10,12 +10,31 @@ pub struct MenuEditorState {
     pub has_doc: bool,
     pub has_tab: bool,
     pub has_diff: bool,
+    pub has_any_editor: bool,
+    pub has_open_folder: bool,
+    pub has_file_path: bool,
+    pub has_non_empty_doc: bool,
     pub is_read_only: bool,
     pub is_insert_mode: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub has_selection: bool,
     pub can_copy: bool,
+    pub has_search_query: bool,
+    pub can_switch_column: bool,
+    pub can_navigate_back: bool,
+    pub can_navigate_forward: bool,
+    pub has_bookmarks: bool,
+    pub has_bookmark_filter: bool,
+    pub can_unfold_bookmark_at_cursor: bool,
+    pub has_custom_layout: bool,
+    pub can_remove_break_backward: bool,
+    pub can_remove_break_forward: bool,
+    pub has_structure: bool,
+    pub has_structure_result: bool,
+    pub can_compare_open_files: bool,
+    pub can_compare_visible_panes: bool,
+    pub has_diff_differences: bool,
     pub can_close_others: bool,
     pub can_close_right: bool,
     pub has_saved: bool,
@@ -28,6 +47,20 @@ pub struct MenuEditorState {
     pub hide_unbookmarked: bool,
 }
 
+impl MenuEditorState {
+    /// Returns `true` when either a single-document editor or a diff view is active.
+    #[inline]
+    pub const fn has_document(&self) -> bool {
+        self.has_doc || self.has_diff
+    }
+
+    /// Returns `true` when an active tab exists in the workspace.
+    #[inline]
+    pub const fn has_active_tab(&self) -> bool {
+        self.has_tab || self.has_doc || self.has_diff
+    }
+}
+
 type StatePredicate = Arc<dyn Fn(&MenuEditorState) -> bool + Send + Sync>;
 
 #[derive(Clone)]
@@ -38,6 +71,10 @@ pub enum MenuItemDef {
         is_enabled: Option<fn(&MenuEditorState) -> bool>,
         is_checked: Option<StatePredicate>,
         os_action: Option<OsAction>,
+    },
+    /// Non-actionable disabled menu placeholder (shown in menus, omitted from the Command Palette).
+    Placeholder {
+        label: SharedString,
     },
     Submenu {
         label: SharedString,
@@ -100,6 +137,10 @@ impl MenuItemDef {
         }
     }
 
+    pub fn placeholder(label: impl Into<SharedString>) -> Self {
+        Self::Placeholder { label: label.into() }
+    }
+
     pub fn submenu(label: impl Into<SharedString>, items: Vec<MenuItemDef>) -> Self {
         Self::Submenu { label: label.into(), items }
     }
@@ -122,6 +163,13 @@ impl MenuItemDef {
                 os_action: *os_action,
                 checked: is_checked.as_ref().is_some_and(|f| f(state)),
                 disabled: is_enabled.is_some_and(|f| !f(state)),
+            },
+            MenuItemDef::Placeholder { label } => MenuItem::Action {
+                name: label.clone(),
+                action: Box::new(gpui_kit::NoAction),
+                os_action: None,
+                checked: false,
+                disabled: true,
             },
             MenuItemDef::Submenu { label, items } => MenuItem::submenu(Menu {
                 name: label.clone(),
@@ -148,6 +196,7 @@ impl MenuItemDef {
                     menu.menu_with_disabled(label.clone(), (action)(), disabled)
                 }
             }
+            MenuItemDef::Placeholder { label } => menu.menu_with_disabled(label.clone(), Box::new(gpui_kit::NoAction), true),
             MenuItemDef::Submenu { label, items } => {
                 let sub_items = items.clone();
                 let state_copy = *state;
@@ -221,6 +270,7 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("Edit", "as Hex Dump") | ("Edit > Copy As", "as Hex Dump") => Some("⇧⌘C"),
             ("Edit", "Select All") => Some("⌘A"),
             ("Edit", "Find") => Some("⌘F"),
+            ("Edit", "Replace...") => Some("⌥⌘F"),
             ("Edit", "Find in File (Scan All)") => Some("⇧⌘F"),
             ("Edit", "Find Next") | ("Go", "Find Next") => Some("⌘G"),
             ("Edit", "Find Previous") | ("Go", "Find Previous") => Some("⇧⌘G"),
@@ -235,6 +285,9 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("View", "Focus Active Editor") => Some("Esc"),
             ("View", "Command Palette...") => Some("⇧⌘P"),
             ("View", "Search") => Some("⇧⌘F"),
+            ("View", "Zoom In") => Some("⌘+"),
+            ("View", "Zoom Out") => Some("⌘-"),
+            ("View", "Reset Zoom") => Some("⌘0"),
             ("View", "Break Line")
             | ("View", "Add Line Break")
             | ("Edit", "Break Line")
@@ -261,8 +314,11 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             | ("Edit > Custom Line Breaks", "Reset Breaks in Selection")
             | ("View > Custom Line Breaks", "Reset Breaks in Selection") => Some("⇧Enter"),
             ("Go", "Go to Address...") => Some("⌘L"),
+            ("Go", "Navigate Back") => Some("⌃-"),
+            ("Go", "Navigate Forward") => Some("⌃⇧-"),
             ("Go", "Go to Beginning") | ("Go", "Beginning of File") => Some("⌘Home"),
             ("Go", "Go to End") | ("Go", "End of File") => Some("⌘End"),
+            ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
             ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
             ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("⇧F3"),
             ("Analysis", "Load Definition...") => Some("⇧⌘K"),
@@ -302,6 +358,7 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("Edit", "as Hex Dump") | ("Edit > Copy As", "as Hex Dump") => Some("Ctrl+Shift+C"),
             ("Edit", "Select All") => Some("Ctrl+A"),
             ("Edit", "Find") => Some("Ctrl+F"),
+            ("Edit", "Replace...") => Some("Ctrl+H"),
             ("Edit", "Find in File (Scan All)") => Some("Ctrl+Shift+F"),
             ("Edit", "Find Next") | ("Go", "Find Next") => Some("F3"),
             ("Edit", "Find Previous") | ("Go", "Find Previous") => Some("Shift+F3"),
@@ -316,6 +373,9 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("View", "Focus Active Editor") => Some("Esc"),
             ("View", "Command Palette...") => Some("Ctrl+Shift+P"),
             ("View", "Search") => Some("Ctrl+Shift+F"),
+            ("View", "Zoom In") => Some("Ctrl++"),
+            ("View", "Zoom Out") => Some("Ctrl+-"),
+            ("View", "Reset Zoom") => Some("Ctrl+0"),
             ("View", "Break Line")
             | ("View", "Add Line Break")
             | ("Edit", "Break Line")
@@ -342,8 +402,11 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             | ("Edit > Custom Line Breaks", "Reset Breaks in Selection")
             | ("View > Custom Line Breaks", "Reset Breaks in Selection") => Some("Shift+Enter"),
             ("Go", "Go to Address...") => Some("Ctrl+L"),
+            ("Go", "Navigate Back") => Some("Alt+Left"),
+            ("Go", "Navigate Forward") => Some("Alt+Right"),
             ("Go", "Go to Beginning") | ("Go", "Beginning of File") => Some("Ctrl+Home"),
             ("Go", "Go to End") | ("Go", "End of File") => Some("Ctrl+End"),
+            ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
             ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
             ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("Shift+F3"),
             ("Analysis", "Load Definition...") => Some("Ctrl+Shift+K"),
@@ -392,7 +455,7 @@ fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], 
                 };
                 collect_items_into(category, &next_prefix, items, out);
             }
-            MenuItemDef::Separator => {}
+            MenuItemDef::Placeholder { .. } | MenuItemDef::Separator => {}
         }
     }
 }
@@ -441,14 +504,28 @@ pub(crate) fn build_native_menus(state: &MenuEditorState, include_macos_app_menu
     menus
 }
 
+static LAST_MENU_STATE: Mutex<Option<MenuEditorState>> = Mutex::new(None);
+
+fn store_last_menu_state(state: MenuEditorState) {
+    let mut guard = LAST_MENU_STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    *guard = Some(state);
+}
+
+pub(crate) fn last_menu_state() -> MenuEditorState {
+    let guard = LAST_MENU_STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard.unwrap_or_default()
+}
+
 /// Updates the system menu bar with the latest application menus and editor state.
 pub fn update_application_menus_with_state(state: &MenuEditorState, cx: &gpui_kit::App) {
+    store_last_menu_state(*state);
     cx.set_menus(build_native_menus(state, cfg!(target_os = "macos")));
 }
 
-/// Updates the system menu bar with default editor state (used during app startup and scratchpad list refreshes).
+/// Refreshes the system menu bar (e.g. during startup or scratchpad list updates) while preserving the last known editor state.
 pub fn update_application_menus(cx: &gpui_kit::App) {
-    update_application_menus_with_state(&MenuEditorState::default(), cx);
+    let state = last_menu_state();
+    cx.set_menus(build_native_menus(&state, cfg!(target_os = "macos")));
 }
 
 fn build_file_menu() -> MenuDef {
@@ -459,10 +536,10 @@ fn build_file_menu() -> MenuDef {
             MenuItemDef::action("Open File...", crate::actions::OpenFileDialog),
             MenuItemDef::action("Quick Open...", crate::actions::QuickOpen),
             MenuItemDef::action("Open Folder...", crate::actions::OpenFolder),
-            MenuItemDef::action("Close Folder", crate::actions::CloseFolder),
+            MenuItemDef::action_with_condition("Close Folder", crate::actions::CloseFolder, |s| s.has_open_folder),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition("Save", crate::actions::Save, |s| !s.is_read_only && s.has_doc),
-            MenuItemDef::action_with_condition("Save As...", crate::actions::SaveAs, |s| s.has_doc),
+            MenuItemDef::action_with_condition("Save", crate::actions::Save, |s| !s.is_read_only && s.has_document()),
+            MenuItemDef::action_with_condition("Save As...", crate::actions::SaveAs, |s| s.has_document()),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
                 "Import",
@@ -481,20 +558,20 @@ fn build_file_menu() -> MenuDef {
                 ],
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition("Close Tab", crate::actions::CloseActivePanel, |s| s.has_tab || s.has_doc || s.has_diff),
+            MenuItemDef::action_with_condition("Close Tab", crate::actions::CloseActivePanel, |s| s.has_active_tab()),
             MenuItemDef::submenu(
                 "Close Other Tabs",
                 vec![
                     MenuItemDef::action_with_condition("Close Others", crate::actions::CloseOtherTabs, |s| s.can_close_others),
                     MenuItemDef::action_with_condition("Close Tabs to Right", crate::actions::CloseTabsToRight, |s| s.can_close_right),
                     MenuItemDef::action_with_condition("Close Saved Tabs", crate::actions::CloseSavedTabs, |s| s.has_saved),
-                    MenuItemDef::action_with_condition("Close All Tabs", crate::actions::CloseAllTabs, |s| s.has_tab || s.has_doc || s.has_diff),
+                    MenuItemDef::action_with_condition("Close All Tabs", crate::actions::CloseAllTabs, |s| s.has_active_tab()),
                 ],
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition("Copy Path", crate::actions::CopyPath, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Copy File Name", crate::actions::CopyFileName, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Reveal in File Manager", crate::actions::RevealInExplorer, |s| s.has_doc),
+            MenuItemDef::action_with_condition("Copy Path", crate::actions::CopyPath, |s| s.has_document() && s.has_file_path),
+            MenuItemDef::action_with_condition("Copy File Name", crate::actions::CopyFileName, |s| s.has_document()),
+            MenuItemDef::action_with_condition("Reveal in File Manager", crate::actions::RevealInExplorer, |s| s.has_doc && s.has_file_path),
             MenuItemDef::separator(),
             MenuItemDef::action("Settings...", crate::actions::OpenSettings),
             MenuItemDef::separator(),
@@ -510,106 +587,150 @@ fn build_edit_menu() -> MenuDef {
             MenuItemDef::action_with_condition_and_os_action("Undo", crate::actions::Undo, |s| s.can_undo, OsAction::Undo),
             MenuItemDef::action_with_condition_and_os_action("Redo", crate::actions::Redo, |s| s.can_redo, OsAction::Redo),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition_and_os_action("Cut", crate::actions::Cut, |s| !s.is_read_only && s.has_doc && s.has_selection, OsAction::Cut),
+            MenuItemDef::action_with_condition_and_os_action(
+                "Cut",
+                crate::actions::Cut,
+                |s| !s.is_read_only && s.has_document() && s.has_selection,
+                OsAction::Cut,
+            ),
             MenuItemDef::action_with_condition_and_os_action("Copy", crate::actions::Copy, |s| s.can_copy, OsAction::Copy),
-            MenuItemDef::action_with_condition_and_os_action("Paste", crate::actions::Paste, |s| !s.is_read_only && s.has_doc, OsAction::Paste),
+            MenuItemDef::action_with_condition_and_os_action("Paste", crate::actions::Paste, |s| !s.is_read_only && s.has_document(), OsAction::Paste),
             MenuItemDef::action_with_condition("Fill Selection...", crate::actions::FillSelection, |s| {
                 !s.is_read_only && s.has_doc && s.has_selection
             }),
             MenuItemDef::action_with_condition_and_check(
                 "Toggle Insert Mode",
                 crate::actions::ToggleInsertMode,
-                |s| !s.is_read_only && s.has_doc,
+                |s| !s.is_read_only && s.has_document(),
                 |s| s.is_insert_mode,
             ),
             MenuItemDef::action_with_condition_and_check(
                 "Toggle Read-only",
                 crate::actions::ToggleReadOnly,
-                |s| s.has_doc,
-                |s| s.has_doc && s.is_read_only,
+                |s| s.has_document(),
+                |s| s.has_document() && s.is_read_only,
             ),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
                 "Copy As",
                 vec![
-                    MenuItemDef::action_with_condition("as Hex Dump", crate::actions::CopyAsHexDump, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as Hex with Spaces", crate::actions::CopyAsHexSpaces, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as Hex Stream", crate::actions::CopyAsHexStream, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as Printable Text", crate::actions::CopyAsPrintableText, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as Escaped String", crate::actions::CopyAsEscapedString, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as Base64", crate::actions::CopyAsBase64, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as Binary", crate::actions::CopyAsBinary, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as C++ Array", crate::actions::CopyAsCppArray, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as Rust Array", crate::actions::CopyAsRustArray, |s| s.can_copy),
-                    MenuItemDef::action_with_condition("as JSON Array", crate::actions::CopyAsJsonArray, |s| s.can_copy),
+                    MenuItemDef::action_with_condition("as Hex Dump", crate::actions::CopyAsHexDump, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as Hex with Spaces", crate::actions::CopyAsHexSpaces, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as Hex Stream", crate::actions::CopyAsHexStream, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as Printable Text", crate::actions::CopyAsPrintableText, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as Escaped String", crate::actions::CopyAsEscapedString, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as Base64", crate::actions::CopyAsBase64, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as Binary", crate::actions::CopyAsBinary, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as C++ Array", crate::actions::CopyAsCppArray, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as Rust Array", crate::actions::CopyAsRustArray, |s| s.has_doc && s.can_copy),
+                    MenuItemDef::action_with_condition("as JSON Array", crate::actions::CopyAsJsonArray, |s| s.has_doc && s.can_copy),
                 ],
             ),
-            MenuItemDef::action_with_condition_and_os_action("Select All", crate::actions::SelectAll, |s| s.has_doc, OsAction::SelectAll),
+            MenuItemDef::action_with_condition_and_os_action(
+                "Select All",
+                crate::actions::SelectAll,
+                |s| s.has_document() && s.has_non_empty_doc,
+                OsAction::SelectAll,
+            ),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition("Find", crate::actions::ToggleSearch, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Replace...", crate::actions::ToggleReplace, |s| s.has_doc),
+            MenuItemDef::action_with_condition("Find", crate::actions::ToggleSearch, |s| s.has_document()),
+            MenuItemDef::action_with_condition("Replace...", crate::actions::ToggleReplace, |s| !s.is_read_only && s.has_document()),
             MenuItemDef::action_with_condition("Find in File (Scan All)", crate::actions::ToggleSearchPanel, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Find Next", crate::actions::SearchNext, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Find Previous", crate::actions::SearchPrev, |s| s.has_doc),
+            MenuItemDef::action_with_condition("Find Next", crate::actions::SearchNext, |s| s.has_document() && s.has_search_query),
+            MenuItemDef::action_with_condition("Find Previous", crate::actions::SearchPrev, |s| s.has_document() && s.has_search_query),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
                 "Bookmark",
                 vec![
-                    MenuItemDef::action_with_condition("Red", crate::actions::BookmarkRed, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Orange", crate::actions::BookmarkOrange, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Yellow", crate::actions::BookmarkYellow, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Green", crate::actions::BookmarkGreen, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Cyan", crate::actions::BookmarkCyan, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Blue", crate::actions::BookmarkBlue, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Purple", crate::actions::BookmarkPurple, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Pink", crate::actions::BookmarkPink, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Red", crate::actions::BookmarkRed, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Orange", crate::actions::BookmarkOrange, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Yellow", crate::actions::BookmarkYellow, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Green", crate::actions::BookmarkGreen, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Cyan", crate::actions::BookmarkCyan, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Blue", crate::actions::BookmarkBlue, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Purple", crate::actions::BookmarkPurple, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Pink", crate::actions::BookmarkPink, |s| s.has_doc && s.has_non_empty_doc),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition("Clear Bookmark", crate::actions::ClearBookmark, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Clear All Bookmarks", crate::actions::ClearAllBookmarks, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Clear Bookmark", crate::actions::ClearBookmark, |s| s.has_doc && s.has_bookmarks),
+                    MenuItemDef::action_with_condition("Clear All Bookmarks", crate::actions::ClearAllBookmarks, |s| s.has_doc && s.has_bookmarks),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition("Import Bookmarks...", crate::actions::ImportBookmarks, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Export Bookmarks...", crate::actions::ExportBookmarks, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Export Bookmarks...", crate::actions::ExportBookmarks, |s| s.has_doc && s.has_bookmarks),
                 ],
             ),
             MenuItemDef::submenu(
                 "Bookmark Visibility",
                 vec![
-                    MenuItemDef::action_with_condition("Show All Bookmarks", crate::actions::ShowAllBookmarks, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Hide All Bookmarks", crate::actions::HideAllBookmarks, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Show All Bookmarks", crate::actions::ShowAllBookmarks, |s| s.has_doc && s.has_bookmark_filter),
+                    MenuItemDef::action_with_condition("Hide All Bookmarks", crate::actions::HideAllBookmarks, |s| s.has_doc && s.has_bookmarks),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition_and_check(
                         "Show Only Bookmarked Regions",
                         crate::actions::ToggleHideUnbookmarked,
-                        |s| s.has_doc,
+                        |s| s.has_doc && (s.has_bookmarks || s.hide_unbookmarked),
                         |s| s.has_doc && s.hide_unbookmarked,
                     ),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition("Unfold at Cursor", crate::actions::UnfoldBookmarkAtCursor, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Unfold at Cursor", crate::actions::UnfoldBookmarkAtCursor, |s| {
+                        s.has_doc && s.can_unfold_bookmark_at_cursor
+                    }),
                     MenuItemDef::separator(),
                     MenuItemDef::submenu(
                         "Toggle by Color",
                         vec![
-                            MenuItemDef::action_with_condition("Red", crate::actions::ToggleBookmarkRed, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Orange", crate::actions::ToggleBookmarkOrange, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Yellow", crate::actions::ToggleBookmarkYellow, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Green", crate::actions::ToggleBookmarkGreen, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Cyan", crate::actions::ToggleBookmarkCyan, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Blue", crate::actions::ToggleBookmarkBlue, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Purple", crate::actions::ToggleBookmarkPurple, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Pink", crate::actions::ToggleBookmarkPink, |s| s.has_doc),
+                            MenuItemDef::action_with_condition("Red", crate::actions::ToggleBookmarkRed, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Orange", crate::actions::ToggleBookmarkOrange, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Yellow", crate::actions::ToggleBookmarkYellow, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Green", crate::actions::ToggleBookmarkGreen, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Cyan", crate::actions::ToggleBookmarkCyan, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Blue", crate::actions::ToggleBookmarkBlue, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Purple", crate::actions::ToggleBookmarkPurple, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Pink", crate::actions::ToggleBookmarkPink, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
                         ],
                     ),
                     MenuItemDef::submenu(
                         "Show Only Color",
                         vec![
-                            MenuItemDef::action_with_condition("Only Red", crate::actions::ShowOnlyBookmarkRed, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Only Orange", crate::actions::ShowOnlyBookmarkOrange, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Only Yellow", crate::actions::ShowOnlyBookmarkYellow, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Only Green", crate::actions::ShowOnlyBookmarkGreen, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Only Cyan", crate::actions::ShowOnlyBookmarkCyan, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Only Blue", crate::actions::ShowOnlyBookmarkBlue, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Only Purple", crate::actions::ShowOnlyBookmarkPurple, |s| s.has_doc),
-                            MenuItemDef::action_with_condition("Only Pink", crate::actions::ShowOnlyBookmarkPink, |s| s.has_doc),
+                            MenuItemDef::action_with_condition("Only Red", crate::actions::ShowOnlyBookmarkRed, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Only Orange", crate::actions::ShowOnlyBookmarkOrange, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Only Yellow", crate::actions::ShowOnlyBookmarkYellow, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Only Green", crate::actions::ShowOnlyBookmarkGreen, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Only Cyan", crate::actions::ShowOnlyBookmarkCyan, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Only Blue", crate::actions::ShowOnlyBookmarkBlue, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Only Purple", crate::actions::ShowOnlyBookmarkPurple, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
+                            MenuItemDef::action_with_condition("Only Pink", crate::actions::ShowOnlyBookmarkPink, |s| {
+                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
+                            }),
                         ],
                     ),
                 ],
@@ -626,7 +747,7 @@ fn build_view_menu() -> MenuDef {
         encoding_items.push(MenuItemDef::action_with_condition_and_check(
             encoding.label(),
             crate::actions::SetEncoding { encoding },
-            |s| s.has_doc || s.has_diff,
+            |s| s.has_document(),
             move |s| s.encoding == Some(encoding),
         ));
     }
@@ -642,7 +763,7 @@ fn build_view_menu() -> MenuDef {
                 MenuItemDef::action_with_condition_and_check(
                     encoding.label(),
                     crate::actions::SetEncoding { encoding },
-                    |s| s.has_doc || s.has_diff,
+                    |s| s.has_document(),
                     move |s| s.encoding == Some(encoding),
                 )
             })
@@ -657,7 +778,7 @@ fn build_view_menu() -> MenuDef {
             MenuItemDef::separator(),
             MenuItemDef::action("Toggle Left Panel", crate::actions::ToggleLeftPanel),
             MenuItemDef::action("Toggle Right Panel (Scratchpad)", crate::actions::ToggleRightPanel),
-            MenuItemDef::action_with_condition("Focus Active Editor", crate::actions::FocusHexView, |s| s.has_doc || s.has_scratch),
+            MenuItemDef::action_with_condition("Focus Active Editor", crate::actions::FocusHexView, |s| s.has_active_tab() || s.has_scratch),
             MenuItemDef::submenu(
                 "Panels",
                 vec![
@@ -683,25 +804,25 @@ fn build_view_menu() -> MenuDef {
                     MenuItemDef::action_with_condition_and_check(
                         "Hexadecimal (16)",
                         crate::actions::SetRadixHex,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Hexadecimal),
                     ),
                     MenuItemDef::action_with_condition_and_check(
                         "Decimal (10)",
                         crate::actions::SetRadixDec,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Decimal),
                     ),
                     MenuItemDef::action_with_condition_and_check(
                         "Octal (8)",
                         crate::actions::SetRadixOct,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Octal),
                     ),
                     MenuItemDef::action_with_condition_and_check(
                         "Binary (2)",
                         crate::actions::SetRadixBin,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Binary),
                     ),
                 ],
@@ -712,25 +833,25 @@ fn build_view_menu() -> MenuDef {
                     MenuItemDef::action_with_condition_and_check(
                         "1 Byte (8-bit)",
                         crate::actions::SetGroupSize1,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::One),
                     ),
                     MenuItemDef::action_with_condition_and_check(
                         "2 Bytes (16-bit)",
                         crate::actions::SetGroupSize2,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::Two),
                     ),
                     MenuItemDef::action_with_condition_and_check(
                         "4 Bytes (32-bit)",
                         crate::actions::SetGroupSize4,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::Four),
                     ),
                     MenuItemDef::action_with_condition_and_check(
                         "8 Bytes (64-bit)",
                         crate::actions::SetGroupSize8,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::Eight),
                     ),
                 ],
@@ -741,17 +862,17 @@ fn build_view_menu() -> MenuDef {
                     MenuItemDef::action_with_condition_and_check(
                         "Little Endian",
                         crate::actions::SetByteOrderLittleEndian,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.byte_order == Some(ByteOrder::LittleEndian),
                     ),
                     MenuItemDef::action_with_condition_and_check(
                         "Big Endian",
                         crate::actions::SetByteOrderBigEndian,
-                        |s| s.has_doc,
+                        |s| s.has_document(),
                         |s| s.byte_order == Some(ByteOrder::BigEndian),
                     ),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition("Toggle Byte Order", crate::actions::ToggleByteOrder, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Toggle Byte Order", crate::actions::ToggleByteOrder, |s| s.has_document()),
                 ],
             ),
             MenuItemDef::submenu("Encoding", encoding_items),
@@ -759,14 +880,22 @@ fn build_view_menu() -> MenuDef {
             MenuItemDef::submenu(
                 "Custom Line Breaks",
                 vec![
-                    MenuItemDef::action_with_condition("Break Line", crate::actions::AddCustomBreak, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Join Lines", crate::actions::JoinLine, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Break Line", crate::actions::AddCustomBreak, |s| s.has_doc && s.has_non_empty_doc),
+                    MenuItemDef::action_with_condition("Join Lines", crate::actions::JoinLine, |s| s.has_doc && s.has_non_empty_doc),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition("Remove Break Backward", crate::actions::RemoveCustomBreakBackward, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Remove Break Forward", crate::actions::RemoveCustomBreakForward, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Reset Breaks in Selection", crate::actions::RemoveCustomBreaksInRange, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Remove Break Backward", crate::actions::RemoveCustomBreakBackward, |s| {
+                        s.has_doc && s.can_remove_break_backward
+                    }),
+                    MenuItemDef::action_with_condition("Remove Break Forward", crate::actions::RemoveCustomBreakForward, |s| {
+                        s.has_doc && s.can_remove_break_forward
+                    }),
+                    MenuItemDef::action_with_condition("Reset Breaks in Selection", crate::actions::RemoveCustomBreaksInRange, |s| {
+                        s.has_doc && s.has_selection && s.has_custom_layout
+                    }),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition("Reset Custom Breaks", crate::actions::ClearAllCustomBreaks, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Reset Custom Breaks", crate::actions::ClearAllCustomBreaks, |s| {
+                        s.has_doc && s.has_custom_layout
+                    }),
                 ],
             ),
         ],
@@ -777,17 +906,19 @@ fn build_go_menu() -> MenuDef {
     MenuDef {
         name: "Go",
         items: vec![
-            MenuItemDef::action_with_condition("Go to Address...", crate::actions::ToggleGoToAddress, |s| s.has_doc),
+            MenuItemDef::action_with_condition("Go to Address...", crate::actions::ToggleGoToAddress, |s| s.has_document()),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition("Navigate Back", crate::actions::NavigateBack, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Navigate Forward", crate::actions::NavigateForward, |s| s.has_doc),
+            MenuItemDef::action_with_condition("Navigate Back", crate::actions::NavigateBack, |s| s.has_doc && s.can_navigate_back),
+            MenuItemDef::action_with_condition("Navigate Forward", crate::actions::NavigateForward, |s| s.has_doc && s.can_navigate_forward),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition("Go to Beginning", crate::actions::GoToBeginning, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Go to End", crate::actions::GoToEnd, |s| s.has_doc),
-            MenuItemDef::action_with_condition("Switch Hex / ASCII Column", crate::actions::ToggleEditColumn, |s| s.has_doc),
+            MenuItemDef::action_with_condition("Go to Beginning", crate::actions::GoToBeginning, |s| s.has_document()),
+            MenuItemDef::action_with_condition("Go to End", crate::actions::GoToEnd, |s| s.has_document()),
+            MenuItemDef::action_with_condition("Switch Hex / ASCII Column", crate::actions::ToggleEditColumn, |s| {
+                s.has_document() && s.can_switch_column
+            }),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition("Next Difference", crate::actions::NextDifference, |s| s.has_diff),
-            MenuItemDef::action_with_condition("Previous Difference", crate::actions::PrevDifference, |s| s.has_diff),
+            MenuItemDef::action_with_condition("Next Difference", crate::actions::NextDifference, |s| s.has_diff && s.has_diff_differences),
+            MenuItemDef::action_with_condition("Previous Difference", crate::actions::PrevDifference, |s| s.has_diff && s.has_diff_differences),
         ],
     }
 }
@@ -800,7 +931,7 @@ fn build_analysis_menu() -> MenuDef {
                 "Structure (Kaitai Struct)",
                 vec![
                     MenuItemDef::action_with_condition("Load Definition...", crate::actions::LoadStructureDefinition, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Clear Definition", crate::actions::ClearStructureDefinition, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Clear Definition", crate::actions::ClearStructureDefinition, |s| s.has_doc && s.has_structure),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition_and_check(
                         "Toggle Inline Structure View",
@@ -809,8 +940,8 @@ fn build_analysis_menu() -> MenuDef {
                         |s| s.has_doc && s.inline_structure_view,
                     ),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition("Expand All", crate::actions::ExpandAllStructure, |s| s.has_doc),
-                    MenuItemDef::action_with_condition("Collapse All", crate::actions::CollapseAllStructure, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Expand All", crate::actions::ExpandAllStructure, |s| s.has_doc && s.has_structure_result),
+                    MenuItemDef::action_with_condition("Collapse All", crate::actions::CollapseAllStructure, |s| s.has_doc && s.has_structure_result),
                 ],
             ),
             MenuItemDef::separator(),
@@ -820,14 +951,16 @@ fn build_analysis_menu() -> MenuDef {
             MenuItemDef::submenu(
                 "Compare / Diff",
                 vec![
-                    MenuItemDef::action("Compare Open Files...", crate::actions::CompareOpenFiles),
-                    MenuItemDef::action("Compare Visible Split Panes", crate::actions::CompareVisiblePanes),
+                    MenuItemDef::action_with_condition("Compare Open Files...", crate::actions::CompareOpenFiles, |s| s.can_compare_open_files),
+                    MenuItemDef::action_with_condition("Compare Visible Split Panes", crate::actions::CompareVisiblePanes, |s| {
+                        s.can_compare_visible_panes
+                    }),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition("Swap Diff Files", crate::actions::SwapDiffFiles, |s| s.has_diff),
                     MenuItemDef::action_with_condition("Refresh Diff", crate::actions::RefreshDiff, |s| s.has_diff),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition("Next Difference", crate::actions::NextDifference, |s| s.has_diff),
-                    MenuItemDef::action_with_condition("Previous Difference", crate::actions::PrevDifference, |s| s.has_diff),
+                    MenuItemDef::action_with_condition("Next Difference", crate::actions::NextDifference, |s| s.has_diff && s.has_diff_differences),
+                    MenuItemDef::action_with_condition("Previous Difference", crate::actions::PrevDifference, |s| s.has_diff && s.has_diff_differences),
                 ],
             ),
         ],
@@ -838,9 +971,7 @@ fn build_scratch_menu() -> MenuDef {
     let recent_scratches = crate::service::ScratchService::list_scratches();
     let mut recent_items = Vec::new();
     if recent_scratches.is_empty() {
-        recent_items.push(MenuItemDef::action_with_condition("No Recent Scratches", crate::actions::NewScratchpad, |_| {
-            false
-        }));
+        recent_items.push(MenuItemDef::placeholder("No Recent Scratches"));
     } else {
         for entry in recent_scratches.into_iter().take(15) {
             let label = if entry.title != entry.filename {
@@ -859,7 +990,7 @@ fn build_scratch_menu() -> MenuDef {
             MenuItemDef::separator(),
             MenuItemDef::action("New Scratchpad", crate::actions::NewScratchpad),
             MenuItemDef::action("Open Scratchpad...", crate::actions::OpenScratchpadDialog),
-            MenuItemDef::action_with_condition("Switch Note Palette...", crate::actions::QuickOpen, |s| s.has_scratch),
+            MenuItemDef::action("Switch Note Palette...", crate::actions::QuickOpen),
             MenuItemDef::submenu("Recent Scratches", recent_items),
             MenuItemDef::separator(),
             MenuItemDef::action_with_condition("Toggle View Mode", crate::actions::ToggleScratchpadMode, |s| s.has_scratch),
@@ -869,9 +1000,9 @@ fn build_scratch_menu() -> MenuDef {
             MenuItemDef::submenu(
                 "Insert into Scratchpad",
                 vec![
-                    MenuItemDef::action_with_condition("as Offset", crate::actions::InsertActiveOffsetOnly, |s| s.has_scratch),
-                    MenuItemDef::action_with_condition("as Hex Bytes", crate::actions::InsertActiveHexBytes, |s| s.has_scratch),
-                    MenuItemDef::action_with_condition("as Text / String", crate::actions::InsertActiveText, |s| s.has_scratch),
+                    MenuItemDef::action_with_condition("as Offset", crate::actions::InsertActiveOffsetOnly, |s| s.has_any_editor),
+                    MenuItemDef::action_with_condition("as Hex Bytes", crate::actions::InsertActiveHexBytes, |s| s.has_any_editor),
+                    MenuItemDef::action_with_condition("as Text / String", crate::actions::InsertActiveText, |s| s.has_any_editor),
                 ],
             ),
             MenuItemDef::action_with_condition("Export Scratchpad As...", crate::actions::ExportScratchpadAs, |s| s.has_scratch),
@@ -884,11 +1015,11 @@ fn build_window_menu() -> MenuDef {
     MenuDef {
         name: "Window",
         items: vec![
-            MenuItemDef::action("Split Right", crate::actions::SplitRight),
-            MenuItemDef::action("Split Down", crate::actions::SplitDown),
+            MenuItemDef::action_with_condition("Split Right", crate::actions::SplitRight, |s| s.has_active_tab()),
+            MenuItemDef::action_with_condition("Split Down", crate::actions::SplitDown, |s| s.has_active_tab()),
             MenuItemDef::separator(),
-            MenuItemDef::action("Next Tab", crate::actions::ActivateNextTab),
-            MenuItemDef::action("Previous Tab", crate::actions::ActivatePreviousTab),
+            MenuItemDef::action_with_condition("Next Tab", crate::actions::ActivateNextTab, |s| s.can_close_others),
+            MenuItemDef::action_with_condition("Previous Tab", crate::actions::ActivatePreviousTab, |s| s.can_close_others),
         ],
     }
 }
@@ -949,6 +1080,13 @@ mod tests {
         assert!(has_open);
         assert!(has_recent);
 
+        let switch_note = scratch_menu
+            .items
+            .iter()
+            .find(|item| matches!(item, MenuItemDef::Action { label, .. } if label.as_ref() == "Switch Note Palette..."))
+            .expect("Switch Note Palette item found");
+        assert!(matches!(switch_note, MenuItemDef::Action { is_enabled: None, .. }));
+
         let insert_submenu = scratch_menu
             .items
             .iter()
@@ -958,21 +1096,21 @@ mod tests {
             })
             .expect("Insert into Scratchpad submenu found");
         assert_eq!(insert_submenu.len(), 3);
-        let offset_item = insert_submenu
-            .iter()
-            .find(|item| matches!(item, MenuItemDef::Action { label, .. } if label.as_ref() == "as Offset"))
-            .expect("as Offset item found");
-        if let MenuItemDef::Action { is_enabled: Some(cond), .. } = offset_item {
-            assert!(cond(&MenuEditorState {
-                has_scratch: true,
-                ..Default::default()
-            }));
-            assert!(!cond(&MenuEditorState {
-                has_scratch: false,
-                ..Default::default()
-            }));
-        } else {
-            panic!("as Offset item must have condition");
+        for item in insert_submenu {
+            if let MenuItemDef::Action { is_enabled: Some(cond), .. } = item {
+                assert!(cond(&MenuEditorState {
+                    has_any_editor: true,
+                    has_scratch: false,
+                    ..Default::default()
+                }));
+                assert!(!cond(&MenuEditorState {
+                    has_any_editor: false,
+                    has_scratch: true,
+                    ..Default::default()
+                }));
+            } else {
+                panic!("Insert into Scratchpad item must have condition");
+            }
         }
 
         let export_item = scratch_menu
@@ -1128,14 +1266,25 @@ mod tests {
             _ => panic!("Expected action with is_enabled"),
         };
 
-        let state_can_copy_no_sel = MenuEditorState {
+        let state_can_copy_doc = MenuEditorState {
+            has_doc: true,
             can_copy: true,
             has_selection: false,
             ..Default::default()
         };
-        assert!(is_enabled(&state_can_copy_no_sel));
+        assert!(is_enabled(&state_can_copy_doc));
+
+        let state_can_copy_diff = MenuEditorState {
+            has_doc: false,
+            has_diff: true,
+            can_copy: true,
+            has_selection: false,
+            ..Default::default()
+        };
+        assert!(is_enabled(&state_can_copy_diff));
 
         let state_cannot_copy = MenuEditorState {
+            has_doc: true,
             can_copy: false,
             has_selection: false,
             ..Default::default()
@@ -1155,7 +1304,8 @@ mod tests {
         for item in copy_as_submenu {
             match item {
                 MenuItemDef::Action { is_enabled: Some(f), .. } => {
-                    assert!(f(&state_can_copy_no_sel));
+                    assert!(f(&state_can_copy_doc));
+                    assert!(!f(&state_can_copy_diff));
                     assert!(!f(&state_cannot_copy));
                 }
                 _ => panic!("Expected action item with is_enabled in Copy As"),
@@ -1377,14 +1527,18 @@ mod tests {
                 ..Default::default()
             }));
             assert!(cond(&MenuEditorState {
+                has_diff: true,
+                ..Default::default()
+            }));
+            assert!(cond(&MenuEditorState {
+                has_tab: true,
+                ..Default::default()
+            }));
+            assert!(cond(&MenuEditorState {
                 has_scratch: true,
                 ..Default::default()
             }));
-            assert!(!cond(&MenuEditorState {
-                has_doc: false,
-                has_scratch: false,
-                ..Default::default()
-            }));
+            assert!(!cond(&MenuEditorState::default()));
         } else {
             panic!("Focus Active Editor item must have condition");
         }
@@ -1557,43 +1711,373 @@ mod tests {
     fn test_diff_and_close_tab_menu_conditions() {
         let menus = application_menus();
         let commands = super::collect_palette_commands(&menus);
+        let find_cmd = |title: &str| commands.iter().find(|c| c.title == title).unwrap_or_else(|| panic!("missing command {title}"));
 
         let empty = MenuEditorState::default();
         let doc_only = MenuEditorState {
             has_doc: true,
             has_tab: true,
+            has_file_path: true,
+            has_non_empty_doc: true,
+            has_selection: true,
+            can_copy: true,
+            has_search_query: true,
+            can_switch_column: true,
+            can_navigate_back: true,
+            can_navigate_forward: true,
+            has_bookmarks: true,
+            has_bookmark_filter: true,
+            can_unfold_bookmark_at_cursor: true,
+            has_custom_layout: true,
+            can_remove_break_backward: true,
+            can_remove_break_forward: true,
+            has_structure: true,
+            has_structure_result: true,
             ..Default::default()
         };
-        let diff_only = MenuEditorState {
+        let diff_no_diffs = MenuEditorState {
             has_diff: true,
             has_tab: true,
+            has_file_path: true,
+            has_non_empty_doc: true,
+            has_selection: true,
+            can_copy: true,
+            has_search_query: true,
+            can_switch_column: true,
+            has_diff_differences: false,
             ..Default::default()
+        };
+        let diff_with_diffs = MenuEditorState {
+            has_diff_differences: true,
+            ..diff_no_diffs
         };
         let settings_tab_only = MenuEditorState {
             has_tab: true,
             ..Default::default()
         };
 
-        for title in [
-            "Go: Next Difference",
-            "Go: Previous Difference",
-            "Analysis: Compare / Diff > Swap Diff Files",
-            "Analysis: Compare / Diff > Refresh Diff",
-            "Analysis: Compare / Diff > Next Difference",
-            "Analysis: Compare / Diff > Previous Difference",
-        ] {
-            let cmd = commands.iter().find(|c| c.title == title).unwrap_or_else(|| panic!("missing command {title}"));
-            assert!(cmd.is_executable(&diff_only), "{title} must be enabled for diff");
+        for title in ["Analysis: Compare / Diff > Swap Diff Files", "Analysis: Compare / Diff > Refresh Diff"] {
+            let cmd = find_cmd(title);
+            assert!(cmd.is_executable(&diff_no_diffs), "{title} must be enabled for diff even with zero differences");
+            assert!(cmd.is_executable(&diff_with_diffs), "{title} must be enabled for diff");
             assert!(!cmd.is_executable(&doc_only), "{title} must be disabled for non-diff doc");
             assert!(!cmd.is_executable(&empty), "{title} must be disabled when empty");
         }
 
-        for title in ["File: Close Tab", "File: Close Other Tabs > Close All Tabs"] {
-            let cmd = commands.iter().find(|c| c.title == title).unwrap_or_else(|| panic!("missing command {title}"));
+        for title in [
+            "Go: Next Difference",
+            "Go: Previous Difference",
+            "Analysis: Compare / Diff > Next Difference",
+            "Analysis: Compare / Diff > Previous Difference",
+        ] {
+            let cmd = find_cmd(title);
+            assert!(cmd.is_executable(&diff_with_diffs), "{title} must be enabled when diff has differences");
+            assert!(!cmd.is_executable(&diff_no_diffs), "{title} must be disabled when diff has zero differences");
+            assert!(!cmd.is_executable(&doc_only), "{title} must be disabled for non-diff doc");
+            assert!(!cmd.is_executable(&empty), "{title} must be disabled when empty");
+        }
+
+        // Commands supported in both EditorView and DiffView
+        for title in [
+            "File: Save",
+            "File: Save As...",
+            "File: Copy Path",
+            "File: Copy File Name",
+            "Edit: Cut",
+            "Edit: Copy",
+            "Edit: Paste",
+            "Edit: Toggle Insert Mode",
+            "Edit: Toggle Read-only",
+            "Edit: Select All",
+            "Edit: Find",
+            "Edit: Replace...",
+            "Edit: Find Next",
+            "Edit: Find Previous",
+            "View: Radix > Hexadecimal (16)",
+            "View: Grouping > 1 Byte (8-bit)",
+            "View: Byte Order > Little Endian",
+            "View: Byte Order > Toggle Byte Order",
+            "Go: Go to Address...",
+            "Go: Go to Beginning",
+            "Go: Go to End",
+            "Go: Switch Hex / ASCII Column",
+        ] {
+            let cmd = find_cmd(title);
+            assert!(cmd.is_executable(&doc_only), "{title} must be enabled for EditorView");
+            assert!(cmd.is_executable(&diff_no_diffs), "{title} must be enabled for DiffView");
+            assert!(!cmd.is_executable(&empty), "{title} must be disabled when empty");
+        }
+
+        // Commands exclusive to single-document EditorView (must be disabled in DiffView)
+        for title in [
+            "File: Export > Base64...",
+            "File: Export > Motorola S-Record...",
+            "File: Export > Intel HEX...",
+            "File: Export > Raw Binary...",
+            "File: Reveal in File Manager",
+            "Edit: Fill Selection...",
+            "Edit: Copy As > as Hex Dump",
+            "Edit: Find in File (Scan All)",
+            "Edit: Bookmark > Red",
+            "Edit: Bookmark > Clear Bookmark",
+            "Edit: Bookmark > Clear All Bookmarks",
+            "Edit: Bookmark > Import Bookmarks...",
+            "Edit: Bookmark > Export Bookmarks...",
+            "Edit: Bookmark Visibility > Show All Bookmarks",
+            "Edit: Bookmark Visibility > Hide All Bookmarks",
+            "Edit: Bookmark Visibility > Show Only Bookmarked Regions",
+            "Edit: Bookmark Visibility > Unfold at Cursor",
+            "Edit: Bookmark Visibility > Toggle by Color > Red",
+            "Edit: Bookmark Visibility > Show Only Color > Only Red",
+            "View: Custom Line Breaks > Break Line",
+            "View: Custom Line Breaks > Join Lines",
+            "View: Custom Line Breaks > Remove Break Backward",
+            "View: Custom Line Breaks > Remove Break Forward",
+            "View: Custom Line Breaks > Reset Breaks in Selection",
+            "View: Custom Line Breaks > Reset Custom Breaks",
+            "Go: Navigate Back",
+            "Go: Navigate Forward",
+            "Analysis: Structure (Kaitai Struct) > Load Definition...",
+            "Analysis: Structure (Kaitai Struct) > Clear Definition",
+            "Analysis: Structure (Kaitai Struct) > Toggle Inline Structure View",
+            "Analysis: Structure (Kaitai Struct) > Expand All",
+            "Analysis: Structure (Kaitai Struct) > Collapse All",
+        ] {
+            let cmd = find_cmd(title);
+            assert!(cmd.is_executable(&doc_only), "{title} must be enabled for EditorView");
+            assert!(!cmd.is_executable(&diff_with_diffs), "{title} must be disabled for DiffView");
+            assert!(!cmd.is_executable(&empty), "{title} must be disabled when empty");
+        }
+
+        for title in [
+            "File: Close Tab",
+            "File: Close Other Tabs > Close All Tabs",
+            "Window: Split Right",
+            "Window: Split Down",
+        ] {
+            let cmd = find_cmd(title);
             assert!(cmd.is_executable(&settings_tab_only), "{title} must be enabled for Settings/non-doc tab");
-            assert!(cmd.is_executable(&diff_only), "{title} must be enabled for Diff tab");
+            assert!(cmd.is_executable(&diff_no_diffs), "{title} must be enabled for Diff tab");
             assert!(cmd.is_executable(&doc_only), "{title} must be enabled for Doc tab");
             assert!(!cmd.is_executable(&empty), "{title} must be disabled when no tabs open");
+        }
+    }
+
+    #[test]
+    fn test_refined_menu_disabled_conditions() {
+        let menus = application_menus();
+        let commands = super::collect_palette_commands(&menus);
+        let find_cmd = |title: &str| commands.iter().find(|c| c.title == title).unwrap_or_else(|| panic!("missing command {title}"));
+
+        let empty = MenuEditorState::default();
+
+        // File: Close Folder
+        let close_folder = find_cmd("File: Close Folder");
+        assert!(!close_folder.is_executable(&empty));
+        assert!(close_folder.is_executable(&MenuEditorState {
+            has_open_folder: true,
+            ..Default::default()
+        }));
+
+        // Untitled doc (no absolute file path): Copy File Name allowed, Copy Path / Reveal disabled
+        let untitled_doc = MenuEditorState {
+            has_doc: true,
+            has_file_path: false,
+            ..Default::default()
+        };
+        assert!(find_cmd("File: Copy File Name").is_executable(&untitled_doc));
+        assert!(!find_cmd("File: Copy Path").is_executable(&untitled_doc));
+        assert!(!find_cmd("File: Reveal in File Manager").is_executable(&untitled_doc));
+
+        // Read-only doc: Find enabled, Replace disabled
+        let ro_doc = MenuEditorState {
+            has_doc: true,
+            is_read_only: true,
+            ..Default::default()
+        };
+        assert!(find_cmd("Edit: Find").is_executable(&ro_doc));
+        assert!(!find_cmd("Edit: Replace...").is_executable(&ro_doc));
+
+        // Find Next / Previous require a non-empty search query
+        let doc_no_query = MenuEditorState {
+            has_doc: true,
+            has_search_query: false,
+            ..Default::default()
+        };
+        let doc_with_query = MenuEditorState {
+            has_search_query: true,
+            ..doc_no_query
+        };
+        assert!(!find_cmd("Edit: Find Next").is_executable(&doc_no_query));
+        assert!(!find_cmd("Edit: Find Previous").is_executable(&doc_no_query));
+        assert!(find_cmd("Edit: Find Next").is_executable(&doc_with_query));
+        assert!(find_cmd("Edit: Find Previous").is_executable(&doc_with_query));
+
+        // Empty (0-byte) doc: Select All, Bookmark add, Break/Join Line disabled
+        let empty_doc = MenuEditorState {
+            has_doc: true,
+            has_non_empty_doc: false,
+            ..Default::default()
+        };
+        assert!(!find_cmd("Edit: Select All").is_executable(&empty_doc));
+        assert!(!find_cmd("Edit: Bookmark > Red").is_executable(&empty_doc));
+        assert!(!find_cmd("View: Custom Line Breaks > Break Line").is_executable(&empty_doc));
+        assert!(!find_cmd("View: Custom Line Breaks > Join Lines").is_executable(&empty_doc));
+        // Import Bookmarks works even on a doc with no bookmarks yet
+        assert!(find_cmd("Edit: Bookmark > Import Bookmarks...").is_executable(&empty_doc));
+
+        // Bookmark clear / export / visibility conditions
+        assert!(!find_cmd("Edit: Bookmark > Clear Bookmark").is_executable(&empty_doc));
+        assert!(!find_cmd("Edit: Bookmark > Clear All Bookmarks").is_executable(&empty_doc));
+        assert!(!find_cmd("Edit: Bookmark > Export Bookmarks...").is_executable(&empty_doc));
+        assert!(!find_cmd("Edit: Bookmark Visibility > Show All Bookmarks").is_executable(&empty_doc));
+        assert!(!find_cmd("Edit: Bookmark Visibility > Hide All Bookmarks").is_executable(&empty_doc));
+        assert!(!find_cmd("Edit: Bookmark Visibility > Show Only Bookmarked Regions").is_executable(&empty_doc));
+        assert!(!find_cmd("Edit: Bookmark Visibility > Unfold at Cursor").is_executable(&empty_doc));
+        // Hide unbookmarked toggle remains enabled when active so user can turn it off even if bookmarks were cleared
+        let hide_unbookmarked_only = MenuEditorState {
+            has_doc: true,
+            hide_unbookmarked: true,
+            has_bookmark_filter: true,
+            ..Default::default()
+        };
+        assert!(find_cmd("Edit: Bookmark Visibility > Show Only Bookmarked Regions").is_executable(&hide_unbookmarked_only));
+        assert!(find_cmd("Edit: Bookmark Visibility > Show All Bookmarks").is_executable(&hide_unbookmarked_only));
+
+        // Custom Line Breaks removal / reset conditions
+        let no_layout = MenuEditorState {
+            has_doc: true,
+            has_selection: true,
+            has_custom_layout: false,
+            ..Default::default()
+        };
+        assert!(!find_cmd("View: Custom Line Breaks > Remove Break Backward").is_executable(&no_layout));
+        assert!(!find_cmd("View: Custom Line Breaks > Remove Break Forward").is_executable(&no_layout));
+        assert!(!find_cmd("View: Custom Line Breaks > Reset Breaks in Selection").is_executable(&no_layout));
+        assert!(!find_cmd("View: Custom Line Breaks > Reset Custom Breaks").is_executable(&no_layout));
+        let layout_no_sel = MenuEditorState {
+            has_doc: true,
+            has_selection: false,
+            has_custom_layout: true,
+            ..Default::default()
+        };
+        assert!(!find_cmd("View: Custom Line Breaks > Reset Breaks in Selection").is_executable(&layout_no_sel));
+        assert!(find_cmd("View: Custom Line Breaks > Reset Custom Breaks").is_executable(&layout_no_sel));
+
+        // Navigation history and column switching
+        assert!(!find_cmd("Go: Navigate Back").is_executable(&empty_doc));
+        assert!(!find_cmd("Go: Navigate Forward").is_executable(&empty_doc));
+        assert!(!find_cmd("Go: Switch Hex / ASCII Column").is_executable(&empty_doc));
+        assert!(find_cmd("Go: Switch Hex / ASCII Column").is_executable(&MenuEditorState {
+            has_doc: true,
+            can_switch_column: true,
+            ..Default::default()
+        }));
+
+        // Structure definition vs parse result
+        let struct_def_only = MenuEditorState {
+            has_doc: true,
+            has_structure: true,
+            has_structure_result: false,
+            ..Default::default()
+        };
+        assert!(find_cmd("Analysis: Structure (Kaitai Struct) > Load Definition...").is_executable(&empty_doc));
+        assert!(!find_cmd("Analysis: Structure (Kaitai Struct) > Clear Definition").is_executable(&empty_doc));
+        assert!(find_cmd("Analysis: Structure (Kaitai Struct) > Clear Definition").is_executable(&struct_def_only));
+        assert!(!find_cmd("Analysis: Structure (Kaitai Struct) > Expand All").is_executable(&struct_def_only));
+        assert!(!find_cmd("Analysis: Structure (Kaitai Struct) > Collapse All").is_executable(&struct_def_only));
+
+        // Compare Open Files / Compare Visible Split Panes
+        assert!(!find_cmd("Analysis: Compare / Diff > Compare Open Files...").is_executable(&empty));
+        assert!(!find_cmd("Analysis: Compare / Diff > Compare Visible Split Panes").is_executable(&empty));
+        assert!(find_cmd("Analysis: Compare / Diff > Compare Open Files...").is_executable(&MenuEditorState {
+            can_compare_open_files: true,
+            ..Default::default()
+        }));
+        assert!(
+            find_cmd("Analysis: Compare / Diff > Compare Visible Split Panes").is_executable(&MenuEditorState {
+                can_compare_visible_panes: true,
+                ..Default::default()
+            })
+        );
+
+        // Window: Next Tab / Previous Tab require multiple tabs
+        let single_tab = MenuEditorState {
+            has_tab: true,
+            can_close_others: false,
+            ..Default::default()
+        };
+        let multi_tab = MenuEditorState {
+            has_tab: true,
+            can_close_others: true,
+            ..Default::default()
+        };
+        assert!(!find_cmd("Window: Next Tab").is_executable(&single_tab));
+        assert!(!find_cmd("Window: Previous Tab").is_executable(&single_tab));
+        assert!(find_cmd("Window: Next Tab").is_executable(&multi_tab));
+        assert!(find_cmd("Window: Previous Tab").is_executable(&multi_tab));
+    }
+
+    #[test]
+    fn test_last_menu_state_roundtrip() {
+        let state = MenuEditorState {
+            has_doc: true,
+            has_tab: true,
+            has_open_folder: true,
+            can_undo: true,
+            ..Default::default()
+        };
+        super::store_last_menu_state(state);
+        assert_eq!(super::last_menu_state(), state);
+    }
+
+    #[test]
+    fn test_command_palette_omits_placeholders_and_includes_shortcuts() {
+        let menus = vec![super::MenuDef {
+            name: "Scratch",
+            items: vec![
+                MenuItemDef::action("New Scratchpad", crate::actions::NewScratchpad),
+                MenuItemDef::submenu("Recent Scratches", vec![MenuItemDef::placeholder("No Recent Scratches")]),
+            ],
+        }];
+        let commands = super::collect_palette_commands(&menus);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].title, "Scratch: New Scratchpad");
+
+        // Verify real application menus never expose "No Recent Scratches" in the Command Palette
+        let app_commands = super::collect_palette_commands(&application_menus());
+        assert!(
+            !app_commands.iter().any(|c| c.label.as_ref() == "No Recent Scratches"),
+            "Placeholder entries must not appear in Command Palette"
+        );
+
+        let find_shortcut = |title: &str| {
+            app_commands
+                .iter()
+                .find(|c| c.title == title)
+                .unwrap_or_else(|| panic!("missing command {title}"))
+                .shortcut
+                .as_deref()
+        };
+
+        assert_eq!(find_shortcut("Go: Switch Hex / ASCII Column"), Some("Tab"));
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(find_shortcut("Edit: Replace..."), Some("⌥⌘F"));
+            assert_eq!(find_shortcut("View: Zoom In"), Some("⌘+"));
+            assert_eq!(find_shortcut("View: Zoom Out"), Some("⌘-"));
+            assert_eq!(find_shortcut("View: Reset Zoom"), Some("⌘0"));
+            assert_eq!(find_shortcut("Go: Navigate Back"), Some("⌃-"));
+            assert_eq!(find_shortcut("Go: Navigate Forward"), Some("⌃⇧-"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(find_shortcut("Edit: Replace..."), Some("Ctrl+H"));
+            assert_eq!(find_shortcut("View: Zoom In"), Some("Ctrl++"));
+            assert_eq!(find_shortcut("View: Zoom Out"), Some("Ctrl+-"));
+            assert_eq!(find_shortcut("View: Reset Zoom"), Some("Ctrl+0"));
+            assert_eq!(find_shortcut("Go: Navigate Back"), Some("Alt+Left"));
+            assert_eq!(find_shortcut("Go: Navigate Forward"), Some("Alt+Right"));
         }
     }
 

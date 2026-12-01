@@ -849,11 +849,27 @@ impl Render for ScratchpadView {
                     .context_menu({
                         let focus_handle = self.focus_handle.clone();
                         move |menu, window, cx| {
+                            let insert_disabled = !crate::ui::menus::last_menu_state().has_any_editor;
                             menu.action_context(focus_handle.clone())
                                 .submenu("Insert from Active Editor", window, cx, move |menu, _window, _cx| {
-                                    menu.menu_with_icon("as Offset", IconName::Hash, Box::new(crate::actions::InsertActiveOffsetOnly))
-                                        .menu_with_icon("as Hex Bytes", IconName::Binary, Box::new(crate::actions::InsertActiveHexBytes))
-                                        .menu_with_icon("as Text / String", IconName::FileText, Box::new(crate::actions::InsertActiveText))
+                                    menu.menu_with_icon_and_disabled(
+                                        "as Offset",
+                                        IconName::Hash,
+                                        Box::new(crate::actions::InsertActiveOffsetOnly),
+                                        insert_disabled,
+                                    )
+                                    .menu_with_icon_and_disabled(
+                                        "as Hex Bytes",
+                                        IconName::Binary,
+                                        Box::new(crate::actions::InsertActiveHexBytes),
+                                        insert_disabled,
+                                    )
+                                    .menu_with_icon_and_disabled(
+                                        "as Text / String",
+                                        IconName::FileText,
+                                        Box::new(crate::actions::InsertActiveText),
+                                        insert_disabled,
+                                    )
                                 })
                                 .separator()
                                 .menu_with_icon("New Scratchpad", IconName::Plus, Box::new(crate::actions::NewScratchpad))

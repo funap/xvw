@@ -609,6 +609,10 @@ impl BookmarkStore {
         self.hidden_colors.contains(&item.color) || self.hidden_ids.contains(&item.id)
     }
 
+    pub fn has_any_visibility_filter(&self) -> bool {
+        !self.hidden_colors.is_empty() || !self.hidden_ids.is_empty() || self.hide_unbookmarked
+    }
+
     pub fn toggle_color(&mut self, color: BookmarkColor) {
         if self.is_color_hidden(color) {
             self.show_color(color);

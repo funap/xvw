@@ -160,6 +160,10 @@ impl TableDelegate for StructTreeTableDelegate {
             .menu_with_check("Binary (2)", value_radix == DisplayRadix::Binary, Box::new(crate::actions::SetRadixBin))
         });
 
+        let can_expand_all = self.flattened_fields.iter().any(|f| f.has_children && f.is_collapsed);
+        let can_collapse_all = self.flattened_fields.iter().any(|f| f.has_children && !f.is_collapsed);
+        let copy_value_disabled = field_value.is_empty();
+
         menu.action_context(context_focus)
             .menu_with_icon(
                 format!("Go to Offset ({})", offset_hex),
@@ -170,10 +174,11 @@ impl TableDelegate for StructTreeTableDelegate {
                 }),
             )
             .separator()
-            .menu_with_icon(
+            .menu_with_icon_and_disabled(
                 format!("Copy Value ({})", field_value),
                 IconName::Copy,
                 Box::new(CopyFieldValue { value: field_value }),
+                copy_value_disabled,
             )
             .menu_with_icon(
                 format!("Copy Field Name ({})", field_id),
@@ -195,8 +200,18 @@ impl TableDelegate for StructTreeTableDelegate {
                 Box::new(crate::actions::ExportStructureYaml),
             )
             .separator()
-            .menu_with_icon("Expand All", IconName::ChevronDown, Box::new(crate::actions::ExpandAllStructure))
-            .menu_with_icon("Collapse All", IconName::ChevronUp, Box::new(crate::actions::CollapseAllStructure))
+            .menu_with_icon_and_disabled(
+                "Expand All",
+                IconName::ChevronDown,
+                Box::new(crate::actions::ExpandAllStructure),
+                !can_expand_all,
+            )
+            .menu_with_icon_and_disabled(
+                "Collapse All",
+                IconName::ChevronUp,
+                Box::new(crate::actions::CollapseAllStructure),
+                !can_collapse_all,
+            )
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {

@@ -152,10 +152,13 @@ impl TableDelegate for SearchTableDelegate {
         let buffer_data = buffer.as_ref().map(|b| b.data());
         let (preview_hex, preview_text) = format_row_previews(buffer_data, offset, match_len, encoding, hex_case);
 
+        let hex_empty = preview_hex.is_empty();
+        let text_empty = preview_text.is_empty();
+
         menu.action_context(self.focus_handle.clone())
             .menu_with_icon("Copy Address", IconName::Hash, Box::new(CopyAddress { value: offset_value }))
-            .menu_with_icon("Copy Hex Value", IconName::Binary, Box::new(CopyValue { value: preview_hex }))
-            .menu_with_icon("Copy Text", IconName::TextInitial, Box::new(CopyText { value: preview_text }))
+            .menu_with_icon_and_disabled("Copy Hex Value", IconName::Binary, Box::new(CopyValue { value: preview_hex }), hex_empty)
+            .menu_with_icon_and_disabled("Copy Text", IconName::TextInitial, Box::new(CopyText { value: preview_text }), text_empty)
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
