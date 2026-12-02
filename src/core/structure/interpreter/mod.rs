@@ -1113,25 +1113,60 @@ impl KaitaiInterpreter {
 
     fn process_fixed_bytes(buf: &[u8], term: Option<u8>, pad: Option<u8>, include: bool) -> &[u8] {
         let mut slice = buf;
-        let mut found_term = false;
+        if let Some(p) = pad
+            && term != Some(p)
+        {
+            let mut end = slice.len();
+            while end > 0 && slice[end - 1] == p {
+                end -= 1;
+            }
+            slice = &slice[..end];
+        }
         if let Some(t) = term
             && let Some(pos) = slice.iter().position(|&b| b == t)
         {
-            found_term = true;
             let end = if include { pos + 1 } else { pos };
             slice = &slice[..end];
         }
-        if let Some(p) = pad {
-            let skip_strip = found_term && include && term == Some(p);
-            if !skip_strip {
-                let mut end = slice.len();
-                while end > 0 && slice[end - 1] == p {
-                    end -= 1;
-                }
-                slice = &slice[..end];
+        slice
+    }
+
+    fn process_fixed_bytes_multi<'b>(buf: &'b [u8], term: &[u8], pad: Option<u8>, include: bool) -> &'b [u8] {
+        let mut slice = buf;
+        if let Some(p) = pad
+            && !(term.len() == 1 && term[0] == p)
+        {
+            let mut end = slice.len();
+            while end > 0 && slice[end - 1] == p {
+                end -= 1;
             }
+            slice = &slice[..end];
+        }
+        let unit_size = term.len();
+        if unit_size > 0
+            && let Some(chunk_idx) = slice.chunks_exact(unit_size).position(|c| c == term)
+        {
+            let idx = chunk_idx * unit_size;
+            let end = if include { idx + unit_size } else { idx };
+            slice = &slice[..end];
         }
         slice
+    }
+
+    fn strz_terminator(&self, attr: &KsyAttr) -> Vec<u8> {
+        if let Some(t) = Self::attr_terminator(attr) {
+            return vec![t];
+        }
+        let enc = attr.encoding.as_deref().or(self.global_encoding.as_deref()).unwrap_or("");
+        let norm = enc.trim().to_ascii_uppercase().replace('_', "-");
+        match norm.as_str() {
+            "UTF-16LE" | "UTF16LE" | "UTF16-LE" | "UTF-16-LE" | "CSUTF16LE" | "UCS-2LE" | "UCS2LE" | "UTF-16BE" | "UTF16BE" | "UTF16-BE" | "UTF-16-BE"
+            | "CSUTF16BE" | "UCS-2BE" | "UCS2BE" => vec![0, 0],
+            "UTF-32LE" | "UTF32LE" | "UTF32-LE" | "UTF-32-LE" | "CSUTF32LE" | "UTF-32BE" | "UTF32BE" | "UTF32-BE" | "UTF-32-BE" | "CSUTF32BE" => {
+                vec![0, 0, 0, 0]
+            }
+            _ => vec![0],
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1224,16 +1259,20 @@ impl KaitaiInterpreter {
                 }
             }
             "strz" => {
-                let term = Self::attr_terminator(attr).unwrap_or(0);
+                let term = self.strz_terminator(attr);
                 if attr.size.is_some() || attr.size_eos {
                     let read_size = if attr.size_eos { self.remaining_bytes(stream) } else { size };
                     let buf = stream.read_bytes_slice(read_size)?;
-                    let processed = Self::process_fixed_bytes(buf, Some(term), Self::attr_pad_right(attr), attr.include);
+                    let processed = Self::process_fixed_bytes_multi(buf, &term, Self::attr_pad_right(attr), attr.include);
                     let s = self.decode_string(processed, attr);
                     Some((FieldValue::String(s), read_size, Vec::new()))
                 } else {
                     let pos_before = stream.pos() as usize;
-                    let buf = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error)?;
+                    let buf = if term.len() == 1 {
+                        stream.read_bytes_term(term[0], attr.include, attr.consume, attr.eos_error)?
+                    } else {
+                        stream.read_bytes_term_multi_aligned(&term, attr.include, attr.consume, attr.eos_error)?
+                    };
                     let sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
                     let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include);
                     let s = self.decode_string(processed, attr);

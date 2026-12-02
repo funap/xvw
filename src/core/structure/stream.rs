@@ -341,6 +341,29 @@ impl<'a> KaitaiStream<'a> {
         }
     }
 
+    pub fn read_bytes_term_multi_aligned(&mut self, terminator: &[u8], include: bool, consume: bool, eos_error: bool) -> Option<Vec<u8>> {
+        self.align_to_byte();
+        let unit_size = terminator.len();
+        if unit_size == 0 {
+            return Some(Vec::new());
+        }
+
+        let rem = &self.data[self.pos..];
+        if let Some(chunk_idx) = rem.chunks_exact(unit_size).position(|c| c == terminator) {
+            let idx = chunk_idx * unit_size;
+            let result_len = if include { idx + unit_size } else { idx };
+            let result = rem[..result_len].to_vec();
+            self.pos += if consume { idx + unit_size } else { idx };
+            Some(result)
+        } else if eos_error {
+            None
+        } else {
+            let result = rem.to_vec();
+            self.pos = self.data.len();
+            Some(result)
+        }
+    }
+
     pub fn ensure_fixed_contents(&mut self, expected: &[u8]) -> Option<Vec<u8>> {
         self.align_to_byte();
         let end = self.pos.checked_add(expected.len())?;
