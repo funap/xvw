@@ -245,6 +245,7 @@ impl<'a> ASTParser<'a> {
     fn parse_primary(&mut self) -> ExprAST {
         let mut node = match self.take_token() {
             Token::Number(n) => ExprAST::Number(n),
+            Token::UnsignedNumber(u) => ExprAST::UnsignedNumber(u),
             Token::Float(f) => ExprAST::Float(f),
             Token::String(s) => ExprAST::Str(s),
             Token::Identifier(id) => {

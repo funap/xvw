@@ -125,13 +125,6 @@ impl KaitaiInterpreter {
         self.context.insert(format!("__bool__:{prefix}._io.eof"), eof);
     }
 
-    pub(super) fn record_empty_io_state(&mut self, prefix: &str) {
-        self.context.insert(format!("{prefix}._io.pos"), 0);
-        self.context.insert(format!("{prefix}._io.size"), 0);
-        self.context.insert(format!("{prefix}._io.eof"), 1);
-        self.context.insert(format!("__bool__:{prefix}._io.eof"), 1);
-    }
-
     pub(super) fn sync_active_io_states(&mut self, stream: &KaitaiStream) {
         let prefixes = self.active_io_prefixes.clone();
         for prefix in &prefixes {
@@ -252,6 +245,9 @@ impl KaitaiInterpreter {
                 }
             }
             crate::core::structure::expression::ExprValue::Int(_) => {}
+            crate::core::structure::expression::ExprValue::UInt(_) => {
+                self.set_context_int_with_undo(format!("__uint__:{key}"), 1, undo);
+            }
         }
     }
 
@@ -332,12 +328,18 @@ impl KaitaiInterpreter {
                 }
             }
             crate::core::structure::expression::ExprValue::Int(_) => {}
+            crate::core::structure::expression::ExprValue::UInt(_) => {
+                self.context.insert(format!("__uint__:{key}"), 1);
+            }
         }
     }
 
     pub(super) fn record_field_value(&mut self, key: &str, val: &FieldValue) {
         self.context.insert(key.to_string(), val.to_i64());
         match val {
+            FieldValue::U64(v) if *v > i64::MAX as u64 => {
+                self.context.insert(format!("__uint__:{key}"), 1);
+            }
             FieldValue::F32(f) => {
                 self.context.insert(format!("__float__:{key}"), (*f as f64).to_bits() as i64);
             }

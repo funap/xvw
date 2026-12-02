@@ -509,6 +509,7 @@ impl KaitaiInterpreter {
                             FieldValue::I64(v)
                         }
                     }
+                    crate::core::structure::expression::ExprValue::UInt(v) => FieldValue::U64(v),
                     crate::core::structure::expression::ExprValue::Float(v) => FieldValue::F64(v),
                     crate::core::structure::expression::ExprValue::Str(s) => FieldValue::String(s),
                     crate::core::structure::expression::ExprValue::Bool(b) => FieldValue::Bool(b),
@@ -822,9 +823,15 @@ impl KaitaiInterpreter {
             .or_else(|| {
                 if matches!(
                     switch_val,
-                    crate::core::structure::expression::ExprValue::Int(_) | crate::core::structure::expression::ExprValue::Bool(_)
+                    crate::core::structure::expression::ExprValue::Int(_)
+                        | crate::core::structure::expression::ExprValue::UInt(_)
+                        | crate::core::structure::expression::ExprValue::Bool(_)
                 ) {
-                    cases.get(&switch_int.to_string())
+                    if let crate::core::structure::expression::ExprValue::UInt(u) = switch_val {
+                        cases.get(&u.to_string()).or_else(|| cases.get(&switch_int.to_string()))
+                    } else {
+                        cases.get(&switch_int.to_string())
+                    }
                 } else {
                     None
                 }
@@ -841,6 +848,10 @@ impl KaitaiInterpreter {
             let case_val = ExprEvaluator::evaluate_rich(k, &silent_ctx);
             let matched = match (switch_val, &case_val) {
                 (crate::core::structure::expression::ExprValue::Int(a), crate::core::structure::expression::ExprValue::Int(b)) => a == b,
+                (
+                    crate::core::structure::expression::ExprValue::UInt(_) | crate::core::structure::expression::ExprValue::Int(_),
+                    crate::core::structure::expression::ExprValue::UInt(_) | crate::core::structure::expression::ExprValue::Int(_),
+                ) => switch_val.to_i128() == case_val.to_i128(),
                 (crate::core::structure::expression::ExprValue::Bool(a), crate::core::structure::expression::ExprValue::Bool(b)) => a == b,
                 (crate::core::structure::expression::ExprValue::Str(a), crate::core::structure::expression::ExprValue::Str(b)) => a == b,
                 (crate::core::structure::expression::ExprValue::Bytes(a), _) => case_val.as_bytes().is_some_and(|b| a == &b),

@@ -4,6 +4,7 @@ use super::parser::ASTParser;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprAST {
     Number(i64),
+    UnsignedNumber(u64),
     Float(f64),
     Str(String),
     Bool(bool),

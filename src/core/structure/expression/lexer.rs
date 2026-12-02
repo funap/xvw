@@ -1,6 +1,7 @@
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Token {
     Number(i64),
+    UnsignedNumber(u64),
     Float(f64),
     Identifier(String),
     String(String),
@@ -163,6 +164,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn u64_to_token(val: u64) -> Token {
+        if let Ok(i) = i64::try_from(val) {
+            Token::Number(i)
+        } else {
+            Token::UnsignedNumber(val)
+        }
+    }
+
     fn lex_number(&mut self) -> Token {
         let start = self.pos;
         if self.current_char() == '0' {
@@ -176,8 +185,8 @@ impl<'a> Lexer<'a> {
                         self.pos += 1;
                     }
                     let hex_str: String = self.input[hex_start..self.pos].chars().filter(|c| *c != '_').collect();
-                    let val = u64::from_str_radix(&hex_str, 16).map(|v| v as i64).unwrap_or(0);
-                    return Token::Number(val);
+                    let val = u64::from_str_radix(&hex_str, 16).unwrap_or(0);
+                    return Self::u64_to_token(val);
                 }
                 if next == 'b' || next == 'B' {
                     self.pos += 1;
@@ -186,8 +195,8 @@ impl<'a> Lexer<'a> {
                         self.pos += 1;
                     }
                     let bin_str: String = self.input[bin_start..self.pos].chars().filter(|c| *c != '_').collect();
-                    let val = u64::from_str_radix(&bin_str, 2).map(|v| v as i64).unwrap_or(0);
-                    return Token::Number(val);
+                    let val = u64::from_str_radix(&bin_str, 2).unwrap_or(0);
+                    return Self::u64_to_token(val);
                 }
                 if next == 'o' || next == 'O' {
                     self.pos += 1;
@@ -196,8 +205,8 @@ impl<'a> Lexer<'a> {
                         self.pos += 1;
                     }
                     let oct_str: String = self.input[oct_start..self.pos].chars().filter(|c| *c != '_').collect();
-                    let val = u64::from_str_radix(&oct_str, 8).map(|v| v as i64).unwrap_or(0);
-                    return Token::Number(val);
+                    let val = u64::from_str_radix(&oct_str, 8).unwrap_or(0);
+                    return Self::u64_to_token(val);
                 }
             }
         }
@@ -238,8 +247,13 @@ impl<'a> Lexer<'a> {
             let val: f64 = clean_str.parse().unwrap_or(0.0);
             return Token::Float(val);
         }
-        let val = clean_str.parse::<i64>().or_else(|_| clean_str.parse::<u64>().map(|v| v as i64)).unwrap_or(0);
-        Token::Number(val)
+        if let Ok(i) = clean_str.parse::<i64>() {
+            Token::Number(i)
+        } else if let Ok(u) = clean_str.parse::<u64>() {
+            Token::UnsignedNumber(u)
+        } else {
+            Token::Number(0)
+        }
     }
 
     fn lex_identifier(&mut self) -> Token {

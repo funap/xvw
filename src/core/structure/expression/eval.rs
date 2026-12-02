@@ -51,6 +51,7 @@ pub static G_EMPTY_BYTE_MAP: std::sync::LazyLock<HashMap<String, Vec<u8>>> = std
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprValue {
     Int(i64),
+    UInt(u64),
     Float(f64),
     Str(String),
     Bool(bool),
@@ -62,6 +63,7 @@ impl ExprValue {
     pub fn to_i64(&self) -> i64 {
         match self {
             ExprValue::Int(v) => *v,
+            ExprValue::UInt(v) => *v as i64,
             ExprValue::Float(v) => *v as i64,
             ExprValue::Str(_) => 0,
             ExprValue::Bool(v) => {
@@ -74,9 +76,29 @@ impl ExprValue {
             ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
         }
     }
+    pub fn to_i128(&self) -> i128 {
+        match self {
+            ExprValue::Int(v) => *v as i128,
+            ExprValue::UInt(v) => *v as i128,
+            ExprValue::Float(v) => *v as i128,
+            ExprValue::Bool(v) => i128::from(*v),
+            ExprValue::Str(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+        }
+    }
+    pub fn is_uint(&self) -> bool {
+        matches!(self, ExprValue::UInt(_))
+    }
+    pub fn int_or_uint(val: i128, prefer_unsigned: bool) -> Self {
+        if prefer_unsigned && val > i64::MAX as i128 && val <= u64::MAX as i128 {
+            ExprValue::UInt(val as u64)
+        } else {
+            ExprValue::Int(val as i64)
+        }
+    }
     pub fn to_bool(&self) -> bool {
         match self {
             ExprValue::Int(v) => *v != 0,
+            ExprValue::UInt(v) => *v != 0,
             ExprValue::Float(v) => *v != 0.0,
             ExprValue::Str(s) => !s.is_empty(),
             ExprValue::Bool(v) => *v,
@@ -87,6 +109,7 @@ impl ExprValue {
     pub fn to_string_val(&self) -> String {
         match self {
             ExprValue::Int(v) => v.to_string(),
+            ExprValue::UInt(v) => v.to_string(),
             ExprValue::Float(v) => v.to_string(),
             ExprValue::Str(s) => s.clone(),
             ExprValue::Bool(v) => v.to_string(),
@@ -103,6 +126,7 @@ impl ExprValue {
     pub fn to_f64(&self) -> f64 {
         match self {
             ExprValue::Int(v) => *v as f64,
+            ExprValue::UInt(v) => *v as f64,
             ExprValue::Float(v) => *v,
             ExprValue::Str(_) => 0.0,
             ExprValue::Bool(v) => {
@@ -270,6 +294,9 @@ impl ExprAST {
             return Some(ExprValue::Bytes(val.clone()));
         }
         if let Some(&val) = ctx.values.get(path) {
+            if ctx.values.get(&format!("__uint__:{path}")).copied().unwrap_or(0) != 0 {
+                return Some(ExprValue::UInt(val as u64));
+            }
             return Some(ExprValue::Int(val));
         }
         None
@@ -551,6 +578,7 @@ impl ExprAST {
     pub fn eval(&self, ctx: &EvalContext) -> ExprValue {
         match self {
             ExprAST::Number(n) => ExprValue::Int(*n),
+            ExprAST::UnsignedNumber(u) => ExprValue::UInt(*u),
             ExprAST::Float(f) => ExprValue::Float(*f),
             ExprAST::Str(s) => ExprValue::Str(s.clone()),
             ExprAST::Bool(b) => ExprValue::Bool(*b),
@@ -596,6 +624,7 @@ impl ExprAST {
                                 }
                             }
                             ExprValue::Int(v) => ExprValue::Str(v.to_string()),
+                            ExprValue::UInt(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Float(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Bool(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Str(s) => ExprValue::Str(s),
@@ -605,6 +634,7 @@ impl ExprAST {
                         let radix = args.first().map(|a| a.eval(ctx).to_i64() as u32).unwrap_or(10);
                         match base_val {
                             ExprValue::Str(ref s) => ExprValue::Int(parse_str_to_int(s, radix)),
+                            ExprValue::UInt(u) => ExprValue::UInt(u),
                             _ => ExprValue::Int(base_val.to_i64()),
                         }
                     }
@@ -628,11 +658,23 @@ impl ExprAST {
                     UnaryOp::Neg => {
                         if val.is_float() {
                             ExprValue::Float(-val.to_f64())
+                        } else if let ExprValue::UInt(u) = val {
+                            if u == (i64::MAX as u64) + 1 {
+                                ExprValue::Int(i64::MIN)
+                            } else {
+                                ExprValue::Int((u as i64).wrapping_neg())
+                            }
                         } else {
                             ExprValue::Int(val.to_i64().wrapping_neg())
                         }
                     }
-                    UnaryOp::BitNot => ExprValue::Int(!val.to_i64()),
+                    UnaryOp::BitNot => {
+                        if let ExprValue::UInt(u) = val {
+                            ExprValue::UInt(!u)
+                        } else {
+                            ExprValue::Int(!val.to_i64())
+                        }
+                    }
                 }
             }
             ExprAST::Ternary {
@@ -666,12 +708,15 @@ impl ExprAST {
                 _ => {
                     let l = left.eval(ctx);
                     let r = right.eval(ctx);
+                    let prefer_u = l.is_uint() || r.is_uint();
                     match op {
                         BinaryOp::Add => {
                             if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
                                 ExprValue::Str(format!("{}{}", l.to_string_val(), r.to_string_val()))
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Float(l.to_f64() + r.to_f64())
+                            } else if prefer_u {
+                                ExprValue::int_or_uint(l.to_i128() + r.to_i128(), true)
                             } else {
                                 ExprValue::Int(l.to_i64().wrapping_add(r.to_i64()))
                             }
@@ -679,6 +724,8 @@ impl ExprAST {
                         BinaryOp::Sub => {
                             if l.is_float() || r.is_float() {
                                 ExprValue::Float(l.to_f64() - r.to_f64())
+                            } else if prefer_u {
+                                ExprValue::int_or_uint(l.to_i128() - r.to_i128(), true)
                             } else {
                                 ExprValue::Int(l.to_i64().wrapping_sub(r.to_i64()))
                             }
@@ -686,6 +733,8 @@ impl ExprAST {
                         BinaryOp::Mul => {
                             if l.is_float() || r.is_float() {
                                 ExprValue::Float(l.to_f64() * r.to_f64())
+                            } else if prefer_u {
+                                ExprValue::int_or_uint(l.to_i128().wrapping_mul(r.to_i128()), true)
                             } else {
                                 ExprValue::Int(l.to_i64().wrapping_mul(r.to_i64()))
                             }
@@ -705,10 +754,10 @@ impl ExprAST {
                                     ExprValue::Float(l.to_f64() / r_val)
                                 }
                             } else {
-                                let r_val = r.to_i64();
-                                if let Some(res) = l.to_i64().checked_div(r_val) {
-                                    ExprValue::Int(res)
-                                } else {
+                                let l_val = l.to_i128();
+                                let r_val = r.to_i128();
+                                let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
+                                if r_val == 0 || is_i64_min_overflow {
                                     if let Some(err_cell) = ctx.errors {
                                         err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
                                             message: if r_val == 0 {
@@ -720,16 +769,19 @@ impl ExprAST {
                                         });
                                     }
                                     ExprValue::Int(0)
+                                } else {
+                                    let q = l_val / r_val;
+                                    let rem = l_val % r_val;
+                                    let res = if rem != 0 && (l_val ^ r_val) < 0 { q - 1 } else { q };
+                                    ExprValue::int_or_uint(res, prefer_u)
                                 }
                             }
                         }
                         BinaryOp::Mod => {
-                            let l_val = l.to_i64();
-                            let r_val = r.to_i64();
-                            if let Some(rem) = l_val.checked_rem(r_val) {
-                                let res = if r_val > 0 && rem < 0 { rem + r_val } else { rem };
-                                ExprValue::Int(res)
-                            } else {
+                            let l_val = l.to_i128();
+                            let r_val = r.to_i128();
+                            let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
+                            if r_val == 0 || is_i64_min_overflow {
                                 if let Some(err_cell) = ctx.errors {
                                     err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
                                         message: if r_val == 0 {
@@ -741,13 +793,31 @@ impl ExprAST {
                                     });
                                 }
                                 ExprValue::Int(0)
+                            } else {
+                                let rem = l_val % r_val;
+                                let res = if r_val > 0 && rem < 0 { rem + r_val } else { rem };
+                                ExprValue::int_or_uint(res, prefer_u)
                             }
                         }
-                        BinaryOp::Shl => ExprValue::Int(l.to_i64().wrapping_shl(r.to_i64() as u32)),
-                        BinaryOp::Shr => ExprValue::Int(l.to_i64().wrapping_shr(r.to_i64() as u32)),
-                        BinaryOp::BitAnd => ExprValue::Int(l.to_i64() & r.to_i64()),
-                        BinaryOp::BitOr => ExprValue::Int(l.to_i64() | r.to_i64()),
-                        BinaryOp::BitXor => ExprValue::Int(l.to_i64() ^ r.to_i64()),
+                        BinaryOp::Shl => {
+                            if prefer_u {
+                                let res = (l.to_i64() as u64).wrapping_shl(r.to_i64() as u32);
+                                ExprValue::int_or_uint(res as i128, true)
+                            } else {
+                                ExprValue::Int(l.to_i64().wrapping_shl(r.to_i64() as u32))
+                            }
+                        }
+                        BinaryOp::Shr => {
+                            if let ExprValue::UInt(u) = l {
+                                let res = u.wrapping_shr(r.to_i64() as u32);
+                                ExprValue::int_or_uint(res as i128, true)
+                            } else {
+                                ExprValue::Int(l.to_i64().wrapping_shr(r.to_i64() as u32))
+                            }
+                        }
+                        BinaryOp::BitAnd => ExprValue::int_or_uint((l.to_i128() & r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
+                        BinaryOp::BitOr => ExprValue::int_or_uint((l.to_i128() | r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
+                        BinaryOp::BitXor => ExprValue::int_or_uint((l.to_i128() ^ r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
                         BinaryOp::Equal => {
                             if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
                                 && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
@@ -762,7 +832,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() == r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() == r.to_i64())
+                                ExprValue::Bool(l.to_i128() == r.to_i128())
                             }
                         }
                         BinaryOp::NotEqual => {
@@ -779,7 +849,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() != r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() != r.to_i64())
+                                ExprValue::Bool(l.to_i128() != r.to_i128())
                             }
                         }
                         BinaryOp::Greater => {
@@ -792,7 +862,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() > r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() > r.to_i64())
+                                ExprValue::Bool(l.to_i128() > r.to_i128())
                             }
                         }
                         BinaryOp::GreaterEqual => {
@@ -805,7 +875,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() >= r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() >= r.to_i64())
+                                ExprValue::Bool(l.to_i128() >= r.to_i128())
                             }
                         }
                         BinaryOp::Less => {
@@ -818,7 +888,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() < r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() < r.to_i64())
+                                ExprValue::Bool(l.to_i128() < r.to_i128())
                             }
                         }
                         BinaryOp::LessEqual => {
@@ -831,7 +901,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() <= r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() <= r.to_i64())
+                                ExprValue::Bool(l.to_i128() <= r.to_i128())
                             }
                         }
                         BinaryOp::LogicalAnd | BinaryOp::LogicalOr => unreachable!(),
