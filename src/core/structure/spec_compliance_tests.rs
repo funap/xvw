@@ -2897,3 +2897,283 @@ seq:
     let enc_res = KaitaiInterpreter::new(enc_ksy).parse(&mut enc_stream);
     assert!(!enc_res.errors.is_empty(), "Expected error for unknown encoding");
 }
+
+#[test]
+fn test_spec_6_casts_sizeof_fstring_and_unmatched_switch() {
+    // 1. Unmatched unsized switch-on without default `_` produces null / omitted field
+    let switch_ksy = parse_ksy(
+        r#"
+meta:
+  id: switch_manual_enum_invalid
+seq:
+  - id: opcodes
+    type: opcode
+    repeat: eos
+instances:
+  body0_is_null:
+    value: opcodes[0].body == null
+  body1_is_null:
+    value: opcodes[1].body == null
+types:
+  opcode:
+    seq:
+      - id: code
+        type: u1
+        enum: code_enum
+      - id: body
+        type:
+          switch-on: code
+          cases:
+            'code_enum::intval': intval
+            'code_enum::strval': strval
+    enums:
+      code_enum:
+        1: foo
+        73: intval
+        83: strval
+    types:
+      intval:
+        seq:
+          - id: value
+            type: u1
+      strval:
+        seq:
+          - id: value
+            type: strz
+            encoding: ASCII
+"#,
+    );
+    let mut sw_stream = KaitaiStream::new(&[0xff, 0x01]);
+    let sw_res = KaitaiInterpreter::new(switch_ksy).parse(&mut sw_stream);
+    assert!(sw_res.errors.is_empty(), "switch errors: {:?}", sw_res.errors);
+    assert_eq!(sw_res.fields.iter().filter(|f| f.id == "opcodes").count(), 2);
+    let opcodes: Vec<_> = sw_res.fields.iter().filter(|f| f.id == "opcodes").collect();
+    assert!(!opcodes[0].children.iter().any(|c| c.id == "body"));
+    assert!(!opcodes[1].children.iter().any(|c| c.id == "body"));
+    assert_eq!(sw_res.fields.iter().find(|f| f.id == "body0_is_null").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(sw_res.fields.iter().find(|f| f.id == "body1_is_null").unwrap().value, FieldValue::Bool(true));
+
+    // 2. `.as<bytes>` and `.as<T>` casts (including cast_to_top, nav_parent_switch_cast, io_local_var)
+    let cast_ksy = parse_ksy(
+        r#"
+meta:
+  id: cast_suite
+seq:
+  - id: one
+    type: u1
+  - id: two
+    type: u1
+  - id: opcodes
+    type: opcode
+    repeat: expr
+    repeat-expr: 2
+instances:
+  calc_bytes:
+    value: '[one, two].as<bytes>'
+  opcodes_0_str_value:
+    value: opcodes[0].body.as<opcode::strval>.value
+  opcodes_1_int_value:
+    value: opcodes[1].body.as<opcode::intval>.value
+  self_copy:
+    pos: 0
+    type: cast_suite
+    if: false
+  always_null:
+    value: opcodes[1].body.as<opcode::intval>.value
+    if: opcodes[0].as<opcode>._io.pos < 0
+types:
+  opcode:
+    seq:
+      - id: code
+        type: u1
+      - id: body
+        type:
+          switch-on: code
+          cases:
+            73: intval
+            83: strval
+    types:
+      intval:
+        seq:
+          - id: value
+            type: u1
+      strval:
+        seq:
+          - id: value
+            type: strz
+            encoding: ASCII
+"#,
+    );
+    let mut cast_data = vec![0xff, 0x01];
+    cast_data.push(b'S');
+    cast_data.extend_from_slice(b"foobar\0");
+    cast_data.push(b'I');
+    cast_data.push(0x42);
+    let mut cast_stream = KaitaiStream::new(&cast_data);
+    let cast_res = KaitaiInterpreter::new(cast_ksy).parse(&mut cast_stream);
+    assert!(cast_res.errors.is_empty(), "cast errors: {:?}", cast_res.errors);
+    assert_eq!(
+        cast_res.fields.iter().find(|f| f.id == "calc_bytes").unwrap().value,
+        FieldValue::Bytes(vec![0xff, 0x01])
+    );
+    assert_eq!(
+        cast_res.fields.iter().find(|f| f.id == "opcodes_0_str_value").unwrap().value,
+        FieldValue::String("foobar".to_string())
+    );
+    assert_eq!(
+        cast_res.fields.iter().find(|f| f.id == "opcodes_1_int_value").unwrap().value,
+        FieldValue::U64(0x42)
+    );
+
+    // nav_parent_switch_cast + io_local_var
+    let nav_cast_ksy = parse_ksy(
+        r#"
+meta:
+  id: nav_parent_switch_cast
+seq:
+  - id: main
+    type: foo
+  - id: always_null
+    type: u1
+    if: mess_up.as<dummy>._io.pos < 0
+  - id: followup
+    type: u1
+instances:
+  mess_up:
+    io: _root._io
+    pos: 0
+    size: 2
+    type:
+      switch-on: 2
+      cases:
+        1: dummy
+        2: dummy
+  main_flag:
+    value: main.buf.as<nav_parent_switch_cast::foo::one>.branch.flag
+types:
+  dummy: {}
+  foo:
+    seq:
+      - id: buf_type
+        type: u1
+      - id: flag
+        type: u1
+      - id: buf
+        size: 4
+        type:
+          switch-on: buf_type
+          cases:
+            0: zero
+            1: one
+    types:
+      zero:
+        seq:
+          - id: branch
+            type: common
+      one:
+        seq:
+          - id: branch
+            type: common
+      common:
+        instances:
+          flag:
+            value: '_parent._parent.as<foo>.flag'
+"#,
+    );
+    let mut nav_stream = KaitaiStream::new(&[1, 7, 1, 2, 3, 4, 20]);
+    let nav_res = KaitaiInterpreter::new(nav_cast_ksy).parse(&mut nav_stream);
+    assert!(nav_res.errors.is_empty(), "nav cast errors: {:?}", nav_res.errors);
+    assert_eq!(nav_res.fields.iter().find(|f| f.id == "main_flag").unwrap().value, FieldValue::U64(7));
+    assert_eq!(nav_res.fields.iter().find(|f| f.id == "followup").unwrap().value, FieldValue::U8(20));
+
+    // 3. `sizeof<T>` and root `_sizeof` (both unsized and sized child)
+    let sizeof_ksy = parse_ksy(
+        r#"
+meta:
+  id: expr_sizeof_suite
+  endian: le
+types:
+  block:
+    seq:
+      - id: a
+        type: u1
+      - id: b
+        type: u4
+      - id: c
+        size: 2
+      - id: d
+        type: subblock
+    types:
+      subblock:
+        seq:
+          - id: x
+            size: 4
+seq:
+  - id: block1
+    type: block
+    size: 14
+  - id: more
+    type: u2
+instances:
+  sizeof_block:
+    value: sizeof<block>
+  sizeof_subblock:
+    value: sizeof<block::subblock>
+  self_sizeof:
+    value: _sizeof
+  block1_sizeof:
+    value: block1._sizeof
+"#,
+    );
+    let mut sizeof_stream = KaitaiStream::new(&[0u8; 32]);
+    let sizeof_res = KaitaiInterpreter::new(sizeof_ksy).parse(&mut sizeof_stream);
+    assert!(sizeof_res.errors.is_empty(), "sizeof errors: {:?}", sizeof_res.errors);
+    assert_eq!(sizeof_res.fields.iter().find(|f| f.id == "sizeof_block").unwrap().value, FieldValue::U64(11));
+    assert_eq!(sizeof_res.fields.iter().find(|f| f.id == "sizeof_subblock").unwrap().value, FieldValue::U64(4));
+    assert_eq!(sizeof_res.fields.iter().find(|f| f.id == "self_sizeof").unwrap().value, FieldValue::U64(16));
+    assert_eq!(sizeof_res.fields.iter().find(|f| f.id == "block1_sizeof").unwrap().value, FieldValue::U64(14));
+
+    // 4. `f"..."` f-strings
+    let fstr_ksy = parse_ksy(
+        r#"
+meta:
+  id: expr_fstring_0
+  encoding: ASCII
+seq:
+  - id: seq_str
+    type: str
+    size: 5
+  - id: seq_int
+    type: u1
+instances:
+  empty:
+    value: 'f""'
+  literal:
+    value: 'f"abc"'
+  literal_with_escapes:
+    value: |
+      f"abc\n\tt"
+  head_and_int_literal:
+    value: |
+      f"abc={123}"
+  head_and_str_literal:
+    value: |
+      f"abc={'foo'}"
+  head_and_int:
+    value: 'f"abc={seq_int}"'
+  head_and_str:
+    value: 'f"abc={seq_str}"'
+"#,
+    );
+    let mut fstr_stream = KaitaiStream::new(b"foo|ba");
+    let fstr_res = KaitaiInterpreter::new(fstr_ksy).parse(&mut fstr_stream);
+    assert!(fstr_res.errors.is_empty(), "fstring errors: {:?}", fstr_res.errors);
+    let get_fstr = |id: &str| fstr_res.fields.iter().find(|f| f.id == id).unwrap().value.clone();
+    assert_eq!(get_fstr("empty"), FieldValue::String(String::new()));
+    assert_eq!(get_fstr("literal"), FieldValue::String("abc".to_string()));
+    assert_eq!(get_fstr("literal_with_escapes"), FieldValue::String("abc\n\tt".to_string()));
+    assert_eq!(get_fstr("head_and_int_literal"), FieldValue::String("abc=123".to_string()));
+    assert_eq!(get_fstr("head_and_str_literal"), FieldValue::String("abc=foo".to_string()));
+    assert_eq!(get_fstr("head_and_int"), FieldValue::String("abc=97".to_string()));
+    assert_eq!(get_fstr("head_and_str"), FieldValue::String("abc=foo|b".to_string()));
+}
