@@ -2568,3 +2568,50 @@ instances:
     let and_check = result.fields.iter().find(|f| f.id == "and_check").unwrap();
     assert_eq!(and_check.value, FieldValue::Bool(true));
 }
+
+#[test]
+fn test_spec_4_15_bitfields_repeat_eos_and_offsets() {
+    let ksy = parse_ksy(
+        r#"
+meta:
+  id: bitfields_repeat_eos
+seq:
+  - id: bits
+    type: b1
+    repeat: eos
+"#,
+    );
+    let data = [0b1111_0000u8, 0b0101_1010u8];
+    let mut stream = KaitaiStream::new(&data);
+    let result = KaitaiInterpreter::new(ksy).parse(&mut stream);
+    assert!(result.errors.is_empty());
+    assert_eq!(result.fields.len(), 16);
+    assert_eq!(result.fields[0].value, FieldValue::Bool(true));
+    assert_eq!(result.fields[0].offset, 0);
+    assert_eq!(result.fields[4].value, FieldValue::Bool(false));
+    assert_eq!(result.fields[4].offset, 0);
+    assert_eq!(result.fields[8].value, FieldValue::Bool(false));
+    assert_eq!(result.fields[8].offset, 1);
+    assert_eq!(result.fields[9].value, FieldValue::Bool(true));
+    assert_eq!(result.fields[9].offset, 1);
+
+    let ksy_b4 = parse_ksy(
+        r#"
+meta:
+  id: bitfields_repeat_b4
+seq:
+  - id: nibbles
+    type: b4
+    repeat: eos
+"#,
+    );
+    let data_b4 = [0x4F, 0x01];
+    let mut stream_b4 = KaitaiStream::new(&data_b4);
+    let res_b4 = KaitaiInterpreter::new(ksy_b4).parse(&mut stream_b4);
+    assert!(res_b4.errors.is_empty());
+    assert_eq!(res_b4.fields.len(), 4);
+    assert_eq!(res_b4.fields[0].value, FieldValue::U64(4));
+    assert_eq!(res_b4.fields[1].value, FieldValue::U64(15));
+    assert_eq!(res_b4.fields[2].value, FieldValue::U64(0));
+    assert_eq!(res_b4.fields[3].value, FieldValue::U64(1));
+}
