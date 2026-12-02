@@ -2576,7 +2576,7 @@ types:
         5: zero_label
     seq:
       - id: ignored
-        type: u1
+        size-eos: true
   inner_fail:
     params:
       - id: p

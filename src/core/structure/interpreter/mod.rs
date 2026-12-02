@@ -625,7 +625,7 @@ impl KaitaiInterpreter {
                                     results.push(field);
                                     self.update_array_metadata(loop_attr, &results, &mut array_stats);
                                     if loop_attr.pos.is_none() {
-                                        if stream.bit_pos() <= bit_pos_before {
+                                        if stream.bit_pos() <= bit_pos_before && i >= 1024 {
                                             break;
                                         }
                                     } else if field_size == 0 && (field_offset >= stream_len || prev_zero_pos == Some(field_offset)) {
@@ -1560,38 +1560,46 @@ impl KaitaiInterpreter {
         let nested_scope = scope.child(&type_def.types, &type_def.enums);
         self.bind_scoped_enums_with_undo("", type_def, &mut scope_undo);
 
-        // If size is explicitly 0, return an empty struct immediately (consume nothing).
-        if size_val == Some(0) {
-            self.record_empty_io_state(&stack_prefix);
-            self.restore_scope_bindings(scope_undo);
-            self.set_endian(saved_endian);
-            self.global_bit_endian = saved_bit_endian;
-            self.global_encoding = saved_encoding;
-            self.recursion_depth -= 1;
-            self.id_stack.pop();
-            return Some((FieldValue::Struct, 0, Vec::new()));
-        }
-
-        // Align bit cursor when entering a new struct ONLY if neither fixed nor calculated bitfields are mid-byte?
-        // Note: In Kaitai Struct, subtypes do not reset bit alignment unless stream changes (substream).
-        let use_substream = (size_val.is_some() && size_val != Some(0)) || attr.size_eos;
+        let term_opt = Self::attr_terminator(attr);
+        let pad_opt = Self::attr_pad_right(attr);
+        let use_substream = size_val.is_some() || attr.size_eos || term_opt.is_some();
         let saved_stream_size = self.stream_size;
         let saved_active_io = self.active_io_prefixes.clone();
 
         let res = (|| {
             if use_substream {
-                let sub_size = if attr.size_eos { self.remaining_bytes(stream) } else { size_val.unwrap_or(0) };
-                let processed_buf_opt = if let Some(ref process_val) = attr.process {
-                    let raw_bytes = stream.read_bytes(sub_size)?;
-                    Some(self.apply_process(process_val, &raw_bytes, stream)?)
+                let (outer_consumed, owned_buf_opt) = if size_val.is_some() || attr.size_eos {
+                    let sub_size = if attr.size_eos { self.remaining_bytes(stream) } else { size_val.unwrap_or(0) };
+                    if term_opt.is_some() || pad_opt.is_some() || attr.process.is_some() {
+                        let raw_bytes = stream.read_bytes(sub_size)?;
+                        let stripped = Self::process_fixed_bytes(&raw_bytes, term_opt, pad_opt, attr.include);
+                        let final_bytes = if let Some(ref process_val) = attr.process {
+                            self.apply_process(process_val, stripped, stream)?
+                        } else {
+                            stripped.to_vec()
+                        };
+                        (sub_size, Some(final_bytes))
+                    } else {
+                        (sub_size, None)
+                    }
                 } else {
-                    None
+                    let term = term_opt.expect("term_opt must be Some when size/size-eos are absent");
+                    let pos_before = stream.pos() as usize;
+                    let raw_bytes = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error)?;
+                    let consumed = (stream.pos() as usize).saturating_sub(pos_before);
+                    let stripped = Self::process_fixed_bytes(&raw_bytes, None, pad_opt, attr.include);
+                    let final_bytes = if let Some(ref process_val) = attr.process {
+                        self.apply_process(process_val, stripped, stream)?
+                    } else {
+                        stripped.to_vec()
+                    };
+                    (consumed, Some(final_bytes))
                 };
 
-                let mut sub_stream = if let Some(ref processed_buf) = processed_buf_opt {
+                let mut sub_stream = if let Some(ref processed_buf) = owned_buf_opt {
                     KaitaiStream::new_with_root(processed_buf, stream.root_data())
                 } else {
-                    stream.take_substream(sub_size)?
+                    stream.take_substream(outer_consumed)?
                 };
 
                 let effective_sub_size = sub_stream.size() as usize;
@@ -1601,8 +1609,8 @@ impl KaitaiInterpreter {
                 self.record_io_state(&stack_prefix, &sub_stream);
 
                 let child_base = progress_origin.abs_base.saturating_add(start_offset);
-                let child_limit = if processed_buf_opt.is_some() {
-                    let proc_cap = child_base.saturating_add(sub_size);
+                let child_limit = if owned_buf_opt.is_some() {
+                    let proc_cap = child_base.saturating_add(outer_consumed);
                     Some(progress_origin.abs_limit.map_or(proc_cap, |lim| lim.min(proc_cap)))
                 } else {
                     progress_origin.abs_limit
@@ -1722,7 +1730,7 @@ impl KaitaiInterpreter {
                 }
 
                 self.record_io_state(&stack_prefix, &sub_stream);
-                let new_pos = u64::try_from(start_offset.saturating_add(sub_size)).unwrap_or(u64::MAX);
+                let new_pos = u64::try_from(start_offset.saturating_add(outer_consumed)).unwrap_or(u64::MAX);
                 stream.set_pos(new_pos);
                 Some(fields)
             } else {
