@@ -2758,3 +2758,51 @@ types:
     assert_eq!(rep_res.fields[0].children[0].value, FieldValue::Bytes(vec![0xAA, 0xAA]));
     assert_eq!(rep_res.fields[1].children[0].value, FieldValue::Bytes(Vec::new()));
 }
+
+#[test]
+fn test_spec_6_floor_division_and_u64_literals() {
+    let ksy = parse_ksy(
+        r#"
+meta:
+  id: floor_div_and_u64
+  endian: le
+seq:
+  - id: int_s
+    type: s4
+  - id: u8_max
+    type: u8
+instances:
+  div_pos_const:
+    value: 9837 / 13
+  div_neg_const:
+    value: -9837 / 13
+  div_pos_neg_const:
+    value: 9837 / -13
+  div_neg_neg_const:
+    value: -9837 / -13
+  div_neg_seq:
+    value: int_s / 13
+  lit_u8_dec:
+    value: 18446744073709551615
+  lit_u8_hex:
+    value: 0xffffffffffffffff
+  seq_u8_copy:
+    value: u8_max
+"#,
+    );
+    let mut data = Vec::new();
+    data.extend_from_slice(&(-52947i32).to_le_bytes());
+    data.extend_from_slice(&u64::MAX.to_le_bytes());
+    let mut stream = KaitaiStream::new(&data);
+    let res = KaitaiInterpreter::new(ksy).parse(&mut stream);
+    assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+    let get = |id: &str| res.fields.iter().find(|f| f.id == id).unwrap().value.clone();
+    assert_eq!(get("div_pos_const"), FieldValue::U64(756));
+    assert_eq!(get("div_neg_const"), FieldValue::I64(-757));
+    assert_eq!(get("div_pos_neg_const"), FieldValue::I64(-757));
+    assert_eq!(get("div_neg_neg_const"), FieldValue::U64(756));
+    assert_eq!(get("div_neg_seq"), FieldValue::I64(-4073));
+    assert_eq!(get("lit_u8_dec"), FieldValue::U64(u64::MAX));
+    assert_eq!(get("lit_u8_hex"), FieldValue::U64(u64::MAX));
+    assert_eq!(get("seq_u8_copy"), FieldValue::U64(u64::MAX));
+}
