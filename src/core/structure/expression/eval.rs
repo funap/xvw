@@ -1,5 +1,5 @@
 use super::ast::{BinaryOp, ExprAST, UnaryOp};
-use super::encoding::decode_bytes;
+use super::encoding::try_decode_bytes;
 use std::collections::HashMap;
 
 pub struct ExprEvaluator;
@@ -12,6 +12,7 @@ pub struct EvalContext<'a> {
     pub values: &'a HashMap<String, i64>,
     pub string_values: &'a HashMap<String, String>,
     pub byte_arrays: &'a HashMap<String, Vec<u8>>,
+    pub array_values: &'a HashMap<String, Vec<ExprValue>>,
     pub base_path: &'a [String],
     pub active_io_prefixes: &'a [String],
     pub stream_eof: bool,
@@ -27,10 +28,12 @@ impl<'a> EvalContext<'a> {
         let empty_strings = &G_EMPTY_STRING_MAP;
         let empty_enums = &G_EMPTY_ENUM_MAP;
         let empty_bytes = &G_EMPTY_BYTE_MAP;
+        let empty_arrays = &G_EMPTY_ARRAY_MAP;
         Self {
             values,
             string_values: empty_strings,
             byte_arrays: empty_bytes,
+            array_values: empty_arrays,
             base_path,
             active_io_prefixes: &[],
             stream_eof: false,
@@ -46,6 +49,7 @@ impl<'a> EvalContext<'a> {
 pub static G_EMPTY_STRING_MAP: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_ENUM_MAP: std::sync::LazyLock<HashMap<String, HashMap<String, String>>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_BYTE_MAP: std::sync::LazyLock<HashMap<String, Vec<u8>>> = std::sync::LazyLock::new(HashMap::new);
+pub static G_EMPTY_ARRAY_MAP: std::sync::LazyLock<HashMap<String, Vec<ExprValue>>> = std::sync::LazyLock::new(HashMap::new);
 
 /// Expression value - can be integer, float, string, bool, byte array, or general array
 #[derive(Debug, Clone, PartialEq)]
@@ -147,7 +151,8 @@ impl ExprValue {
                 let mut bytes = Vec::with_capacity(items.len());
                 for item in items {
                     match item {
-                        ExprValue::Int(n) => bytes.push(*n as u8),
+                        ExprValue::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                        ExprValue::UInt(u) if *u <= 255 => bytes.push(*u as u8),
                         _ => return None,
                     }
                 }
@@ -228,6 +233,46 @@ enum PathSegment {
     Index(i64),
 }
 
+pub(super) fn parse_str_to_int_checked(s: &str, radix: u32) -> Result<ExprValue, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.ends_with('_') || trimmed.contains("__") {
+        return Err(format!("Cannot parse string as base-{radix} integer: {s:?}"));
+    }
+    let cleaned: String = trimmed.chars().filter(|&c| c != '_').collect();
+    let (is_neg, rest) = if let Some(r) = cleaned.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = cleaned.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, cleaned.as_str())
+    };
+    let parsed = if (rest.starts_with("0x") || rest.starts_with("0X")) && (radix == 16 || radix == 10) {
+        u64::from_str_radix(&rest[2..], 16)
+    } else if (rest.starts_with("0b") || rest.starts_with("0B")) && (radix == 2 || radix == 10) {
+        u64::from_str_radix(&rest[2..], 2)
+    } else if (rest.starts_with("0o") || rest.starts_with("0O")) && (radix == 8 || radix == 10) {
+        u64::from_str_radix(&rest[2..], 8)
+    } else {
+        u64::from_str_radix(rest, radix.clamp(2, 36))
+    };
+    match parsed {
+        Ok(v) => {
+            if is_neg {
+                if v == (i64::MAX as u64) + 1 {
+                    Ok(ExprValue::Int(i64::MIN))
+                } else {
+                    Ok(ExprValue::Int((v as i64).wrapping_neg()))
+                }
+            } else if v > i64::MAX as u64 {
+                Ok(ExprValue::UInt(v))
+            } else {
+                Ok(ExprValue::Int(v as i64))
+            }
+        }
+        Err(_) => Err(format!("ConversionError: invalid base-{radix} integer: {s:?}")),
+    }
+}
+
 pub(super) fn parse_str_to_int(s: &str, radix: u32) -> i64 {
     let cleaned: String = s.trim().chars().filter(|&c| c != '_').collect();
     if cleaned.is_empty() {
@@ -260,19 +305,29 @@ pub(super) fn parse_str_to_int(s: &str, radix: u32) -> i64 {
 
 fn eval_array_min(items: &[ExprValue]) -> Option<ExprValue> {
     let first = items.first()?;
+    if items.iter().any(|v| v.is_float()) {
+        return items.iter().map(|v| v.to_f64()).reduce(f64::min).map(ExprValue::Float);
+    }
     match first {
         ExprValue::Str(_) => items.iter().map(|v| v.to_string_val()).min().map(ExprValue::Str),
-        ExprValue::Float(_) => items.iter().map(|v| v.to_f64()).reduce(f64::min).map(ExprValue::Float),
-        _ => items.iter().map(|v| v.to_i64()).min().map(ExprValue::Int),
+        _ => {
+            let prefer_u = items.iter().any(|v| v.is_uint());
+            items.iter().map(|v| v.to_i128()).min().map(|m| ExprValue::int_or_uint(m, prefer_u))
+        }
     }
 }
 
 fn eval_array_max(items: &[ExprValue]) -> Option<ExprValue> {
     let first = items.first()?;
+    if items.iter().any(|v| v.is_float()) {
+        return items.iter().map(|v| v.to_f64()).reduce(f64::max).map(ExprValue::Float);
+    }
     match first {
         ExprValue::Str(_) => items.iter().map(|v| v.to_string_val()).max().map(ExprValue::Str),
-        ExprValue::Float(_) => items.iter().map(|v| v.to_f64()).reduce(f64::max).map(ExprValue::Float),
-        _ => items.iter().map(|v| v.to_i64()).max().map(ExprValue::Int),
+        _ => {
+            let prefer_u = items.iter().any(|v| v.is_uint());
+            items.iter().map(|v| v.to_i128()).max().map(|m| ExprValue::int_or_uint(m, prefer_u))
+        }
     }
 }
 
@@ -290,6 +345,9 @@ impl ExprAST {
         if let Some(val) = ctx.string_values.get(path) {
             return Some(ExprValue::Str(val.clone()));
         }
+        if let Some(arr) = ctx.array_values.get(path) {
+            return Some(ExprValue::Array(arr.clone()));
+        }
         if let Some(val) = ctx.byte_arrays.get(path) {
             return Some(ExprValue::Bytes(val.clone()));
         }
@@ -302,7 +360,7 @@ impl ExprAST {
         None
     }
 
-    fn eval_builtin_property(base_val: ExprValue, member: &str) -> Option<ExprValue> {
+    fn eval_builtin_property(base_val: ExprValue, member: &str, ctx: &EvalContext) -> Option<ExprValue> {
         match member {
             "to_s" => match base_val {
                 ExprValue::Array(_) => {
@@ -315,7 +373,19 @@ impl ExprAST {
                 other => Some(ExprValue::Str(other.to_string_val())),
             },
             "to_i" => match base_val {
-                ExprValue::Str(ref s) => Some(ExprValue::Int(parse_str_to_int(s, 10))),
+                ExprValue::Str(ref s) => match parse_str_to_int_checked(s, 10) {
+                    Ok(v) => Some(v),
+                    Err(msg) => {
+                        if let Some(err_cell) = ctx.errors {
+                            err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                                message: msg,
+                                offset: ctx.stream_pos,
+                            });
+                        }
+                        Some(ExprValue::Int(0))
+                    }
+                },
+                ExprValue::UInt(u) => Some(ExprValue::UInt(u)),
                 other => Some(ExprValue::Int(other.to_i64())),
             },
             "length" | "size" => match base_val {
@@ -614,11 +684,23 @@ impl ExprAST {
                 match method.as_str() {
                     "to_s" => {
                         let encoding = args.first().map(|a| a.eval(ctx).to_string_val()).unwrap_or_else(|| "UTF-8".to_string());
+                        let mut decode_checked = |b: &[u8]| match try_decode_bytes(b, &encoding) {
+                            Ok(s) => s,
+                            Err(msg) => {
+                                if let Some(err_cell) = ctx.errors {
+                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                                        message: msg,
+                                        offset: ctx.stream_pos,
+                                    });
+                                }
+                                String::from_utf8_lossy(b).into_owned()
+                            }
+                        };
                         match base_val {
-                            ExprValue::Bytes(ref b) => ExprValue::Str(decode_bytes(b, &encoding)),
+                            ExprValue::Bytes(ref b) => ExprValue::Str(decode_checked(b)),
                             ExprValue::Array(_) => {
                                 if let Some(b) = base_val.as_bytes() {
-                                    ExprValue::Str(decode_bytes(&b, &encoding))
+                                    ExprValue::Str(decode_checked(&b))
                                 } else {
                                     ExprValue::Str(base_val.to_string_val())
                                 }
@@ -633,7 +715,18 @@ impl ExprAST {
                     "to_i" => {
                         let radix = args.first().map(|a| a.eval(ctx).to_i64() as u32).unwrap_or(10);
                         match base_val {
-                            ExprValue::Str(ref s) => ExprValue::Int(parse_str_to_int(s, radix)),
+                            ExprValue::Str(ref s) => match parse_str_to_int_checked(s, radix) {
+                                Ok(v) => v,
+                                Err(msg) => {
+                                    if let Some(err_cell) = ctx.errors {
+                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                                            message: msg,
+                                            offset: ctx.stream_pos,
+                                        });
+                                    }
+                                    ExprValue::Int(0)
+                                }
+                            },
                             ExprValue::UInt(u) => ExprValue::UInt(u),
                             _ => ExprValue::Int(base_val.to_i64()),
                         }
@@ -648,7 +741,7 @@ impl ExprAST {
                         let sub: String = chars[start..end].iter().collect();
                         ExprValue::Str(sub)
                     }
-                    other => Self::eval_builtin_property(base_val, other).unwrap_or(ExprValue::Int(0)),
+                    other => Self::eval_builtin_property(base_val, other, ctx).unwrap_or(ExprValue::Int(0)),
                 }
             }
             ExprAST::Unary { op, operand } => {
@@ -1095,7 +1188,7 @@ impl ExprAST {
         // Try built-in property evaluation on `base` (using silent context if `base` is an identifier/path)
         let silent_ctx = EvalContext { errors: None, ..*ctx };
         let base_val = base.eval(if candidate_paths.is_some() { &silent_ctx } else { ctx });
-        if let Some(prop_val) = Self::eval_builtin_property(base_val, member) {
+        if let Some(prop_val) = Self::eval_builtin_property(base_val, member, ctx) {
             return prop_val;
         }
 

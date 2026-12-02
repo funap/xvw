@@ -82,6 +82,7 @@ pub(super) enum ArrayRunningMinMax {
     Uninit,
     Strings { min: String, max: String },
     Ints { min: i64, max: i64 },
+    Floats { min: f64, max: f64 },
 }
 
 pub(super) fn into_field_chunk(fields: Vec<ParsedField>) -> Arc<[ParsedField]> {

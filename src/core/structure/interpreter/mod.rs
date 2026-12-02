@@ -24,6 +24,7 @@ pub struct KaitaiInterpreter {
     context: HashMap<String, i64>,
     string_context: HashMap<String, String>,
     byte_arrays: HashMap<String, Vec<u8>>,
+    array_values: HashMap<String, Vec<crate::core::structure::expression::ExprValue>>,
     id_stack: Vec<String>,
     active_io_prefixes: Vec<String>,
     color_index: usize,
@@ -181,6 +182,7 @@ impl KaitaiInterpreter {
             context,
             string_context: HashMap::new(),
             byte_arrays: HashMap::new(),
+            array_values: HashMap::new(),
             id_stack: Vec::new(),
             active_io_prefixes: vec!["_root".to_string()],
             color_index: 0,
@@ -1256,14 +1258,14 @@ impl KaitaiInterpreter {
                     let read_size = if attr.size_eos { self.remaining_bytes(stream) } else { size };
                     let buf = stream.read_bytes_slice(read_size)?;
                     let processed = Self::process_fixed_bytes(buf, Self::attr_terminator(attr), Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), read_size, Vec::new()))
                 } else if let Some(term) = Self::attr_terminator(attr) {
                     let pos_before = stream.pos() as usize;
                     let buf = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error)?;
                     let read_sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
                     let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), read_sz, Vec::new()))
                 } else {
                     Some((FieldValue::String(String::new()), 0, Vec::new()))
@@ -1275,7 +1277,7 @@ impl KaitaiInterpreter {
                     let read_size = if attr.size_eos { self.remaining_bytes(stream) } else { size };
                     let buf = stream.read_bytes_slice(read_size)?;
                     let processed = Self::process_fixed_bytes_multi(buf, &term, Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), read_size, Vec::new()))
                 } else {
                     let pos_before = stream.pos() as usize;
@@ -1286,7 +1288,7 @@ impl KaitaiInterpreter {
                     };
                     let sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
                     let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), sz, Vec::new()))
                 }
             }
@@ -1335,9 +1337,15 @@ impl KaitaiInterpreter {
         }
     }
 
-    fn decode_string(&self, buf: &[u8], attr: &KsyAttr) -> String {
+    fn decode_string(&self, buf: &[u8], attr: &KsyAttr, offset: usize) -> String {
         if let Some(encoding_str) = attr.encoding.as_ref().or(self.global_encoding.as_ref()) {
-            crate::core::structure::expression::decode_bytes(buf, encoding_str)
+            match crate::core::structure::expression::try_decode_bytes(buf, encoding_str) {
+                Ok(s) => s,
+                Err(message) => {
+                    self.errors.borrow_mut().push(ParseError { message, offset });
+                    String::from_utf8_lossy(buf).into_owned()
+                }
+            }
         } else if let Ok(s) = std::str::from_utf8(buf) {
             s.to_string()
         } else {

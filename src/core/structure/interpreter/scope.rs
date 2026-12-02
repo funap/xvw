@@ -54,10 +54,12 @@ pub(super) struct ContextUndoLog {
     ints: Vec<(String, Option<i64>)>,
     strings: Vec<(String, Option<String>)>,
     bytes: Vec<(String, Option<Vec<u8>>)>,
+    arrays: Vec<(String, Option<Vec<crate::core::structure::expression::ExprValue>>)>,
     enums: Vec<(String, Option<HashMap<String, String>>)>,
     seen_ints: std::collections::HashSet<String>,
     seen_strings: std::collections::HashSet<String>,
     seen_bytes: std::collections::HashSet<String>,
+    seen_arrays: std::collections::HashSet<String>,
     seen_enums: std::collections::HashSet<String>,
 }
 
@@ -76,6 +78,7 @@ impl KaitaiInterpreter {
             values: &self.context,
             string_values: &self.string_context,
             byte_arrays: &self.byte_arrays,
+            array_values: &self.array_values,
             base_path: &self.id_stack,
             active_io_prefixes: &self.active_io_prefixes,
             stream_eof: stream.is_eof(),
@@ -92,6 +95,7 @@ impl KaitaiInterpreter {
             values: &self.context,
             string_values: &self.string_context,
             byte_arrays: &self.byte_arrays,
+            array_values: &self.array_values,
             base_path: &self.id_stack,
             active_io_prefixes: &self.active_io_prefixes,
             stream_eof: stream.is_eof(),
@@ -187,6 +191,15 @@ impl KaitaiInterpreter {
         }
     }
 
+    pub(super) fn set_context_array_with_undo(&mut self, key: String, val: Vec<crate::core::structure::expression::ExprValue>, undo: &mut ContextUndoLog) {
+        if undo.seen_arrays.insert(key.clone()) {
+            let prev = self.array_values.insert(key.clone(), val);
+            undo.arrays.push((key, prev));
+        } else {
+            self.array_values.insert(key, val);
+        }
+    }
+
     pub(super) fn set_enum_with_undo(&mut self, key: String, val: HashMap<String, String>, undo: &mut ContextUndoLog) {
         if undo.seen_enums.insert(key.clone()) {
             let prev = self.all_enums.insert(key.clone(), val);
@@ -227,6 +240,7 @@ impl KaitaiInterpreter {
                 self.set_context_bytes_with_undo(key.to_string(), b.clone(), undo);
             }
             crate::core::structure::expression::ExprValue::Array(arr) => {
+                self.set_context_array_with_undo(key.to_string(), arr.clone(), undo);
                 if let Some(b) = val.as_bytes() {
                     self.set_context_bytes_with_undo(key.to_string(), b, undo);
                 }
@@ -282,6 +296,16 @@ impl KaitaiInterpreter {
                 }
             }
         }
+        for (k, prev) in undo.arrays {
+            match prev {
+                Some(v) => {
+                    self.array_values.insert(k, v);
+                }
+                None => {
+                    self.array_values.remove(&k);
+                }
+            }
+        }
         for (k, prev) in undo.enums {
             match prev {
                 Some(v) => {
@@ -310,6 +334,7 @@ impl KaitaiInterpreter {
                 self.byte_arrays.insert(key.to_string(), b.clone());
             }
             crate::core::structure::expression::ExprValue::Array(arr) => {
+                self.array_values.insert(key.to_string(), arr.clone());
                 if let Some(b) = val.as_bytes() {
                     self.byte_arrays.insert(key.to_string(), b);
                 }
@@ -386,6 +411,13 @@ impl KaitaiInterpreter {
                         max: str_val.clone(),
                     };
                 }
+                (s @ ArrayRunningMinMax::Uninit, FieldValue::F32(f)) => {
+                    let v = *f as f64;
+                    *s = ArrayRunningMinMax::Floats { min: v, max: v };
+                }
+                (s @ ArrayRunningMinMax::Uninit, FieldValue::F64(f)) => {
+                    *s = ArrayRunningMinMax::Floats { min: *f, max: *f };
+                }
                 (s @ ArrayRunningMinMax::Uninit, val) => {
                     let n = val.to_i64();
                     *s = ArrayRunningMinMax::Ints { min: n, max: n };
@@ -399,6 +431,24 @@ impl KaitaiInterpreter {
                     }
                 }
                 (ArrayRunningMinMax::Strings { .. }, _) => {}
+                (ArrayRunningMinMax::Floats { min, max }, FieldValue::F32(f)) => {
+                    let v = *f as f64;
+                    if v < *min {
+                        *min = v;
+                    }
+                    if v > *max {
+                        *max = v;
+                    }
+                }
+                (ArrayRunningMinMax::Floats { min, max }, FieldValue::F64(f)) => {
+                    if *f < *min {
+                        *min = *f;
+                    }
+                    if *f > *max {
+                        *max = *f;
+                    }
+                }
+                (ArrayRunningMinMax::Floats { .. }, _) => {}
                 (ArrayRunningMinMax::Ints { min, max }, val) => {
                     let n = val.to_i64();
                     if n < *min {
@@ -435,6 +485,10 @@ impl KaitaiInterpreter {
                 ArrayRunningMinMax::Ints { min, max } => {
                     self.context.insert(format!("{prefix}.min"), *min);
                     self.context.insert(format!("{prefix}.max"), *max);
+                }
+                ArrayRunningMinMax::Floats { min, max } => {
+                    self.context.insert(format!("__float__:{prefix}.min"), min.to_bits() as i64);
+                    self.context.insert(format!("__float__:{prefix}.max"), max.to_bits() as i64);
                 }
             }
         }
