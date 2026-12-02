@@ -2527,3 +2527,44 @@ types:
     assert_eq!(target_name.children[0].children[1].value, FieldValue::String("google".to_string()));
     assert_eq!(target_name.children[1].children[1].value, FieldValue::String("com".to_string()));
 }
+
+#[test]
+fn test_spec_4_15_b1_returns_bool_and_enum_stays_int() {
+    let ksy = parse_ksy(
+        r#"
+meta:
+  id: b1_bool_vs_enum
+  endian: be
+seq:
+  - id: flag_false
+    type: b1
+  - id: flag_true
+    type: b1
+  - id: flag_enum
+    type: b1
+    enum: animal
+  - id: padding
+    type: b5
+enums:
+  animal:
+    0: cat
+    1: dog
+instances:
+  and_check:
+    value: 'flag_true and not flag_false'
+"#,
+    );
+
+    // 0b0_1_1_00000 = 0x60
+    let data = [0x60u8];
+    let mut stream = KaitaiStream::new(&data);
+    let result = KaitaiInterpreter::new(ksy).parse(&mut stream);
+
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    assert_eq!(result.fields[0].value, FieldValue::Bool(false));
+    assert_eq!(result.fields[1].value, FieldValue::Bool(true));
+    assert_eq!(result.fields[2].value, FieldValue::U64(1));
+    assert_eq!(result.fields[2].enum_label.as_deref(), Some("dog"));
+    let and_check = result.fields.iter().find(|f| f.id == "and_check").unwrap();
+    assert_eq!(and_check.value, FieldValue::Bool(true));
+}
