@@ -2806,3 +2806,94 @@ instances:
     assert_eq!(get("lit_u8_hex"), FieldValue::U64(u64::MAX));
     assert_eq!(get("seq_u8_copy"), FieldValue::U64(u64::MAX));
 }
+
+#[test]
+fn test_spec_6_array_min_max_strict_to_i_and_unknown_encoding() {
+    let ksy = parse_ksy(
+        r#"
+meta:
+  id: array_ops_and_floats
+  endian: le
+seq:
+  - id: afloat
+    type: f8
+    repeat: expr
+    repeat-expr: 3
+instances:
+  int_array:
+    value: '[10, 25, 50, 100, 200, 500, 1000]'
+  double_array:
+    value: '[10.0, 25.0, 50.0, 100.0, 3.14159]'
+  str_array:
+    value: '["un", "deux", "trois", "quatre"]'
+  int_array_max:
+    value: int_array.max
+  double_array_min:
+    value: double_array.min
+  double_array_max:
+    value: double_array.max
+  str_array_min:
+    value: str_array.min
+  str_array_max:
+    value: str_array.max
+  afloat_min:
+    value: afloat.min
+  afloat_max:
+    value: afloat.max
+"#,
+    );
+    let mut data = Vec::new();
+    data.extend_from_slice(&(-8.754689149998834e+288_f64).to_le_bytes());
+    data.extend_from_slice(&(-1.1103359815095273e-175_f64).to_le_bytes());
+    data.extend_from_slice(&(-5.0_f64).to_le_bytes());
+    let mut stream = KaitaiStream::new(&data);
+    let res = KaitaiInterpreter::new(ksy).parse(&mut stream);
+    assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+    let get = |id: &str| res.fields.iter().find(|f| f.id == id).unwrap().value.clone();
+    assert_eq!(get("int_array_max"), FieldValue::U64(1000));
+    assert_eq!(get("double_array_min"), FieldValue::F64(3.14159));
+    assert_eq!(get("double_array_max"), FieldValue::F64(100.0));
+    assert_eq!(get("str_array_min"), FieldValue::String("deux".to_string()));
+    assert_eq!(get("str_array_max"), FieldValue::String("un".to_string()));
+    assert_eq!(get("afloat_min"), FieldValue::F64(-8.754689149998834e+288));
+    assert_eq!(get("afloat_max"), FieldValue::F64(-1.1103359815095273e-175));
+
+    // Strict to_i trailing garbage should record ConversionError
+    let to_i_ksy = parse_ksy(
+        r#"
+meta:
+  id: to_i_strict
+instances:
+  ok_hex:
+    value: '"9173abc".to_i(16)'
+  bad_dec:
+    value: '"9173abc".to_i'
+  bad_garbage:
+    value: '"123_.^".to_i'
+"#,
+    );
+    let mut empty_stream = KaitaiStream::new(&[]);
+    let to_i_res = KaitaiInterpreter::new(to_i_ksy).parse(&mut empty_stream);
+    assert_eq!(to_i_res.fields.iter().find(|f| f.id == "ok_hex").unwrap().value, FieldValue::U64(0x9173abc));
+    assert!(
+        to_i_res.errors.len() >= 2,
+        "Expected conversion errors for invalid to_i inputs, got {:?}",
+        to_i_res.errors
+    );
+
+    // Unknown encoding should record an error
+    let enc_ksy = parse_ksy(
+        r#"
+meta:
+  id: unknown_enc
+seq:
+  - id: raw
+    type: str
+    size: 3
+    encoding: 'NOT_A_REAL_ENCODING'
+"#,
+    );
+    let mut enc_stream = KaitaiStream::new(b"abc");
+    let enc_res = KaitaiInterpreter::new(enc_ksy).parse(&mut enc_stream);
+    assert!(!enc_res.errors.is_empty(), "Expected error for unknown encoding");
+}
