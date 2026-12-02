@@ -2615,3 +2615,69 @@ seq:
     assert_eq!(res_b4.fields[2].value, FieldValue::U64(0));
     assert_eq!(res_b4.fields[3].value, FieldValue::U64(1));
 }
+
+#[test]
+fn test_spec_4_6_pad_right_before_terminator_and_utf16_strz() {
+    let ksy = parse_ksy(
+        r#"
+meta:
+  id: pad_term_order
+seq:
+  - id: term_and_pad
+    size: 20
+    terminator: 0x40
+    pad-right: 0x2b
+  - id: equal_inc
+    size: 10
+    terminator: 0x2e
+    include: true
+    pad-right: 0x2e
+"#,
+    );
+    let mut data = Vec::new();
+    data.extend_from_slice(b"str+++3bar+++@++++++");
+    data.extend_from_slice(b"str4baz@..");
+    let mut stream = KaitaiStream::new(&data);
+    let res = KaitaiInterpreter::new(ksy).parse(&mut stream);
+    assert!(res.errors.is_empty());
+    assert_eq!(res.fields[0].value, FieldValue::Bytes(b"str+++3bar+++".to_vec()));
+    assert_eq!(res.fields[1].value, FieldValue::Bytes(b"str4baz@.".to_vec()));
+
+    let ksy_utf16 = parse_ksy(
+        r#"
+meta:
+  id: utf16_strz_test
+  encoding: UTF-16LE
+seq:
+  - id: s1
+    type: strz
+  - id: s2
+    type: strz
+    consume: false
+  - id: term
+    type: u2le
+  - id: s3
+    type: strz
+    include: true
+  - id: fixed_term_and_pad
+    size: 9
+    type: strz
+    pad-right: 0x2b
+"#,
+    );
+    // "aȀb\0" + "cȀd\0" + "eȀf\0" + "eȀf" + "+++"
+    let utf16_data: Vec<u8> = vec![
+        97, 0, 0, 2, 98, 0, 0, 0, // "aȀb\0"
+        99, 0, 0, 2, 100, 0, 0, 0, // "cȀd\0"
+        101, 0, 0, 2, 102, 0, 0, 0, // "eȀf\0"
+        101, 0, 0, 2, 102, 0, 43, 43, 43, // "eȀf" + "+++"
+    ];
+    let mut utf16_stream = KaitaiStream::new(&utf16_data);
+    let utf16_res = KaitaiInterpreter::new(ksy_utf16).parse(&mut utf16_stream);
+    assert!(utf16_res.errors.is_empty(), "errors: {:?}", utf16_res.errors);
+    assert_eq!(utf16_res.fields[0].value, FieldValue::String("aȀb".to_string()));
+    assert_eq!(utf16_res.fields[1].value, FieldValue::String("cȀd".to_string()));
+    assert_eq!(utf16_res.fields[2].value, FieldValue::U16(0));
+    assert_eq!(utf16_res.fields[3].value, FieldValue::String("eȀf\0".to_string()));
+    assert_eq!(utf16_res.fields[4].value, FieldValue::String("eȀf".to_string()));
+}
