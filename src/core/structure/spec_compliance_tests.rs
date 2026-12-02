@@ -2681,3 +2681,80 @@ seq:
     assert_eq!(utf16_res.fields[3].value, FieldValue::String("eȀf\0".to_string()));
     assert_eq!(utf16_res.fields[4].value, FieldValue::String("eȀf".to_string()));
 }
+
+#[test]
+fn test_spec_4_6_terminated_and_zero_sized_user_types() {
+    let ksy = parse_ksy(
+        r#"
+meta:
+  id: term_and_pad_structs
+seq:
+  - id: s1
+    terminator: 0x7c
+    type: bytes_wrapper
+  - id: s2
+    terminator: 0x7c
+    consume: false
+    type: bytes_wrapper
+  - id: s3
+    terminator: 0x40
+    include: true
+    type: bytes_wrapper
+  - id: padded_proc
+    size: 8
+    pad-right: 0x40
+    process: xor(0x15)
+    type: bytes_wrapper
+  - id: empty_struct
+    size: 0
+    type: bytes_wrapper
+types:
+  bytes_wrapper:
+    seq:
+      - id: value
+        size-eos: true
+"#,
+    );
+    let mut data = Vec::new();
+    data.extend_from_slice(b"foo|bar|baz@");
+    data.extend_from_slice(b"str1@@@@");
+    let mut stream = KaitaiStream::new(&data);
+    let res = KaitaiInterpreter::new(ksy).parse(&mut stream);
+
+    assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
+    assert_eq!(res.fields.len(), 5);
+    assert_eq!(res.fields[0].children[0].value, FieldValue::Bytes(b"foo".to_vec()));
+    assert_eq!(res.fields[1].children[0].value, FieldValue::Bytes(b"bar".to_vec()));
+    assert_eq!(res.fields[2].children[0].value, FieldValue::Bytes(b"|baz@".to_vec()));
+    // "str1" XOR 0x15 = [0x66, 0x61, 0x67, 0x24]
+    assert_eq!(res.fields[3].children[0].value, FieldValue::Bytes(vec![0x66, 0x61, 0x67, 0x24]));
+    assert_eq!(res.fields[4].children.len(), 1);
+    assert_eq!(res.fields[4].children[0].value, FieldValue::Bytes(Vec::new()));
+
+    // Repeat with terminator + user type + consume: false
+    let rep_ksy = parse_ksy(
+        r#"
+meta:
+  id: repeat_term_struct
+seq:
+  - id: records
+    terminator: 0x55
+    consume: false
+    type: bytes_wrapper
+    repeat: expr
+    repeat-expr: 2
+types:
+  bytes_wrapper:
+    seq:
+      - id: value
+        size-eos: true
+"#,
+    );
+    let rep_data = [0xAA, 0xAA, 0x55];
+    let mut rep_stream = KaitaiStream::new(&rep_data);
+    let rep_res = KaitaiInterpreter::new(rep_ksy).parse(&mut rep_stream);
+    assert!(rep_res.errors.is_empty());
+    assert_eq!(rep_res.fields.len(), 2);
+    assert_eq!(rep_res.fields[0].children[0].value, FieldValue::Bytes(vec![0xAA, 0xAA]));
+    assert_eq!(rep_res.fields[1].children[0].value, FieldValue::Bytes(Vec::new()));
+}
