@@ -103,6 +103,12 @@ fn parse_type_with_args(type_str: &str) -> (String, Vec<String>) {
     (s.to_string(), Vec::new())
 }
 
+fn is_bitfield_type(t: &str) -> bool {
+    t.starts_with('b')
+        && !t[1..].trim_end_matches("le").trim_end_matches("be").is_empty()
+        && t[1..].trim_end_matches("le").trim_end_matches("be").chars().all(|c| c.is_ascii_digit())
+}
+
 /// Helper: check if type value is a switch-on/cases
 fn type_as_switch(val: &serde_yaml::Value) -> Option<(String, HashMap<String, String>)> {
     parse_switch_map(val)
@@ -603,7 +609,7 @@ impl KaitaiInterpreter {
                                 break;
                             }
                             self.set_repeat_index(i);
-                            let pos_before = stream.pos();
+                            let bit_pos_before = stream.bit_pos();
                             match self.parse_attr_once(loop_attr, Some(i), stream, scope, is_instance, origin, cancel_token, tracker.as_deref_mut()) {
                                 AttrOnceOutcome::Parsed(field) => {
                                     let field_offset = field.offset;
@@ -619,7 +625,7 @@ impl KaitaiInterpreter {
                                     results.push(field);
                                     self.update_array_metadata(loop_attr, &results, &mut array_stats);
                                     if loop_attr.pos.is_none() {
-                                        if stream.pos() <= pos_before {
+                                        if stream.bit_pos() <= bit_pos_before {
                                             break;
                                         }
                                     } else if field_size == 0 && (field_offset >= stream_len || prev_zero_pos == Some(field_offset)) {
@@ -649,7 +655,7 @@ impl KaitaiInterpreter {
                             break;
                         }
                         self.set_repeat_index(i);
-                        let pos_before = stream.pos();
+                        let bit_pos_before = stream.bit_pos();
                         match self.parse_attr_once(loop_attr, Some(i), stream, scope, is_instance, origin, cancel_token, tracker.as_deref_mut()) {
                             AttrOnceOutcome::Parsed(field) => {
                                 let span_end = field.offset.saturating_add(field.size);
@@ -667,7 +673,7 @@ impl KaitaiInterpreter {
                                 results.push(field);
                                 self.update_array_metadata(loop_attr, &results, &mut array_stats);
                                 if loop_attr.pos.is_none() {
-                                    if stream.pos() <= pos_before {
+                                    if stream.bit_pos() <= bit_pos_before {
                                         break;
                                     }
                                 } else if span_end >= stream_len {
@@ -691,7 +697,7 @@ impl KaitaiInterpreter {
                                 break;
                             }
                             self.set_repeat_index(i);
-                            let pos_before = stream.pos();
+                            let bit_pos_before = stream.bit_pos();
                             match self.parse_attr_once(loop_attr, Some(i), stream, scope, is_instance, origin, cancel_token, tracker.as_deref_mut()) {
                                 AttrOnceOutcome::Parsed(field) => {
                                     let span = (field.offset, field.size);
@@ -738,7 +744,7 @@ impl KaitaiInterpreter {
                                         break;
                                     }
                                     if loop_attr.pos.is_none() {
-                                        if stream.pos() <= pos_before {
+                                        if stream.bit_pos() <= bit_pos_before {
                                             break;
                                         }
                                     } else {
@@ -914,7 +920,7 @@ impl KaitaiInterpreter {
         } else {
             None
         };
-        let start_offset = stream.pos() as usize;
+        let mut start_offset = stream.pos() as usize;
 
         let parsed = (|| -> Option<ParsedField> {
             let is_little = self.global_endian == "le";
@@ -972,6 +978,9 @@ impl KaitaiInterpreter {
 
             let resolved_type = raw_type_str;
             let type_args = type_args.unwrap_or_default();
+            if resolved_type.as_deref().is_some_and(is_bitfield_type) {
+                start_offset = stream.current_bit_byte_offset();
+            }
 
             let typed_result = if let Some(type_str) = &resolved_type {
                 self.parse_typed_value(
@@ -1232,10 +1241,7 @@ impl KaitaiInterpreter {
                 }
             }
             // Bit fields (supporting bN, bNle, bNbe)
-            t if t.starts_with('b')
-                && !t[1..].trim_end_matches("le").trim_end_matches("be").is_empty()
-                && t[1..].trim_end_matches("le").trim_end_matches("be").chars().all(|c| c.is_ascii_digit()) =>
-            {
+            t if is_bitfield_type(t) => {
                 let (bits_str, is_le) = if t.ends_with("le") {
                     (&t[1..t.len() - 2], true)
                 } else if t.ends_with("be") {
@@ -1244,13 +1250,14 @@ impl KaitaiInterpreter {
                     (&t[1..], self.global_bit_endian == "le")
                 };
                 if let Ok(bits) = bits_str.parse::<usize>() {
+                    let bit_start = stream.current_bit_byte_offset();
                     let val = if is_le {
                         stream.read_bits_int_le(bits)?
                     } else {
                         stream.read_bits_int_be(bits)?
                     };
-                    // size representation: we round up to byte representation for highlight purposes
-                    let bytes_needed = bits.div_ceil(8);
+                    let bit_end = (stream.pos() as usize).saturating_sub(stream.bits_left() / 8);
+                    let bytes_needed = if bits == 0 { 0 } else { bit_end.saturating_sub(bit_start).max(1) };
                     let field_val = if bits == 1 && attr.enum_ref.is_none() {
                         FieldValue::Bool(val != 0)
                     } else {

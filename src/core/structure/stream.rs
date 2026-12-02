@@ -48,6 +48,18 @@ impl<'a> KaitaiStream<'a> {
         self.pos >= self.data.len() && self.bits_left == 0
     }
 
+    pub fn bits_left(&self) -> usize {
+        self.bits_left
+    }
+
+    pub fn bit_pos(&self) -> u64 {
+        (self.pos as u64).saturating_mul(8).saturating_sub(self.bits_left as u64)
+    }
+
+    pub fn current_bit_byte_offset(&self) -> usize {
+        self.pos.saturating_sub(self.bits_left.div_ceil(8))
+    }
+
     pub fn size(&self) -> u64 {
         self.data.len() as u64
     }
