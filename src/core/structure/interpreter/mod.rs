@@ -1251,7 +1251,12 @@ impl KaitaiInterpreter {
                     };
                     // size representation: we round up to byte representation for highlight purposes
                     let bytes_needed = bits.div_ceil(8);
-                    Some((FieldValue::U64(val), bytes_needed, Vec::new()))
+                    let field_val = if bits == 1 && attr.enum_ref.is_none() {
+                        FieldValue::Bool(val != 0)
+                    } else {
+                        FieldValue::U64(val)
+                    };
+                    Some((field_val, bytes_needed, Vec::new()))
                 } else {
                     None
                 }

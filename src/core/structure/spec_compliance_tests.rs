@@ -752,8 +752,8 @@ seq:
     let result = interpreter.parse(&mut stream);
 
     assert_eq!(result.fields.len(), 6);
-    assert_eq!(result.fields[0].value, FieldValue::U64(1));
-    assert_eq!(result.fields[1].value, FieldValue::U64(0));
+    assert_eq!(result.fields[0].value, FieldValue::Bool(true));
+    assert_eq!(result.fields[1].value, FieldValue::Bool(false));
     assert_eq!(result.fields[2].value, FieldValue::U64(0b101010));
     assert_eq!(result.fields[3].value, FieldValue::U64(0x123));
     assert_eq!(result.fields[4].value, FieldValue::U64(0x0F));
@@ -2099,7 +2099,7 @@ seq:
     assert_eq!(result.fields[0].value, FieldValue::U64(5));
     assert_eq!(result.fields[1].value, FieldValue::U64(4));
     assert_eq!(result.fields[1].enum_label.as_deref(), Some("horse"));
-    assert_eq!(result.fields[2].value, FieldValue::U64(1));
+    assert_eq!(result.fields[2].value, FieldValue::Bool(true));
     assert_eq!(result.fields[3].value, FieldValue::U64(0x0123_4567_89AB_CDEF));
 }
 
@@ -2515,9 +2515,9 @@ types:
 
     assert!(result.errors.is_empty());
     let flags = &result.fields[1];
-    assert_eq!(flags.children[0].value, FieldValue::U64(1)); // qr = 1
-    assert_eq!(flags.children[4].value, FieldValue::U64(1)); // rd = 1
-    assert_eq!(flags.children[5].value, FieldValue::U64(1)); // ra = 1
+    assert_eq!(flags.children[0].value, FieldValue::Bool(true)); // qr = 1
+    assert_eq!(flags.children[4].value, FieldValue::Bool(true)); // rd = 1
+    assert_eq!(flags.children[5].value, FieldValue::Bool(true)); // ra = 1
 
     // Query 1 label[1] is a compressed pointer to offset 6 ("google.com")
     let q1_name = &result.fields[4].children[0];
