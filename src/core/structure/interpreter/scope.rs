@@ -501,6 +501,11 @@ impl KaitaiInterpreter {
 
     pub(super) fn record_expr_value(&mut self, key: &str, val: &crate::core::structure::expression::ExprValue) {
         self.context.insert(key.to_string(), val.to_i64());
+        self.context.remove(&format!("__uint__:{key}"));
+        self.context.remove(&format!("__float__:{key}"));
+        self.context.remove(&format!("__bool__:{key}"));
+        self.string_context.remove(&format!("__struct__:{key}"));
+        self.string_context.remove(&format!("__io__:{key}"));
         if !matches!(val, crate::core::structure::expression::ExprValue::Null) {
             self.context.remove(&format!("__null__:{key}"));
         }
@@ -554,6 +559,16 @@ impl KaitaiInterpreter {
 
     pub(super) fn record_field_value(&mut self, key: &str, val: &FieldValue) {
         self.context.remove(&format!("__null__:{key}"));
+        self.context.remove(&format!("__uint__:{key}"));
+        self.context.remove(&format!("__float__:{key}"));
+        self.context.remove(&format!("__bool__:{key}"));
+        self.string_context.remove(&format!("__struct__:{key}"));
+        self.string_context.remove(&format!("__io__:{key}"));
+        if key == "_" {
+            self.string_context.remove(key);
+            self.byte_arrays.remove(key);
+            self.array_values.remove(key);
+        }
         self.context.insert(key.to_string(), val.to_i64());
         match val {
             FieldValue::U64(v) if *v > i64::MAX as u64 => {

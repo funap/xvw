@@ -47,9 +47,11 @@ struct DeferredChildInstance {
 
 struct InstanceFrame {
     stack_len: usize,
+    type_ptr: usize,
     instances: HashMap<String, KsyAttr>,
     evaluated: std::collections::HashSet<String>,
     in_progress: std::collections::HashSet<String>,
+    cycle_skipped: std::collections::HashSet<String>,
     deferred_targets: HashMap<String, usize>,
     memoized: HashMap<String, Vec<ParsedField>>,
     origin: ProgressOrigin,
@@ -58,12 +60,14 @@ struct InstanceFrame {
 }
 
 impl InstanceFrame {
-    fn new(stack_len: usize, instances: &HashMap<String, KsyAttr>, origin: ProgressOrigin) -> Self {
+    fn new(stack_len: usize, type_ptr: usize, instances: &HashMap<String, KsyAttr>, origin: ProgressOrigin) -> Self {
         Self {
             stack_len,
+            type_ptr,
             instances: instances.clone(),
             evaluated: std::collections::HashSet::new(),
             in_progress: std::collections::HashSet::new(),
+            cycle_skipped: std::collections::HashSet::new(),
             deferred_targets: HashMap::new(),
             memoized: HashMap::new(),
             origin,
@@ -87,6 +91,7 @@ pub struct KaitaiInterpreter {
     id_stack: Vec<String>,
     active_io_prefixes: Vec<String>,
     instance_frames: Vec<InstanceFrame>,
+    active_instance_sites: Vec<(usize, String, usize)>,
     color_index: usize,
     errors: std::cell::RefCell<Vec<ParseError>>,
     global_endian: String,
@@ -422,6 +427,7 @@ impl KaitaiInterpreter {
             id_stack: Vec::new(),
             active_io_prefixes: vec!["_root".to_string()],
             instance_frames: Vec::new(),
+            active_instance_sites: Vec::new(),
             color_index: 0,
             errors: std::cell::RefCell::new(Vec::new()),
             global_endian,
@@ -560,7 +566,12 @@ impl KaitaiInterpreter {
             parse_result: None,
         });
 
-        self.instance_frames.push(InstanceFrame::new(0, &ksy_arc.instances, root_origin));
+        self.instance_frames.push(InstanceFrame::new(
+            0,
+            std::sync::Arc::as_ptr(&root_type_arc) as usize,
+            &ksy_arc.instances,
+            root_origin,
+        ));
 
         let _ = self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token, false);
 
@@ -791,9 +802,13 @@ impl KaitaiInterpreter {
         if let Some(&target_idx) = self.instance_frames[frame_idx].deferred_targets.get(id) {
             return InstanceEvalResult::Deferred(target_idx);
         }
-        if self.instance_frames[frame_idx].evaluated.contains(id) || self.instance_frames[frame_idx].in_progress.contains(id) {
+        if self.instance_frames[frame_idx].evaluated.contains(id)
+            || self.instance_frames[frame_idx].in_progress.contains(id)
+            || self.instance_frames[frame_idx].cycle_skipped.contains(id)
+        {
             return InstanceEvalResult::Evaluated;
         }
+        let frame_type_ptr = self.instance_frames[frame_idx].type_ptr;
         let Some(inst_attr) = self.instance_frames[frame_idx].instances.get(id).cloned() else {
             return InstanceEvalResult::Evaluated;
         };
@@ -807,11 +822,34 @@ impl KaitaiInterpreter {
 
         self.instance_frames[frame_idx].in_progress.insert(id.to_string());
 
+        let mark_cycle_skipped = |interp: &mut KaitaiInterpreter| {
+            let full_id = if interp.id_stack.is_empty() {
+                id.to_string()
+            } else {
+                format!("{}.{id}", interp.id_stack.join("."))
+            };
+            interp.context.insert(format!("__null__:{full_id}"), 1);
+            if let Some(frame) = interp.instance_frames.get_mut(frame_idx) {
+                frame.in_progress.remove(id);
+                frame.cycle_skipped.insert(id.to_string());
+                frame.evaluated.insert(id.to_string());
+                frame.memoized.insert(id.to_string(), Vec::new());
+            }
+        };
+
         // Check condition dependencies first; if condition triggers a deferred dependency, defer us too.
         if let Some(target_idx) = self.ensure_attr_condition_deps(&inst_attr, stream, scope, origin, cancel_token, tracker.as_deref_mut()) {
             self.instance_frames[frame_idx].in_progress.remove(id);
             self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
             return InstanceEvalResult::Deferred(target_idx);
+        }
+        if let Some(ref cond) = inst_attr.condition {
+            let mut cond_idents = Vec::new();
+            collect_expr_idents(cond, inst_attr.compiled_condition.as_ref(), &mut cond_idents);
+            if cond_idents.iter().any(|d| self.instance_frames[frame_idx].cycle_skipped.contains(d)) {
+                mark_cycle_skipped(self);
+                return InstanceEvalResult::Evaluated;
+            }
         }
 
         let cond_uses_index = inst_attr.condition.as_deref().is_some_and(|c| expr_uses_ident(c, "_index"));
@@ -875,6 +913,35 @@ impl KaitaiInterpreter {
             return InstanceEvalResult::Deferred(target_idx);
         }
 
+        let mut dep_idents = Vec::new();
+        if let Some(ref value_expr) = inst_attr.value {
+            collect_expr_idents(value_expr, inst_attr.compiled_value.as_ref(), &mut dep_idents);
+        }
+        if let Some(KsyValue::Expr(ref pos_expr)) = inst_attr.pos {
+            collect_expr_idents(pos_expr, inst_attr.compiled_pos.as_ref(), &mut dep_idents);
+        }
+        collect_attr_body_idents(&inst_attr, &mut dep_idents);
+        if dep_idents.iter().any(|d| self.instance_frames[frame_idx].cycle_skipped.contains(d)) {
+            mark_cycle_skipped(self);
+            return InstanceEvalResult::Evaluated;
+        }
+
+        let site_opt = if frame_type_ptr != 0 && inst_attr.pos.is_some() && !matches!(&inst_attr.pos, Some(KsyValue::Expr(e)) if expr_uses_ident(e, "_index")) {
+            self.resolve_pos(&inst_attr, stream)
+                .map(|p| (frame_type_ptr, id.to_string(), origin.abs_base.saturating_add(usize::try_from(p).unwrap_or(0))))
+        } else {
+            None
+        };
+        if let Some(ref site) = site_opt
+            && self.active_instance_sites.contains(site)
+        {
+            mark_cycle_skipped(self);
+            return InstanceEvalResult::Evaluated;
+        }
+        if let Some(site) = site_opt.clone() {
+            self.active_instance_sites.push(site);
+        }
+
         let saved_pos = stream.pos();
         let mut inst_copy = inst_attr.clone();
         inst_copy.id = Some(id.to_string());
@@ -884,6 +951,9 @@ impl KaitaiInterpreter {
             emit_root_fields: false,
         };
         let parsed = self.parse_attr_repeated_cancellable(&inst_copy, stream, scope, true, eval_origin, cancel_token, tracker);
+        if site_opt.is_some() {
+            self.active_instance_sites.pop();
+        }
         if inst_attr.pos.is_some() && inst_attr.io.is_none() && stream.pos() != saved_pos {
             stream.set_pos(saved_pos);
         }
@@ -1069,7 +1139,7 @@ impl KaitaiInterpreter {
             };
 
             let deferred_set: std::collections::HashSet<String> = deferred.deferred_ids.iter().cloned().collect();
-            let mut temp_frame = InstanceFrame::new(self.id_stack.len(), &deferred.instances, eval_origin);
+            let mut temp_frame = InstanceFrame::new(self.id_stack.len(), 0, &deferred.instances, eval_origin);
             temp_frame.seq_finished = true;
             for key in deferred.instances.keys() {
                 if !deferred_set.contains(key) {
@@ -2683,6 +2753,35 @@ impl KaitaiInterpreter {
                 let ctx = self.make_eval_ctx(stream);
                 let rich_val = ExprEvaluator::evaluate_rich(arg_expr, &ctx);
 
+                if let crate::core::structure::expression::ExprValue::StructRef(ref target) = rich_val
+                    && let Some(cur_frame) = self.instance_frames.last()
+                    && cur_frame.seq_finished
+                {
+                    let cur_prefix = if cur_frame.stack_len == 0 {
+                        String::new()
+                    } else {
+                        self.id_stack[..cur_frame.stack_len].join(".")
+                    };
+                    if target == &cur_prefix {
+                        let mut val_ids: Vec<String> = cur_frame
+                            .instances
+                            .iter()
+                            .filter(|(k, a)| {
+                                a.value.is_some()
+                                    && a.pos.is_none()
+                                    && !cur_frame.evaluated.contains(*k)
+                                    && !cur_frame.in_progress.contains(*k)
+                                    && !cur_frame.deferred_targets.contains_key(*k)
+                            })
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        val_ids.sort();
+                        for vid in val_ids {
+                            let _ = self.ensure_instance_evaluated(&vid, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
+                        }
+                    }
+                }
+
                 // Also collect any struct child entries if arg_expr references a struct in caller scope
                 let arg_trimmed = arg_expr.trim();
                 let mut struct_prefixes = Vec::new();
@@ -2884,8 +2983,12 @@ impl KaitaiInterpreter {
 
         let nested_scope = scope.child(&type_def.types, &type_def.enums);
         self.bind_scoped_enums_with_undo("", type_def, &mut scope_undo);
-        self.instance_frames
-            .push(InstanceFrame::new(self.id_stack.len(), &type_def.instances, progress_origin));
+        self.instance_frames.push(InstanceFrame::new(
+            self.id_stack.len(),
+            type_def as *const KsyType as usize,
+            &type_def.instances,
+            progress_origin,
+        ));
 
         // Save and apply subtype/unit-level meta (endian, bit-endian, encoding)
         let saved_endian = self.global_endian.clone();
