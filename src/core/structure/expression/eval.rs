@@ -1076,7 +1076,10 @@ impl ExprAST {
         match id {
             "true" => return ExprValue::Bool(true),
             "false" => return ExprValue::Bool(false),
-            "_io" => return ExprValue::Int(0),
+            "_io" => {
+                let active = ctx.active_io_prefixes.last().cloned().unwrap_or_else(|| "_root".to_string());
+                return ExprValue::IoRef(active);
+            }
             "_root" => return ExprValue::StructRef(String::new()),
             "_parent" => {
                 if !ctx.base_path.is_empty() {

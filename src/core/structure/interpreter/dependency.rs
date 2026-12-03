@@ -449,3 +449,63 @@ pub(super) fn collect_attr_all_parent_refs(attr: &KsyAttr, out: &mut Vec<(usize,
         visit_valid_exprs(valid_val, &mut |s| push_expr_parent_refs(s, None, out));
     }
 }
+
+fn push_expr_root_refs(expr: &str, compiled: Option<&ExprAST>, out: &mut Vec<String>) {
+    if let Some(ast) = compiled {
+        ast.collect_root_refs(out);
+    } else if let Some(ast) = ExprAST::compile(expr) {
+        ast.collect_root_refs(out);
+    }
+}
+
+pub(super) fn collect_attr_all_root_refs(attr: &KsyAttr, out: &mut Vec<String>) {
+    if let Some(ref cond) = attr.condition {
+        push_expr_root_refs(cond, attr.compiled_condition.as_ref(), out);
+    }
+    if let Some(ref val) = attr.value {
+        push_expr_root_refs(val, attr.compiled_value.as_ref(), out);
+    }
+    if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+        push_expr_root_refs(pos_expr, attr.compiled_pos.as_ref(), out);
+    }
+    if let Some(KsyValue::Expr(ref size_expr)) = attr.size {
+        push_expr_root_refs(size_expr, attr.compiled_size.as_ref(), out);
+    }
+    if let Some(ref expr) = attr.repeat_expr {
+        push_expr_root_refs(expr, attr.compiled_repeat_expr.as_ref(), out);
+    }
+    if let Some(ref expr) = attr.repeat_until {
+        push_expr_root_refs(expr, attr.compiled_repeat_until.as_ref(), out);
+    }
+    if let Some(ref io_expr) = attr.io
+        && io_expr != "_root._io"
+        && io_expr != "_io"
+    {
+        push_expr_root_refs(io_expr, None, out);
+    }
+    if let Some(ref tval) = attr.attr_type {
+        if let Some(tstr) = type_as_str(tval) {
+            let (_, args) = parse_type_with_args(&tstr);
+            for arg in args {
+                push_expr_root_refs(&arg, None, out);
+            }
+        } else if let Some((switch_on, cases)) = attr.compiled_switch.clone().or_else(|| type_as_switch(tval)) {
+            push_expr_root_refs(&switch_on, None, out);
+            for (case_key, case_type) in &cases {
+                if case_key != "_" && !(case_key.starts_with('"') && case_key.ends_with('"')) && !(case_key.starts_with('\'') && case_key.ends_with('\'')) {
+                    push_expr_root_refs(case_key, None, out);
+                }
+                let (_, args) = parse_type_with_args(case_type);
+                for arg in args {
+                    push_expr_root_refs(&arg, None, out);
+                }
+            }
+        }
+    }
+    if let Some(ref proc_val) = attr.process {
+        visit_process_exprs(proc_val, &mut |s| push_expr_root_refs(s, None, out));
+    }
+    if let Some(ref valid_val) = attr.valid {
+        visit_valid_exprs(valid_val, &mut |s| push_expr_root_refs(s, None, out));
+    }
+}

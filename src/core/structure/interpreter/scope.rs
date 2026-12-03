@@ -110,6 +110,7 @@ pub(super) struct ContextUndoLog {
 }
 
 pub(super) struct SavedRootIoState {
+    target_prefix: String,
     stream_size: usize,
     active_io_prefixes: Vec<String>,
     pos: Option<i64>,
@@ -182,32 +183,34 @@ impl KaitaiInterpreter {
         }
     }
 
-    pub(super) fn save_root_io_state(&self) -> SavedRootIoState {
+    pub(super) fn save_io_redirect_state(&self, target_prefix: &str) -> SavedRootIoState {
         SavedRootIoState {
+            target_prefix: target_prefix.to_string(),
             stream_size: self.stream_size,
             active_io_prefixes: self.active_io_prefixes.clone(),
-            pos: self.context.get("_root._io.pos").copied(),
-            size: self.context.get("_root._io.size").copied(),
-            eof: self.context.get("_root._io.eof").copied(),
-            eof_bool: self.context.get("__bool__:_root._io.eof").copied(),
+            pos: self.context.get(&format!("{target_prefix}._io.pos")).copied(),
+            size: self.context.get(&format!("{target_prefix}._io.size")).copied(),
+            eof: self.context.get(&format!("{target_prefix}._io.eof")).copied(),
+            eof_bool: self.context.get(&format!("__bool__:{target_prefix}._io.eof")).copied(),
         }
     }
 
-    pub(super) fn restore_root_io_state(&mut self, saved: SavedRootIoState) {
+    pub(super) fn restore_io_redirect_state(&mut self, saved: SavedRootIoState) {
         self.stream_size = saved.stream_size;
         self.active_io_prefixes = saved.active_io_prefixes;
-        let restore_key = |ctx: &mut HashMap<String, i64>, key: &str, val: Option<i64>| match val {
+        let p = &saved.target_prefix;
+        let restore_key = |ctx: &mut HashMap<String, i64>, key: String, val: Option<i64>| match val {
             Some(v) => {
-                ctx.insert(key.to_string(), v);
+                ctx.insert(key, v);
             }
             None => {
-                ctx.remove(key);
+                ctx.remove(&key);
             }
         };
-        restore_key(&mut self.context, "_root._io.pos", saved.pos);
-        restore_key(&mut self.context, "_root._io.size", saved.size);
-        restore_key(&mut self.context, "_root._io.eof", saved.eof);
-        restore_key(&mut self.context, "__bool__:_root._io.eof", saved.eof_bool);
+        restore_key(&mut self.context, format!("{p}._io.pos"), saved.pos);
+        restore_key(&mut self.context, format!("{p}._io.size"), saved.size);
+        restore_key(&mut self.context, format!("{p}._io.eof"), saved.eof);
+        restore_key(&mut self.context, format!("__bool__:{p}._io.eof"), saved.eof_bool);
     }
 
     pub(super) fn set_context_int_with_undo(&mut self, key: String, val: i64, undo: &mut ContextUndoLog) {

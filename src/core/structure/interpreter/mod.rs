@@ -13,7 +13,7 @@ use crate::core::structure::stream::*;
 use crate::core::structure::types::{FieldCollection, FieldValue, ParseError, ParseProgress, ParseResult, ParsedField, StructureIndexBuilder};
 use std::collections::HashMap;
 
-use dependency::{collect_attr_all_parent_refs, collect_attr_body_idents, collect_expr_idents, expr_uses_ident, is_cancelled};
+use dependency::{collect_attr_all_parent_refs, collect_attr_all_root_refs, collect_attr_body_idents, collect_expr_idents, expr_uses_ident, is_cancelled};
 use progress::{ArrayRunningMinMax, ProgressOrigin, ProgressTracker, empty_field_chunk};
 use scope::ContextUndoLog;
 pub use scope::TypeScope;
@@ -79,6 +79,9 @@ pub struct KaitaiInterpreter {
     string_context: HashMap<String, String>,
     byte_arrays: HashMap<String, Vec<u8>>,
     array_values: HashMap<String, Vec<crate::core::structure::expression::ExprValue>>,
+    io_buffers: HashMap<String, std::sync::Arc<[u8]>>,
+    io_aliases: HashMap<String, String>,
+    io_base_offsets: HashMap<String, usize>,
     id_stack: Vec<String>,
     active_io_prefixes: Vec<String>,
     instance_frames: Vec<InstanceFrame>,
@@ -371,6 +374,9 @@ impl KaitaiInterpreter {
             string_context: HashMap::new(),
             byte_arrays: HashMap::new(),
             array_values: HashMap::new(),
+            io_buffers: HashMap::new(),
+            io_aliases: HashMap::new(),
+            io_base_offsets: HashMap::new(),
             id_stack: Vec::new(),
             active_io_prefixes: vec!["_root".to_string()],
             instance_frames: Vec::new(),
@@ -607,6 +613,16 @@ impl KaitaiInterpreter {
             };
             if !self.has_field_key(&anc_prefix, &field_name) {
                 target_ancestor = Some(target_ancestor.map_or(anc_idx, |cur| cur.min(anc_idx)));
+            }
+        }
+        if current_idx > 0 && !self.instance_frames[0].seq_finished {
+            let mut root_refs = Vec::new();
+            collect_attr_all_root_refs(attr, &mut root_refs);
+            for field_name in root_refs {
+                if !self.has_field_key("", &field_name) {
+                    target_ancestor = Some(0);
+                    break;
+                }
             }
         }
         target_ancestor
@@ -1053,6 +1069,34 @@ impl KaitaiInterpreter {
         self.id_stack = saved_id_stack;
     }
 
+    fn resolve_io_expr(&self, io_expr: &str, stream: &KaitaiStream) -> Option<(String, Option<std::sync::Arc<[u8]>>, usize)> {
+        let mut key = if io_expr == "_root._io" {
+            "_root".to_string()
+        } else if io_expr == "_io" {
+            self.active_io_prefixes.last().cloned().unwrap_or_else(|| "_root".to_string())
+        } else {
+            let ctx = self.make_eval_ctx(stream);
+            match ExprEvaluator::evaluate_rich(io_expr, &ctx) {
+                crate::core::structure::expression::ExprValue::IoRef(target) | crate::core::structure::expression::ExprValue::StructRef(target) => {
+                    if target.is_empty() { "_root".to_string() } else { target }
+                }
+                _ => return None,
+            }
+        };
+        while let Some(next) = self.io_aliases.get(&key) {
+            if next == &key {
+                break;
+            }
+            key = next.clone();
+        }
+        if key == "_root" {
+            return Some((key, None, 0));
+        }
+        let buf = self.io_buffers.get(&key).cloned()?;
+        let base = self.io_base_offsets.get(&key).copied().unwrap_or(0);
+        Some((key, Some(buf), base))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn parse_attr_repeated_cancellable(
         &mut self,
@@ -1071,27 +1115,108 @@ impl KaitaiInterpreter {
             };
         }
 
-        // Redirect io: _root._io at attribute level so repeated reads advance on a single root stream.
-        if attr.io.as_deref() == Some("_root._io") {
-            let root_slice = stream.root_data();
-            let mut root_stream = KaitaiStream::new(root_slice);
-            let saved = self.save_root_io_state();
+        // Redirect io: <expr> at repeat level so repeated reads advance on the target stream.
+        if let Some(io_expr) = attr.io.clone()
+            && attr.repeat.is_some()
+        {
+            let cond_uses_index = attr.condition.as_deref().is_some_and(|c| expr_uses_ident(c, "_index"));
+            if let Some(cond) = &attr.condition
+                && !cond_uses_index
+            {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
+                let ctx = self.make_eval_ctx(stream);
+                let cond_holds = if let Some(ref ast) = attr.compiled_condition {
+                    ExprEvaluator::eval_ast_bool(ast, &ctx)
+                } else {
+                    ExprEvaluator::eval_bool(cond, &ctx)
+                };
+                if !cond_holds {
+                    return AttrRepeatedOutcome {
+                        fields: Vec::new(),
+                        skipped_by_condition: true,
+                    };
+                }
+            }
+            let pos_uses_index = matches!(
+                &attr.pos,
+                Some(KsyValue::Expr(expr)) if expr_uses_ident(expr, "_index") || expr_uses_ident(expr, "_")
+            );
+            let resolved_pos = if attr.pos.is_some() && !pos_uses_index {
+                if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                    let _ = self.ensure_expr_deps(
+                        pos_expr,
+                        attr.compiled_pos.as_ref(),
+                        stream,
+                        scope,
+                        origin,
+                        cancel_token,
+                        tracker.as_deref_mut(),
+                    );
+                }
+                self.resolve_pos(attr, stream)
+            } else {
+                None
+            };
+            let _ = self.ensure_attr_body_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
+            let resolved_count = if attr.repeat.as_deref() == Some("expr")
+                && let Some(ref expr) = attr.repeat_expr
+            {
+                Some(if let Some(ref ast) = attr.compiled_repeat_expr {
+                    self.resolve_count_ast(ast, stream)
+                } else {
+                    self.resolve_count(expr, stream)
+                })
+            } else {
+                None
+            };
+
+            let Some((target_owner, target_buf_opt, target_base)) = self.resolve_io_expr(&io_expr, stream) else {
+                return AttrRepeatedOutcome {
+                    fields: Vec::new(),
+                    skipped_by_condition: false,
+                };
+            };
+            let mut target_stream = if let Some(ref arc) = target_buf_opt {
+                KaitaiStream::new_with_root(arc, stream.root_data())
+            } else {
+                KaitaiStream::new(stream.root_data())
+            };
+            let saved = self.save_io_redirect_state(&target_owner);
             self.sync_active_io_states(stream);
-            self.stream_size = root_slice.len();
-            self.active_io_prefixes = vec!["_root".to_string()];
-            self.record_io_state("_root", &root_stream);
+            self.stream_size = target_stream.size() as usize;
+            self.active_io_prefixes = vec![target_owner.clone()];
+            self.record_io_state(&target_owner, &target_stream);
+
             let mut attr_no_io = attr.clone();
             attr_no_io.io = None;
-            let res = self.parse_attr_repeated_cancellable(
-                &attr_no_io,
-                &mut root_stream,
-                scope,
-                is_instance,
-                ProgressOrigin::root(origin.emit_root_fields),
-                cancel_token,
-                tracker,
-            );
-            self.restore_root_io_state(saved);
+            if !cond_uses_index {
+                attr_no_io.condition = None;
+                attr_no_io.compiled_condition = None;
+            }
+            if let Some(p) = resolved_pos {
+                attr_no_io.pos = Some(KsyValue::Int(p));
+                attr_no_io.compiled_pos = None;
+            }
+            if let Some(cnt) = resolved_count {
+                attr_no_io.repeat_expr = Some(cnt.to_string());
+                attr_no_io.compiled_repeat_expr = None;
+            }
+            let target_origin = ProgressOrigin {
+                abs_base: target_base,
+                abs_limit: None,
+                emit_root_fields: origin.emit_root_fields && target_owner == "_root",
+            };
+            let mut res = self.parse_attr_repeated_cancellable(&attr_no_io, &mut target_stream, scope, is_instance, target_origin, cancel_token, tracker);
+            self.restore_io_redirect_state(saved);
+            if target_base > 0 && io_expr != "_root._io" {
+                let mut pending = res.fields.iter_mut().map(|f| (f, target_base)).collect::<Vec<_>>();
+                while let Some((field, base)) = pending.pop() {
+                    field.offset = field.offset.saturating_add(base);
+                    for child in &mut field.children {
+                        pending.push((child, base));
+                    }
+                }
+            }
             return res;
         }
 
@@ -1560,29 +1685,109 @@ impl KaitaiInterpreter {
             return AttrOnceOutcome::Failed;
         }
 
-        // Handle io: _root._io by redirecting stream reads to a stream over root_data
-        if attr.io.as_deref() == Some("_root._io") {
-            let root_slice = stream.root_data();
-            let mut root_stream = KaitaiStream::new(root_slice);
-            let saved = self.save_root_io_state();
+        // Redirect io: <expr> (evaluating condition, pos, and size in the caller's stream context first)
+        if let Some(io_expr) = attr.io.clone() {
+            if let Some(cond) = &attr.condition {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
+                let ctx = self.make_eval_ctx(stream);
+                let cond_holds = if let Some(ref ast) = attr.compiled_condition {
+                    ExprEvaluator::eval_ast_bool(ast, &ctx)
+                } else {
+                    ExprEvaluator::eval_bool(cond, &ctx)
+                };
+                if !cond_holds {
+                    if index.is_none()
+                        && let Some(ref raw_id) = attr.id
+                    {
+                        let full_id = if self.id_stack.is_empty() {
+                            raw_id.clone()
+                        } else {
+                            format!("{}.{raw_id}", self.id_stack.join("."))
+                        };
+                        if !self.has_field_key("", &full_id) {
+                            self.context.insert(format!("__null__:{full_id}"), 1);
+                        }
+                    }
+                    return AttrOnceOutcome::SkippedByCondition;
+                }
+            }
+
+            let resolved_pos = if attr.pos.is_some() {
+                if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                    let _ = self.ensure_expr_deps(
+                        pos_expr,
+                        attr.compiled_pos.as_ref(),
+                        stream,
+                        scope,
+                        progress_origin,
+                        cancel_token,
+                        tracker.as_deref_mut(),
+                    );
+                }
+                let Some(p) = self.resolve_pos(attr, stream) else {
+                    return AttrOnceOutcome::Failed;
+                };
+                Some(p)
+            } else {
+                None
+            };
+
+            let _ = self.ensure_attr_body_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
+
+            let resolved_size = if attr.size.is_some() && !attr.size_eos {
+                self.resolve_size_attr(attr, stream)
+            } else {
+                None
+            };
+
+            let Some((target_owner, target_buf_opt, target_base)) = self.resolve_io_expr(&io_expr, stream) else {
+                return AttrOnceOutcome::Failed;
+            };
+            let mut target_stream = if let Some(ref arc) = target_buf_opt {
+                KaitaiStream::new_with_root(arc, stream.root_data())
+            } else {
+                KaitaiStream::new(stream.root_data())
+            };
+            let saved = self.save_io_redirect_state(&target_owner);
             self.sync_active_io_states(stream);
-            self.stream_size = root_slice.len();
-            self.active_io_prefixes = vec!["_root".to_string()];
-            self.record_io_state("_root", &root_stream);
+            self.stream_size = target_stream.size() as usize;
+            self.active_io_prefixes = vec![target_owner.clone()];
+            self.record_io_state(&target_owner, &target_stream);
+
             let mut attr_no_io = attr.clone();
             attr_no_io.io = None;
-            let res = self.parse_attr_once(
-                &attr_no_io,
-                index,
-                &mut root_stream,
-                scope,
-                is_instance,
-                ProgressOrigin::root(progress_origin.emit_root_fields),
-                cancel_token,
-                tracker,
-            );
-            self.restore_root_io_state(saved);
-            return res;
+            attr_no_io.condition = None;
+            attr_no_io.compiled_condition = None;
+            if let Some(p) = resolved_pos {
+                attr_no_io.pos = Some(KsyValue::Int(p));
+                attr_no_io.compiled_pos = None;
+            }
+            if let Some(sz) = resolved_size {
+                attr_no_io.size = Some(KsyValue::Int(sz));
+                attr_no_io.compiled_size = None;
+            }
+            let target_origin = ProgressOrigin {
+                abs_base: target_base,
+                abs_limit: None,
+                emit_root_fields: progress_origin.emit_root_fields && target_owner == "_root",
+            };
+            let res = self.parse_attr_once(&attr_no_io, index, &mut target_stream, scope, is_instance, target_origin, cancel_token, tracker);
+            self.restore_io_redirect_state(saved);
+            return match res {
+                AttrOnceOutcome::Parsed(mut field) => {
+                    if target_base > 0 && io_expr != "_root._io" {
+                        let mut pending = vec![(&mut field, target_base)];
+                        while let Some((f, base)) = pending.pop() {
+                            f.offset = f.offset.saturating_add(base);
+                            for child in &mut f.children {
+                                pending.push((child, base));
+                            }
+                        }
+                    }
+                    AttrOnceOutcome::Parsed(field)
+                }
+                other => other,
+            };
         }
 
         // Condition check
@@ -2485,6 +2690,14 @@ impl KaitaiInterpreter {
                 };
 
                 let effective_sub_size = sub_stream.size() as usize;
+                let sub_buf_arc: std::sync::Arc<[u8]> = std::sync::Arc::from(sub_stream.raw_bytes());
+                let sub_base_offset = if owned_buf_opt.is_some() {
+                    0
+                } else {
+                    progress_origin.abs_base.saturating_add(start_offset)
+                };
+                self.io_buffers.insert(stack_prefix.clone(), sub_buf_arc);
+                self.io_base_offsets.insert(stack_prefix.clone(), sub_base_offset);
                 self.sync_active_io_states(stream);
                 self.active_io_prefixes = vec![stack_prefix.clone()];
                 self.stream_size = effective_sub_size;
@@ -2674,6 +2887,8 @@ impl KaitaiInterpreter {
                     }
                 }
 
+                let parent_io = saved_active_io.last().cloned().unwrap_or_else(|| "_root".to_string());
+                self.io_aliases.insert(stack_prefix.clone(), parent_io);
                 self.record_io_state(&stack_prefix, stream);
                 Some(fields)
             }

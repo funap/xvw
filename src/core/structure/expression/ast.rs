@@ -218,4 +218,59 @@ impl ExprAST {
             _ => {}
         }
     }
+
+    pub fn collect_root_refs(&self, out: &mut Vec<String>) {
+        match self {
+            ExprAST::MemberAccess { base, member, is_enum: false } => {
+                if let ExprAST::Identifier(id) = &**base
+                    && id == "_root"
+                    && !member.starts_with('_')
+                {
+                    if !out.contains(member) {
+                        out.push(member.clone());
+                    }
+                    return;
+                }
+                base.collect_root_refs(out);
+            }
+            ExprAST::FString(parts) => {
+                for part in parts {
+                    if let FStringPart::Expr(expr) = part {
+                        expr.collect_root_refs(out);
+                    }
+                }
+            }
+            ExprAST::Array(items) => {
+                for item in items {
+                    item.collect_root_refs(out);
+                }
+            }
+            ExprAST::Cast { base, .. } => base.collect_root_refs(out),
+            ExprAST::IndexAccess { base, index } => {
+                base.collect_root_refs(out);
+                index.collect_root_refs(out);
+            }
+            ExprAST::MethodCall { base, args, .. } => {
+                base.collect_root_refs(out);
+                for arg in args {
+                    arg.collect_root_refs(out);
+                }
+            }
+            ExprAST::Unary { operand, .. } => operand.collect_root_refs(out),
+            ExprAST::Binary { left, right, .. } => {
+                left.collect_root_refs(out);
+                right.collect_root_refs(out);
+            }
+            ExprAST::Ternary {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                cond.collect_root_refs(out);
+                then_branch.collect_root_refs(out);
+                else_branch.collect_root_refs(out);
+            }
+            _ => {}
+        }
+    }
 }
