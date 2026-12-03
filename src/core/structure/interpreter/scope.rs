@@ -11,11 +11,29 @@ pub struct TypeScope<'a> {
     parent: Option<&'a TypeScope<'a>>,
     types: &'a HashMap<String, KsyType>,
     enums: &'a HashMap<String, HashMap<String, serde_yaml::Value>>,
+    root_id: &'a str,
+    root_type: Option<&'a KsyType>,
 }
 
 impl<'a> TypeScope<'a> {
     pub fn root(types: &'a HashMap<String, KsyType>, enums: &'a HashMap<String, HashMap<String, serde_yaml::Value>>) -> Self {
-        Self { parent: None, types, enums }
+        Self {
+            parent: None,
+            types,
+            enums,
+            root_id: "",
+            root_type: None,
+        }
+    }
+
+    pub fn root_with_self(root_id: &'a str, root_type: &'a KsyType) -> Self {
+        Self {
+            parent: None,
+            types: &root_type.types,
+            enums: &root_type.enums,
+            root_id,
+            root_type: Some(root_type),
+        }
     }
 
     pub fn child(&'a self, types: &'a HashMap<String, KsyType>, enums: &'a HashMap<String, HashMap<String, serde_yaml::Value>>) -> Self {
@@ -23,18 +41,46 @@ impl<'a> TypeScope<'a> {
             parent: Some(self),
             types,
             enums,
+            root_id: self.root_id,
+            root_type: self.root_type,
         }
     }
 
-    pub fn get_type(&self, name: &str) -> Option<&'a KsyType> {
+    fn resolve_path_in_map<'b>(mut types: &'b HashMap<String, KsyType>, path: &str) -> Option<(&'b KsyType, Vec<&'b KsyType>)> {
+        let mut parts = path.split("::").filter(|s| !s.is_empty());
+        let first = parts.next()?;
+        let mut curr = types.get(first)?;
+        let mut ancestors = Vec::new();
+        for seg in parts {
+            ancestors.push(curr);
+            types = &curr.types;
+            curr = types.get(seg)?;
+        }
+        Some((curr, ancestors))
+    }
+
+    pub fn get_type_with_chain(&self, name: &str) -> Option<(&'a KsyType, Vec<&'a KsyType>)> {
+        if !self.root_id.is_empty() && name == self.root_id {
+            return self.root_type.map(|rt| (rt, Vec::new()));
+        }
+        if !self.root_id.is_empty()
+            && let Some(rt) = self.root_type
+            && let Some(rest) = name.strip_prefix(&format!("{}::", self.root_id))
+        {
+            return Self::resolve_path_in_map(&rt.types, rest);
+        }
         let mut scope = Some(self);
         while let Some(current) = scope {
-            if let Some(type_def) = current.types.get(name) {
-                return Some(type_def);
+            if let Some(found) = Self::resolve_path_in_map(current.types, name) {
+                return Some(found);
             }
             scope = current.parent;
         }
         None
+    }
+
+    pub fn get_type(&self, name: &str) -> Option<&'a KsyType> {
+        self.get_type_with_chain(name).map(|(t, _)| t)
     }
 
     pub fn get_enum(&self, name: &str) -> Option<&'a HashMap<String, serde_yaml::Value>> {
@@ -428,14 +474,12 @@ impl KaitaiInterpreter {
         let Some(ref raw_id) = attr.id else {
             return;
         };
-        let mut prefixes = vec![raw_id.clone()];
         let full_prefix = if self.id_stack.is_empty() {
             raw_id.clone()
         } else {
-            let fp = format!("{}.{}", self.id_stack.join("."), raw_id);
-            prefixes.push(fp.clone());
-            fp
+            format!("{}.{}", self.id_stack.join("."), raw_id)
         };
+        let prefixes = [full_prefix.clone()];
 
         let len = results.len() as i64;
         if let Some(last) = results.last() {
@@ -585,7 +629,6 @@ impl KaitaiInterpreter {
                         };
                         if !cond_holds {
                             self.record_expr_value(&full_id, &crate::core::structure::expression::ExprValue::Null);
-                            self.record_expr_value(id, &crate::core::structure::expression::ExprValue::Null);
                             continue;
                         }
                     }
@@ -598,7 +641,6 @@ impl KaitaiInterpreter {
                         continue;
                     };
                     self.record_expr_value(&full_id, &rich_val);
-                    self.record_expr_value(id, &rich_val);
                 }
             }
         }

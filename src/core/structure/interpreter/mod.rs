@@ -20,6 +20,7 @@ pub use scope::TypeScope;
 
 pub struct KaitaiInterpreter {
     ksy: std::sync::Arc<KsyDefinition>,
+    root_as_type: std::sync::Arc<KsyType>,
     stream_size: usize,
     context: HashMap<String, i64>,
     string_context: HashMap<String, String>,
@@ -283,14 +284,23 @@ impl KaitaiInterpreter {
         let all_enums = collect_enums(&ksy);
         let mut ksy = ksy;
         ksy.compile_expressions();
+        let root_as_type = KsyType {
+            meta: Some(ksy.meta.clone()),
+            params: ksy.params.clone(),
+            seq: ksy.seq.clone(),
+            types: ksy.types.clone(),
+            instances: ksy.instances.clone(),
+            enums: ksy.enums.clone(),
+        };
         let mut context = HashMap::new();
         let is_le_int = if global_endian == "le" { 1 } else { 0 };
         context.insert("_is_le".to_string(), is_le_int);
         context.insert("__bool__:_is_le".to_string(), is_le_int);
-        let root_scope = TypeScope::root(&ksy.types, &ksy.enums);
+        let root_scope = TypeScope::root_with_self(&ksy.meta.id, &root_as_type);
         collect_type_sizeofs("", &ksy.types, root_scope, &mut context);
         Self {
             ksy: std::sync::Arc::new(ksy),
+            root_as_type: std::sync::Arc::new(root_as_type),
             stream_size: 0,
             context,
             string_context: HashMap::new(),
@@ -376,11 +386,12 @@ impl KaitaiInterpreter {
         self.stream_size = stream.size() as usize;
         self.record_io_state("_root", stream);
         let ksy_arc = self.ksy.clone();
+        let root_type_arc = self.root_as_type.clone();
         let def_id = ksy_arc.meta.id.clone();
         let total_bytes = self.stream_size;
 
         let mut fields = Vec::new();
-        let root_scope = TypeScope::root(&ksy_arc.types, &ksy_arc.enums);
+        let root_scope = TypeScope::root_with_self(&ksy_arc.meta.id, &root_type_arc);
 
         // Initial progress notification
         on_progress(&ParseProgress {
@@ -616,9 +627,6 @@ impl KaitaiInterpreter {
                 format!("{}.{}", self.id_stack.join("."), field_id)
             };
             self.record_expr_value(&full_id, &rich_val);
-            if let Some(ref raw_id) = attr.id {
-                self.record_expr_value(raw_id, &rich_val);
-            }
             if is_instance {
                 let f_val = match rich_val {
                     crate::core::structure::expression::ExprValue::Int(v) => {
@@ -1053,14 +1061,6 @@ impl KaitaiInterpreter {
                     {
                         self.context.insert(format!("__null__:{full_id}"), 1);
                     }
-                    if !self.id_stack.is_empty()
-                        && !self.context.contains_key(raw_id)
-                        && !self.string_context.contains_key(raw_id)
-                        && !self.byte_arrays.contains_key(raw_id)
-                        && !self.array_values.contains_key(raw_id)
-                    {
-                        self.context.insert(format!("__null__:{raw_id}"), 1);
-                    }
                 }
                 return AttrOnceOutcome::SkippedByCondition;
             }
@@ -1157,9 +1157,9 @@ impl KaitaiInterpreter {
                     } else {
                         let stack_prefix = self.id_stack.join(".");
                         self.context.insert(format!("__null__:{stack_prefix}.{fid}"), 1);
-                        self.context.insert(format!("__null__:{stack_prefix}.{raw_id}"), 1);
-                        self.context.insert(format!("__null__:{fid}"), 1);
-                        self.context.insert(format!("__null__:{raw_id}"), 1);
+                        if index.is_some() {
+                            self.context.insert(format!("__null__:{stack_prefix}.{raw_id}"), 1);
+                        }
                     }
                 }
                 switch_null = true;
@@ -1249,27 +1249,15 @@ impl KaitaiInterpreter {
                     let unindexed_id = format!("{}.{}", stack_prefix, raw_id);
 
                     self.record_field_value(&full_id, &value);
-                    self.record_field_value(&unindexed_id, &value);
-                    self.record_field_value(&fid, &value);
-                    self.record_field_value(raw_id, &value);
-                    if value == FieldValue::Struct {
-                        self.string_context.insert(format!("__struct__:{fid}"), full_id.clone());
-                        if index.is_some() {
-                            self.string_context.remove(&format!("__struct__:{unindexed_id}"));
-                            self.string_context.remove(&format!("__struct__:{raw_id}"));
-                        } else {
-                            self.string_context.insert(format!("__struct__:{unindexed_id}"), full_id.clone());
-                            self.string_context.insert(format!("__struct__:{raw_id}"), full_id.clone());
-                        }
-                    }
-
                     self.context.insert(format!("{full_id}._sizeof"), final_size as i64);
-                    self.context.insert(format!("{unindexed_id}._sizeof"), final_size as i64);
-                    self.context.insert(format!("{fid}._sizeof"), final_size as i64);
-                    self.context.insert(format!("{raw_id}._sizeof"), final_size as i64);
-
                     self.record_children_values(&full_id, &children);
+
                     if index.is_some() {
+                        self.record_field_value(&unindexed_id, &value);
+                        if value == FieldValue::Struct {
+                            self.string_context.remove(&format!("__struct__:{unindexed_id}"));
+                        }
+                        self.context.insert(format!("{unindexed_id}._sizeof"), final_size as i64);
                         self.record_children_values(&unindexed_id, &children);
                     }
                 }
@@ -1618,7 +1606,17 @@ impl KaitaiInterpreter {
         }
         None
     }
+}
 
+struct EvaluatedParam {
+    name: String,
+    val: crate::core::structure::expression::ExprValue,
+    child_ints: Vec<(String, i64)>,
+    child_strs: Vec<(String, String)>,
+    child_bytes: Vec<(String, Vec<u8>)>,
+}
+
+impl KaitaiInterpreter {
     #[allow(clippy::too_many_arguments)]
     fn parse_custom_type(
         &mut self,
@@ -1645,8 +1643,8 @@ impl KaitaiInterpreter {
             return None;
         }
 
-        let type_def = match scope.get_type(type_name) {
-            Some(t) => t,
+        let (type_def, ancestor_chain) = match scope.get_type_with_chain(type_name) {
+            Some(found) => found,
             None => {
                 // Type not found (e.g. imported type like dos_datetime).
                 // Still consume the declared `size` bytes so the stream position stays correct.
@@ -1709,10 +1707,95 @@ impl KaitaiInterpreter {
                         }
                     }
                 }
-                evaluated_params.push((param.id.clone(), rich_val, child_ints, child_strs, child_bytes));
+                evaluated_params.push(EvaluatedParam {
+                    name: param.id.clone(),
+                    val: rich_val,
+                    child_ints,
+                    child_strs,
+                    child_bytes,
+                });
             }
         }
 
+        self.parse_custom_type_in_chain(
+            type_def,
+            &ancestor_chain,
+            scope,
+            size_val,
+            evaluated_params,
+            index,
+            attr,
+            start_offset,
+            stream,
+            progress_origin,
+            cancel_token,
+            tracker,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_custom_type_in_chain(
+        &mut self,
+        type_def: &KsyType,
+        chain: &[&KsyType],
+        scope: TypeScope,
+        size_val: Option<usize>,
+        evaluated_params: Vec<EvaluatedParam>,
+        index: Option<usize>,
+        attr: &KsyAttr,
+        start_offset: usize,
+        stream: &mut KaitaiStream,
+        progress_origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
+        if let Some((first, rest)) = chain.split_first() {
+            let child_scope = scope.child(&first.types, &first.enums);
+            return self.parse_custom_type_in_chain(
+                type_def,
+                rest,
+                child_scope,
+                size_val,
+                evaluated_params,
+                index,
+                attr,
+                start_offset,
+                stream,
+                progress_origin,
+                cancel_token,
+                tracker,
+            );
+        }
+        self.parse_custom_type_body(
+            type_def,
+            scope,
+            size_val,
+            evaluated_params,
+            index,
+            attr,
+            start_offset,
+            stream,
+            progress_origin,
+            cancel_token,
+            tracker,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_custom_type_body(
+        &mut self,
+        type_def: &KsyType,
+        scope: TypeScope,
+        size_val: Option<usize>,
+        evaluated_params: Vec<EvaluatedParam>,
+        index: Option<usize>,
+        attr: &KsyAttr,
+        start_offset: usize,
+        stream: &mut KaitaiStream,
+        progress_origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
         let raw_id = attr.id.clone().unwrap_or_else(|| format!("field_{}", self.field_count));
         let stack_id = if let Some(i) = index { format!("{raw_id}[{i}]") } else { raw_id };
         self.id_stack.push(stack_id);
@@ -1721,7 +1804,14 @@ impl KaitaiInterpreter {
         // Bind evaluated parameters in callee's scope, tracking unqualified bindings for restoration
         let mut scope_undo = ContextUndoLog::default();
         let stack_prefix = self.id_stack.join(".");
-        for (param_id, rich_val, child_ints, child_strs, child_bytes) in evaluated_params {
+        for param in evaluated_params {
+            let EvaluatedParam {
+                name: param_id,
+                val: rich_val,
+                child_ints,
+                child_strs,
+                child_bytes,
+            } = param;
             let scoped_param = format!("{stack_prefix}.{param_id}");
             self.record_expr_value(&scoped_param, &rich_val);
             self.record_expr_value_with_undo(&param_id, &rich_val, &mut scope_undo);
