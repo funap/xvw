@@ -3170,3 +3170,223 @@ instances:
     assert_eq!(get_fstr("head_and_int"), FieldValue::String("abc=97".to_string()));
     assert_eq!(get_fstr("head_and_str"), FieldValue::String("abc=foo|b".to_string()));
 }
+
+#[test]
+fn test_spec_6_value_instances_structs_arrays_io_and_null() {
+    // 1. Struct value instance forwarding child fields & instances (expr_2 pattern)
+    let expr2_ksy = parse_ksy(
+        r#"
+meta:
+  id: expr_2
+  endian: le
+seq:
+  - id: str1
+    type: mod_str
+types:
+  mod_str:
+    seq:
+      - id: len_orig
+        type: u2
+      - id: str
+        type: str
+        size: len_mod
+        encoding: UTF-8
+      - id: rest
+        type: tuple
+        size: 3
+    instances:
+      len_mod:
+        value: len_orig - 3
+      tuple5:
+        pos: 5
+        type: tuple
+  tuple:
+    seq:
+      - id: byte0
+        type: u1
+      - id: byte1
+        type: u1
+      - id: byte2
+        type: u1
+    instances:
+      avg:
+        value: (byte1 + byte2) / 2
+instances:
+  str1_tuple5:
+    value: str1.tuple5
+  str1_tuple5_byte0:
+    value: str1_tuple5.byte0
+  str1_tuple5_avg:
+    value: str1_tuple5.avg
+"#,
+    );
+    // len_orig=10 (len_mod=7), "Some AS" (7 bytes), rest=(0x48, 0x49, 0x49) -> byte at pos 5=' ', byte6='A', byte7='S'
+    let mut expr2_data = Vec::new();
+    expr2_data.extend_from_slice(&10u16.to_le_bytes());
+    expr2_data.extend_from_slice(b"Some AS\x48\x49\x49");
+    let mut expr2_stream = KaitaiStream::new(&expr2_data);
+    let expr2_res = KaitaiInterpreter::new(expr2_ksy).parse(&mut expr2_stream);
+    assert!(expr2_res.errors.is_empty(), "expr_2 errors: {:?}", expr2_res.errors);
+    assert_eq!(
+        expr2_res.fields.iter().find(|f| f.id == "str1_tuple5_byte0").unwrap().value,
+        FieldValue::U64(b' ' as u64)
+    );
+    assert_eq!(
+        expr2_res.fields.iter().find(|f| f.id == "str1_tuple5_avg").unwrap().value,
+        FieldValue::U64(((b'A' as u64) + (b'S' as u64)) / 2)
+    );
+
+    // 2. Struct-array value instance (`repeat_until_calc_array_type`)
+    let arr_ksy = parse_ksy(
+        r#"
+meta:
+  id: repeat_until_calc_array_type
+  endian: le
+seq:
+  - id: records
+    size: 5
+    type: record
+    repeat: until
+    repeat-until: _.marker == 0xaa
+types:
+  record:
+    seq:
+      - id: marker
+        type: u1
+      - id: body
+        type: u4
+instances:
+  recs_accessor:
+    value: records
+  first_rec:
+    value: recs_accessor.first
+  first_marker:
+    value: first_rec.marker
+  second_body:
+    value: recs_accessor[1].body
+  recs_len:
+    value: recs_accessor.size
+"#,
+    );
+    let mut arr_data = Vec::new();
+    arr_data.push(0x10);
+    arr_data.extend_from_slice(&111u32.to_le_bytes());
+    arr_data.push(0x20);
+    arr_data.extend_from_slice(&222u32.to_le_bytes());
+    arr_data.push(0xaa);
+    arr_data.extend_from_slice(&333u32.to_le_bytes());
+    let mut arr_stream = KaitaiStream::new(&arr_data);
+    let arr_res = KaitaiInterpreter::new(arr_ksy).parse(&mut arr_stream);
+    assert!(arr_res.errors.is_empty(), "repeat_until_calc_array_type errors: {:?}", arr_res.errors);
+    assert_eq!(arr_res.fields.iter().find(|f| f.id == "first_marker").unwrap().value, FieldValue::U64(0x10));
+    assert_eq!(arr_res.fields.iter().find(|f| f.id == "second_body").unwrap().value, FieldValue::U64(222));
+    assert_eq!(arr_res.fields.iter().find(|f| f.id == "recs_len").unwrap().value, FieldValue::U64(3));
+
+    // 3. Ternary selecting struct, conditional null struct, and empty array (`type_ternary` & `type_ternary_2nd_falsy`)
+    let tern_ksy = parse_ksy(
+        r#"
+meta:
+  id: type_ternary_suite
+seq:
+  - id: dif_wo_hack
+    size: 1
+    type: dummy
+    if: not is_hack
+  - id: dif_with_hack
+    size: 1
+    type: dummy
+    process: xor(0b00000011)
+  - id: int_array
+    type: u1
+    repeat: expr
+    repeat-expr: 2
+  - id: int_array_empty
+    type: u1
+    repeat: expr
+    repeat-expr: 0
+types:
+  dummy:
+    seq:
+      - id: value
+        type: u1
+instances:
+  is_hack:
+    value: "true"
+  dif:
+    value: "not is_hack ? dif_wo_hack : dif_with_hack"
+  dif_value:
+    value: dif.value
+  null_ut:
+    value: dif_with_hack
+    if: false
+  v_null_ut_is_null:
+    value: "(is_hack ? null_ut : dif_with_hack) == null"
+  v_int_array_empty:
+    value: "is_hack ? int_array_empty : int_array"
+  v_int_array_empty_size:
+    value: v_int_array_empty.size
+"#,
+    );
+    let mut tern_stream = KaitaiStream::new(&[0x66, 10, 20]);
+    let tern_res = KaitaiInterpreter::new(tern_ksy).parse(&mut tern_stream);
+    assert!(tern_res.errors.is_empty(), "type_ternary errors: {:?}", tern_res.errors);
+    assert_eq!(tern_res.fields.iter().find(|f| f.id == "dif_value").unwrap().value, FieldValue::U64(0x65));
+    assert_eq!(
+        tern_res.fields.iter().find(|f| f.id == "v_null_ut_is_null").unwrap().value,
+        FieldValue::Bool(true)
+    );
+    assert_eq!(
+        tern_res.fields.iter().find(|f| f.id == "v_int_array_empty_size").unwrap().value,
+        FieldValue::U64(0)
+    );
+
+    // 4. `_io` owner through ternary & value instance (`expr_io_ternary`)
+    let io_tern_ksy = parse_ksy(
+        r#"
+meta:
+  id: expr_io_ternary
+seq:
+  - id: flag
+    type: u1
+  - id: obj1
+    size: 4
+    type: one
+  - id: obj2
+    size: 8
+    type: two
+types:
+  one:
+    seq:
+      - id: one
+        type: u1
+  two:
+    seq:
+      - id: two
+        type: u1
+instances:
+  one_or_two_io:
+    value: "(flag == 0x40 ? obj1 : obj2)._io"
+  one_or_two_io_size1:
+    value: "(flag == 0x40 ? obj1 : obj2)._io.size"
+  one_or_two_io_size2:
+    value: one_or_two_io.size
+  one_or_two_io_size_add_3:
+    value: "(flag == 0x40 ? obj1 : obj2)._io.size + 3"
+"#,
+    );
+    let mut io_tern_stream = KaitaiStream::new(&[0x01; 13]);
+    let io_tern_res = KaitaiInterpreter::new(io_tern_ksy).parse(&mut io_tern_stream);
+    assert!(io_tern_res.errors.is_empty(), "expr_io_ternary errors: {:?}", io_tern_res.errors);
+    assert_eq!(
+        io_tern_res.fields.iter().find(|f| f.id == "one_or_two_io_size1").unwrap().value,
+        FieldValue::U64(8)
+    );
+    assert_eq!(
+        io_tern_res.fields.iter().find(|f| f.id == "one_or_two_io_size2").unwrap().value,
+        FieldValue::U64(8)
+    );
+    assert_eq!(
+        io_tern_res.fields.iter().find(|f| f.id == "one_or_two_io_size_add_3").unwrap().value,
+        FieldValue::U64(11)
+    );
+}
