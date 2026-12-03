@@ -633,6 +633,7 @@ impl KaitaiInterpreter {
                     crate::core::structure::expression::ExprValue::Str(s) => FieldValue::String(s),
                     crate::core::structure::expression::ExprValue::Bool(b) => FieldValue::Bool(b),
                     crate::core::structure::expression::ExprValue::Null => FieldValue::Bytes(Vec::new()),
+                    crate::core::structure::expression::ExprValue::StructRef(_) | crate::core::structure::expression::ExprValue::IoRef(_) => FieldValue::Struct,
                     crate::core::structure::expression::ExprValue::Bytes(b) => FieldValue::Bytes(b),
                     crate::core::structure::expression::ExprValue::Array(ref arr) => {
                         if let Some(b) = rich_val.as_bytes() {
@@ -1037,6 +1038,30 @@ impl KaitaiInterpreter {
                 ExprEvaluator::eval_bool(cond, &ctx)
             };
             if !cond_holds {
+                if index.is_none()
+                    && let Some(ref raw_id) = attr.id
+                {
+                    let full_id = if self.id_stack.is_empty() {
+                        raw_id.clone()
+                    } else {
+                        format!("{}.{raw_id}", self.id_stack.join("."))
+                    };
+                    if !self.context.contains_key(&full_id)
+                        && !self.string_context.contains_key(&full_id)
+                        && !self.byte_arrays.contains_key(&full_id)
+                        && !self.array_values.contains_key(&full_id)
+                    {
+                        self.context.insert(format!("__null__:{full_id}"), 1);
+                    }
+                    if !self.id_stack.is_empty()
+                        && !self.context.contains_key(raw_id)
+                        && !self.string_context.contains_key(raw_id)
+                        && !self.byte_arrays.contains_key(raw_id)
+                        && !self.array_values.contains_key(raw_id)
+                    {
+                        self.context.insert(format!("__null__:{raw_id}"), 1);
+                    }
+                }
                 return AttrOnceOutcome::SkippedByCondition;
             }
         }
@@ -1212,6 +1237,9 @@ impl KaitaiInterpreter {
                     self.record_children_values(&fid, &children);
                     if index.is_some() {
                         self.record_field_value(raw_id, &value);
+                        if value == FieldValue::Struct {
+                            self.string_context.remove(&format!("__struct__:{raw_id}"));
+                        }
                         self.context.insert(format!("{raw_id}._sizeof"), final_size as i64);
                         self.record_children_values(raw_id, &children);
                     }
@@ -1224,6 +1252,16 @@ impl KaitaiInterpreter {
                     self.record_field_value(&unindexed_id, &value);
                     self.record_field_value(&fid, &value);
                     self.record_field_value(raw_id, &value);
+                    if value == FieldValue::Struct {
+                        self.string_context.insert(format!("__struct__:{fid}"), full_id.clone());
+                        if index.is_some() {
+                            self.string_context.remove(&format!("__struct__:{unindexed_id}"));
+                            self.string_context.remove(&format!("__struct__:{raw_id}"));
+                        } else {
+                            self.string_context.insert(format!("__struct__:{unindexed_id}"), full_id.clone());
+                            self.string_context.insert(format!("__struct__:{raw_id}"), full_id.clone());
+                        }
+                    }
 
                     self.context.insert(format!("{full_id}._sizeof"), final_size as i64);
                     self.context.insert(format!("{unindexed_id}._sizeof"), final_size as i64);

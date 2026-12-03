@@ -60,6 +60,8 @@ pub enum ExprValue {
     Str(String),
     Bool(bool),
     Null,
+    StructRef(String),
+    IoRef(String),
     Bytes(Vec<u8>),
     Array(Vec<ExprValue>),
 }
@@ -78,7 +80,7 @@ impl ExprValue {
                     0
                 }
             }
-            ExprValue::Null | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+            ExprValue::Null | ExprValue::StructRef(_) | ExprValue::IoRef(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
         }
     }
     pub fn to_i128(&self) -> i128 {
@@ -87,7 +89,7 @@ impl ExprValue {
             ExprValue::UInt(v) => *v as i128,
             ExprValue::Float(v) => *v as i128,
             ExprValue::Bool(v) => i128::from(*v),
-            ExprValue::Str(_) | ExprValue::Null | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+            ExprValue::Str(_) | ExprValue::Null | ExprValue::StructRef(_) | ExprValue::IoRef(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
         }
     }
     pub fn is_uint(&self) -> bool {
@@ -108,6 +110,7 @@ impl ExprValue {
             ExprValue::Str(s) => !s.is_empty(),
             ExprValue::Bool(v) => *v,
             ExprValue::Null => false,
+            ExprValue::StructRef(_) | ExprValue::IoRef(_) => true,
             ExprValue::Bytes(b) => !b.is_empty(),
             ExprValue::Array(a) => !a.is_empty(),
         }
@@ -120,6 +123,7 @@ impl ExprValue {
             ExprValue::Str(s) => s.clone(),
             ExprValue::Bool(v) => v.to_string(),
             ExprValue::Null => "null".to_string(),
+            ExprValue::StructRef(p) | ExprValue::IoRef(p) => p.clone(),
             ExprValue::Bytes(b) => String::from_utf8_lossy(b).to_string(),
             ExprValue::Array(a) => {
                 let parts: Vec<String> = a.iter().map(|v| v.to_string_val()).collect();
@@ -143,7 +147,7 @@ impl ExprValue {
                     0.0
                 }
             }
-            ExprValue::Null | ExprValue::Bytes(_) | ExprValue::Array(_) => 0.0,
+            ExprValue::Null | ExprValue::StructRef(_) | ExprValue::IoRef(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0.0,
         }
     }
     /// Coerces a byte array or an array of byte integers `[0x41, 0x42]` to a `Vec<u8>`.
@@ -348,11 +352,17 @@ impl ExprAST {
         if let Some(&b) = ctx.values.get(&format!("__bool__:{path}")) {
             return Some(ExprValue::Bool(b != 0));
         }
-        if let Some(val) = ctx.string_values.get(path) {
-            return Some(ExprValue::Str(val.clone()));
-        }
         if let Some(arr) = ctx.array_values.get(path) {
             return Some(ExprValue::Array(arr.clone()));
+        }
+        if let Some(io_target) = ctx.string_values.get(&format!("__io__:{path}")) {
+            return Some(ExprValue::IoRef(io_target.clone()));
+        }
+        if let Some(struct_target) = ctx.string_values.get(&format!("__struct__:{path}")) {
+            return Some(ExprValue::StructRef(struct_target.clone()));
+        }
+        if let Some(val) = ctx.string_values.get(path) {
+            return Some(ExprValue::Str(val.clone()));
         }
         if let Some(val) = ctx.byte_arrays.get(path) {
             return Some(ExprValue::Bytes(val.clone()));
@@ -762,6 +772,7 @@ impl ExprAST {
                             ExprValue::Float(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Bool(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Null => ExprValue::Str("null".to_string()),
+                            ExprValue::StructRef(p) | ExprValue::IoRef(p) => ExprValue::Str(p),
                             ExprValue::Str(s) => ExprValue::Str(s),
                         }
                     }
@@ -1066,6 +1077,13 @@ impl ExprAST {
             "true" => return ExprValue::Bool(true),
             "false" => return ExprValue::Bool(false),
             "_io" => return ExprValue::Int(0),
+            "_root" => return ExprValue::StructRef(String::new()),
+            "_parent" => {
+                if !ctx.base_path.is_empty() {
+                    return ExprValue::StructRef(ctx.base_path[..ctx.base_path.len() - 1].join("."));
+                }
+                return ExprValue::Null;
+            }
             _ => {}
         }
 
@@ -1213,6 +1231,25 @@ impl ExprAST {
                     }
                 }
             }
+            let silent_ctx = EvalContext { errors: None, ..*ctx };
+            match io_owner.eval(&silent_ctx) {
+                ExprValue::StructRef(owner_path) | ExprValue::IoRef(owner_path) => {
+                    if (owner_path.is_empty() && (ctx.active_io_prefixes.iter().any(|p| p == "_root") || ctx.active_io_prefixes.is_empty()))
+                        || ctx.active_io_prefixes.iter().any(|p| p == &owner_path)
+                    {
+                        return live_io_val();
+                    }
+                    let io_key = if owner_path.is_empty() {
+                        format!("_root._io.{member}")
+                    } else {
+                        format!("{owner_path}._io.{member}")
+                    };
+                    if let Some(val) = Self::lookup_ctx_path(&io_key, ctx) {
+                        return val;
+                    }
+                }
+                _ => {}
+            }
             let unresolved_path = io_owner
                 .collect_candidate_paths(ctx)
                 .and_then(|p| p.into_iter().next())
@@ -1242,9 +1279,44 @@ impl ExprAST {
             }
         }
 
-        // Try built-in property evaluation on `base` (using silent context if `base` is an identifier/path)
+        // Try built-in property evaluation or StructRef/IoRef resolution on `base`
         let silent_ctx = EvalContext { errors: None, ..*ctx };
         let base_val = base.eval(if candidate_paths.is_some() { &silent_ctx } else { ctx });
+        if let ExprValue::StructRef(ref target_path) = base_val {
+            if member == "_io" {
+                return ExprValue::IoRef(target_path.clone());
+            }
+            let field_key = if target_path.is_empty() {
+                member.to_string()
+            } else {
+                format!("{target_path}.{member}")
+            };
+            if let Some(val) = Self::lookup_ctx_path(&field_key, ctx) {
+                return val;
+            }
+        } else if let ExprValue::IoRef(ref owner_path) = base_val
+            && matches!(member, "eof" | "size" | "pos")
+        {
+            let live_io_val = || match member {
+                "eof" => ExprValue::Bool(ctx.stream_eof),
+                "size" => ExprValue::Int(ctx.stream_size as i64),
+                "pos" => ExprValue::Int(ctx.stream_pos as i64),
+                _ => ExprValue::Int(0),
+            };
+            if (owner_path.is_empty() && (ctx.active_io_prefixes.iter().any(|p| p == "_root") || ctx.active_io_prefixes.is_empty()))
+                || ctx.active_io_prefixes.iter().any(|p| p == owner_path)
+            {
+                return live_io_val();
+            }
+            let io_key = if owner_path.is_empty() {
+                format!("_root._io.{member}")
+            } else {
+                format!("{owner_path}._io.{member}")
+            };
+            if let Some(val) = Self::lookup_ctx_path(&io_key, ctx) {
+                return val;
+            }
+        }
         if let Some(prop_val) = Self::eval_builtin_property(base_val, member, ctx) {
             return prop_val;
         }

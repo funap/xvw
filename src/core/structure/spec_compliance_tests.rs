@@ -3220,7 +3220,7 @@ instances:
     value: str1_tuple5.avg
 "#,
     );
-    // len_orig=10 (len_mod=7), "Some AS" (7 bytes), rest=(0x48, 0x49, 0x49) -> byte at pos 5=' ', byte6='A', byte7='S'
+    // len_orig=10 (len_mod=7), at pos 2..9: "Some AS" -> pos 5='e' (0x65), pos 6=' ' (0x20), pos 7='A' (0x41)
     let mut expr2_data = Vec::new();
     expr2_data.extend_from_slice(&10u16.to_le_bytes());
     expr2_data.extend_from_slice(b"Some AS\x48\x49\x49");
@@ -3229,11 +3229,11 @@ instances:
     assert!(expr2_res.errors.is_empty(), "expr_2 errors: {:?}", expr2_res.errors);
     assert_eq!(
         expr2_res.fields.iter().find(|f| f.id == "str1_tuple5_byte0").unwrap().value,
-        FieldValue::U64(b' ' as u64)
+        FieldValue::U64(b'e' as u64)
     );
     assert_eq!(
         expr2_res.fields.iter().find(|f| f.id == "str1_tuple5_avg").unwrap().value,
-        FieldValue::U64(((b'A' as u64) + (b'S' as u64)) / 2)
+        FieldValue::U64(((b' ' as u64) + (b'A' as u64)) / 2)
     );
 
     // 2. Struct-array value instance (`repeat_until_calc_array_type`)

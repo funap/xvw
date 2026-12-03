@@ -226,6 +226,12 @@ impl KaitaiInterpreter {
 
     pub(super) fn record_expr_value_with_undo(&mut self, key: &str, val: &crate::core::structure::expression::ExprValue, undo: &mut ContextUndoLog) {
         self.set_context_int_with_undo(key.to_string(), val.to_i64(), undo);
+        if !matches!(val, crate::core::structure::expression::ExprValue::Null) {
+            let null_key = format!("__null__:{key}");
+            if self.context.contains_key(&null_key) {
+                self.set_context_int_with_undo(null_key, 0, undo);
+            }
+        }
         match val {
             crate::core::structure::expression::ExprValue::Float(f) => {
                 self.set_context_int_with_undo(format!("__float__:{key}"), f.to_bits() as i64, undo);
@@ -261,6 +267,12 @@ impl KaitaiInterpreter {
             crate::core::structure::expression::ExprValue::Int(_) => {}
             crate::core::structure::expression::ExprValue::Null => {
                 self.set_context_int_with_undo(format!("__null__:{key}"), 1, undo);
+            }
+            crate::core::structure::expression::ExprValue::StructRef(target) => {
+                self.set_context_string_with_undo(format!("__struct__:{key}"), target.clone(), undo);
+            }
+            crate::core::structure::expression::ExprValue::IoRef(target) => {
+                self.set_context_string_with_undo(format!("__io__:{key}"), target.clone(), undo);
             }
             crate::core::structure::expression::ExprValue::UInt(_) => {
                 self.set_context_int_with_undo(format!("__uint__:{key}"), 1, undo);
@@ -323,6 +335,9 @@ impl KaitaiInterpreter {
 
     pub(super) fn record_expr_value(&mut self, key: &str, val: &crate::core::structure::expression::ExprValue) {
         self.context.insert(key.to_string(), val.to_i64());
+        if !matches!(val, crate::core::structure::expression::ExprValue::Null) {
+            self.context.remove(&format!("__null__:{key}"));
+        }
         match val {
             crate::core::structure::expression::ExprValue::Float(f) => {
                 self.context.insert(format!("__float__:{key}"), f.to_bits() as i64);
@@ -359,6 +374,12 @@ impl KaitaiInterpreter {
             crate::core::structure::expression::ExprValue::Null => {
                 self.context.insert(format!("__null__:{key}"), 1);
             }
+            crate::core::structure::expression::ExprValue::StructRef(target) => {
+                self.string_context.insert(format!("__struct__:{key}"), target.clone());
+            }
+            crate::core::structure::expression::ExprValue::IoRef(target) => {
+                self.string_context.insert(format!("__io__:{key}"), target.clone());
+            }
             crate::core::structure::expression::ExprValue::UInt(_) => {
                 self.context.insert(format!("__uint__:{key}"), 1);
             }
@@ -366,6 +387,7 @@ impl KaitaiInterpreter {
     }
 
     pub(super) fn record_field_value(&mut self, key: &str, val: &FieldValue) {
+        self.context.remove(&format!("__null__:{key}"));
         self.context.insert(key.to_string(), val.to_i64());
         match val {
             FieldValue::U64(v) if *v > i64::MAX as u64 => {
@@ -386,6 +408,9 @@ impl KaitaiInterpreter {
             FieldValue::Bytes(b) => {
                 self.byte_arrays.insert(key.to_string(), b.clone());
             }
+            FieldValue::Struct => {
+                self.string_context.insert(format!("__struct__:{key}"), key.to_string());
+            }
             _ => {}
         }
     }
@@ -404,12 +429,42 @@ impl KaitaiInterpreter {
             return;
         };
         let mut prefixes = vec![raw_id.clone()];
-        if !self.id_stack.is_empty() {
-            prefixes.push(format!("{}.{}", self.id_stack.join("."), raw_id));
-        }
+        let full_prefix = if self.id_stack.is_empty() {
+            raw_id.clone()
+        } else {
+            let fp = format!("{}.{}", self.id_stack.join("."), raw_id);
+            prefixes.push(fp.clone());
+            fp
+        };
 
         let len = results.len() as i64;
         if let Some(last) = results.last() {
+            let idx = results.len() - 1;
+            let last_expr = match &last.value {
+                FieldValue::U8(v) => crate::core::structure::expression::ExprValue::Int(*v as i64),
+                FieldValue::U16(v) => crate::core::structure::expression::ExprValue::Int(*v as i64),
+                FieldValue::U32(v) => crate::core::structure::expression::ExprValue::Int(*v as i64),
+                FieldValue::U64(v) => {
+                    if *v > i64::MAX as u64 {
+                        crate::core::structure::expression::ExprValue::UInt(*v)
+                    } else {
+                        crate::core::structure::expression::ExprValue::Int(*v as i64)
+                    }
+                }
+                FieldValue::I8(v) => crate::core::structure::expression::ExprValue::Int(*v as i64),
+                FieldValue::I16(v) => crate::core::structure::expression::ExprValue::Int(*v as i64),
+                FieldValue::I32(v) => crate::core::structure::expression::ExprValue::Int(*v as i64),
+                FieldValue::I64(v) => crate::core::structure::expression::ExprValue::Int(*v),
+                FieldValue::F32(f) => crate::core::structure::expression::ExprValue::Float(*f as f64),
+                FieldValue::F64(f) => crate::core::structure::expression::ExprValue::Float(*f),
+                FieldValue::Bool(b) => crate::core::structure::expression::ExprValue::Bool(*b),
+                FieldValue::String(s) => crate::core::structure::expression::ExprValue::Str(s.clone()),
+                FieldValue::Bytes(b) => crate::core::structure::expression::ExprValue::Bytes(b.clone()),
+                FieldValue::Struct => crate::core::structure::expression::ExprValue::StructRef(format!("{full_prefix}[{idx}]")),
+            };
+            for prefix in &prefixes {
+                self.array_values.entry(prefix.clone()).or_default().push(last_expr.clone());
+            }
             match (&mut *stats, &last.value) {
                 (s @ ArrayRunningMinMax::Uninit, FieldValue::String(str_val)) => {
                     *s = ArrayRunningMinMax::Strings {
@@ -465,6 +520,10 @@ impl KaitaiInterpreter {
                     }
                 }
             }
+        } else {
+            for prefix in &prefixes {
+                self.array_values.insert(prefix.clone(), Vec::new());
+            }
         }
 
         for prefix in &prefixes {
@@ -476,10 +535,17 @@ impl KaitaiInterpreter {
                 && let Some(first) = results.first()
             {
                 self.record_field_value(&format!("{prefix}.first"), &first.value);
+                if first.value == FieldValue::Struct {
+                    self.string_context.insert(format!("__struct__:{prefix}.first"), format!("{full_prefix}[0]"));
+                }
                 self.record_children_values(&format!("{prefix}.first"), &first.children);
             }
             if let Some(last) = results.last() {
                 self.record_field_value(&format!("{prefix}.last"), &last.value);
+                if last.value == FieldValue::Struct {
+                    self.string_context
+                        .insert(format!("__struct__:{prefix}.last"), format!("{full_prefix}[{}]", results.len() - 1));
+                }
                 self.record_children_values(&format!("{prefix}.last"), &last.children);
             }
             match &*stats {
@@ -505,6 +571,11 @@ impl KaitaiInterpreter {
         for _ in 0..passes {
             for (id, inst_attr) in instances {
                 if inst_attr.value.is_some() && inst_attr.pos.is_none() {
+                    let full_id = if self.id_stack.is_empty() {
+                        id.clone()
+                    } else {
+                        format!("{}.{}", self.id_stack.join("."), id)
+                    };
                     if let Some(ref cond) = inst_attr.condition {
                         let ctx = self.make_eval_ctx_silent(stream);
                         let cond_holds = if let Some(ref ast) = inst_attr.compiled_condition {
@@ -513,6 +584,8 @@ impl KaitaiInterpreter {
                             ExprEvaluator::eval_bool(cond, &ctx)
                         };
                         if !cond_holds {
+                            self.record_expr_value(&full_id, &crate::core::structure::expression::ExprValue::Null);
+                            self.record_expr_value(id, &crate::core::structure::expression::ExprValue::Null);
                             continue;
                         }
                     }
@@ -523,11 +596,6 @@ impl KaitaiInterpreter {
                         ExprEvaluator::evaluate_rich(val_expr, &ctx)
                     } else {
                         continue;
-                    };
-                    let full_id = if self.id_stack.is_empty() {
-                        id.clone()
-                    } else {
-                        format!("{}.{}", self.id_stack.join("."), id)
                     };
                     self.record_expr_value(&full_id, &rich_val);
                     self.record_expr_value(id, &rich_val);
