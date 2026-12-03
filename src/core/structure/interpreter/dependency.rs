@@ -223,7 +223,7 @@ fn attr_has_blocked_dependency(attr: &KsyAttr, blocked: &std::collections::HashS
     if let Some(ref tval) = attr.attr_type {
         if let Some(tstr) = type_as_str(tval) {
             let (tname, args) = parse_type_with_args(&tstr);
-            if scope.get_type(&tname).is_some() || args.iter().any(|arg| expr_references_any(arg, blocked, is_root)) {
+            if scope.resolve_type(&tname).is_some() || args.iter().any(|arg| expr_references_any(arg, blocked, is_root)) {
                 return true;
             }
         } else if let Some((switch_on, cases)) = attr.compiled_switch.clone().or_else(|| type_as_switch(tval)) {
@@ -239,7 +239,7 @@ fn attr_has_blocked_dependency(attr: &KsyAttr, blocked: &std::collections::HashS
                     return true;
                 }
                 let (tname, args) = parse_type_with_args(case_type);
-                if scope.get_type(&tname).is_some() || args.iter().any(|arg| expr_references_any(arg, blocked, is_root)) {
+                if scope.resolve_type(&tname).is_some() || args.iter().any(|arg| expr_references_any(arg, blocked, is_root)) {
                     return true;
                 }
             }

@@ -203,6 +203,7 @@ fn resolve_ksy_disk_imports(ksy: &mut KsyDefinition, root_path: &std::path::Path
 }
 
 /// Loads a `.ksy` file from `path` and strictly resolves all declared `meta.imports`.
+#[allow(dead_code)]
 pub fn load_ksy_from_path_with_imports(path: &std::path::Path) -> Result<KsyDefinition, String> {
     let contents = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     let mut ksy = serde_yaml::from_str::<KsyDefinition>(&contents).map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;

@@ -10,7 +10,9 @@ mod parser;
 mod tests;
 
 pub use ast::ExprAST;
-pub use encoding::{decode_bytes, try_decode_bytes};
+#[cfg(test)]
+pub use encoding::decode_bytes;
+pub use encoding::try_decode_bytes;
 pub use eval::{EvalContext, ExprEvaluator, ExprValue};
 #[cfg(test)]
 pub use eval::{G_EMPTY_ARRAY_MAP, G_EMPTY_BYTE_MAP};

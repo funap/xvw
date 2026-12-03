@@ -104,6 +104,8 @@ pub struct KaitaiInterpreter {
 const MAX_RECURSION: usize = 24;
 const MAX_PROGRESS_FIELDS: usize = 512;
 
+type ResolvedIoTarget = (String, Option<std::sync::Arc<[u8]>>, usize);
+
 enum AttrOnceOutcome {
     Parsed(ParsedField),
     Partial(ParsedField),
@@ -256,10 +258,9 @@ fn eval_const_non_negative_int(ast: Option<&ExprAST>, raw: Option<&str>) -> Opti
     let ctx = EvalContext::simple(&empty_values, &[]);
     let val = if let Some(ast) = ast {
         ExprEvaluator::eval_ast_i64(ast, &ctx)
-    } else if let Some(raw) = raw {
-        ExprEvaluator::eval_i64(raw, &ctx)
     } else {
-        return None;
+        let raw = raw?;
+        ExprEvaluator::eval_i64(raw, &ctx)
     };
     usize::try_from(val).ok()
 }
@@ -1157,7 +1158,7 @@ impl KaitaiInterpreter {
         self.id_stack = saved_id_stack;
     }
 
-    fn resolve_io_expr(&self, io_expr: &str, stream: &KaitaiStream) -> Option<(String, Option<std::sync::Arc<[u8]>>, usize)> {
+    fn resolve_io_expr(&self, io_expr: &str, stream: &KaitaiStream) -> Option<ResolvedIoTarget> {
         let mut key = if io_expr == "_root._io" {
             "_root".to_string()
         } else if io_expr == "_io" {

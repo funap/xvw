@@ -224,10 +224,9 @@ impl KaitaiInterpreter {
                     out.push(n as u8);
                 } else if let Some(u) = item.as_u64() {
                     out.push(u as u8);
-                } else if let Some(s) = item.as_str() {
-                    out.extend_from_slice(s.as_bytes());
                 } else {
-                    return None;
+                    let s = item.as_str()?;
+                    out.extend_from_slice(s.as_bytes());
                 }
             }
             return Some(out);

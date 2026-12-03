@@ -26,6 +26,7 @@ pub struct TypeScope<'a> {
 }
 
 impl<'a> TypeScope<'a> {
+    #[cfg(test)]
     pub fn root(types: &'a HashMap<String, KsyType>, enums: &'a HashMap<String, HashMap<String, serde_yaml::Value>>) -> Self {
         Self {
             parent: None,
@@ -149,10 +150,6 @@ impl<'a> TypeScope<'a> {
             }
         }
         None
-    }
-
-    pub fn get_type(&self, name: &str) -> Option<&'a KsyType> {
-        self.resolve_type(name).map(|r| r.type_def)
     }
 
     fn resolve_enum_in_unit<'b>(

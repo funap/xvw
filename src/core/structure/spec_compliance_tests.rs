@@ -2823,7 +2823,7 @@ instances:
   int_array:
     value: '[10, 25, 50, 100, 200, 500, 1000]'
   double_array:
-    value: '[10.0, 25.0, 50.0, 100.0, 3.14159]'
+    value: '[10.0, 25.0, 50.0, 100.0, 3.125]'
   str_array:
     value: '["un", "deux", "trois", "quatre"]'
   int_array_max:
@@ -2851,7 +2851,7 @@ instances:
     assert!(res.errors.is_empty(), "errors: {:?}", res.errors);
     let get = |id: &str| res.fields.iter().find(|f| f.id == id).unwrap().value.clone();
     assert_eq!(get("int_array_max"), FieldValue::U64(1000));
-    assert_eq!(get("double_array_min"), FieldValue::F64(3.14159));
+    assert_eq!(get("double_array_min"), FieldValue::F64(3.125));
     assert_eq!(get("double_array_max"), FieldValue::F64(100.0));
     assert_eq!(get("str_array_min"), FieldValue::String("deux".to_string()));
     assert_eq!(get("str_array_max"), FieldValue::String("un".to_string()));
