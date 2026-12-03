@@ -4238,3 +4238,434 @@ types:
         FieldValue::Bytes(vec![0x01])
     );
 }
+
+#[test]
+fn test_spec_8_params_pass_and_process_coerce() {
+    let term_strz_data: &[u8] = &[0x66, 0x6f, 0x6f, 0x7c, 0x62, 0x61, 0x72, 0x7c, 0x62, 0x61, 0x7a, 0x40];
+    let pos_end_data: &[u8] = &[
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x42, 0x00, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00,
+    ];
+
+    // 1. params_pass_bool
+    let bool_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_bool
+seq:
+  - id: s_false
+    type: b1
+  - id: s_true
+    type: b1
+  - id: seq_b1
+    type: param_type_b1(s_true)
+  - id: seq_bool
+    type: param_type_bool(s_false)
+  - id: literal_b1
+    type: param_type_b1(false)
+  - id: literal_bool
+    type: param_type_bool(true)
+  - id: inst_b1
+    type: param_type_b1(v_true)
+  - id: inst_bool
+    type: param_type_bool(v_false)
+instances:
+  v_false:
+    value: false
+  v_true:
+    value: true
+  chk_seq_b1_arg:
+    value: seq_b1.arg
+  chk_seq_bool_arg:
+    value: seq_bool.arg
+types:
+  param_type_b1:
+    params:
+      - id: arg
+        type: b1
+    seq:
+      - id: foo
+        size: 'arg ? 1 : 2'
+  param_type_bool:
+    params:
+      - id: arg
+        type: bool
+    seq:
+      - id: foo
+        size: 'arg ? 1 : 2'
+"#,
+    );
+    let mut sb = KaitaiStream::new(term_strz_data);
+    let rb = KaitaiInterpreter::new(bool_ksy).parse(&mut sb);
+    assert!(rb.errors.is_empty(), "params_pass_bool errors: {:?}", rb.errors);
+    assert_eq!(rb.fields.iter().find(|f| f.id == "s_false").unwrap().value, FieldValue::Bool(false));
+    assert_eq!(rb.fields.iter().find(|f| f.id == "s_true").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(rb.fields.iter().find(|f| f.id == "chk_seq_b1_arg").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(rb.fields.iter().find(|f| f.id == "chk_seq_bool_arg").unwrap().value, FieldValue::Bool(false));
+    let child_len = |id: &str| {
+        rb.fields
+            .iter()
+            .find(|f| f.id == id)
+            .unwrap()
+            .children
+            .iter()
+            .find(|c| c.id == "foo")
+            .unwrap()
+            .size
+    };
+    assert_eq!(child_len("seq_b1"), 1);
+    assert_eq!(child_len("seq_bool"), 2);
+    assert_eq!(child_len("literal_b1"), 2);
+    assert_eq!(child_len("literal_bool"), 1);
+    assert_eq!(child_len("inst_b1"), 1);
+    assert_eq!(child_len("inst_bool"), 2);
+
+    // 2. params_pass_struct
+    let struct_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_struct
+seq:
+  - id: first
+    type: block
+  - id: one
+    type: struct_type(first)
+instances:
+  chk_one_foo:
+    value: one.foo.as<params_pass_struct::block>.foo
+  chk_bar_foo:
+    value: one.bar.foo.as<params_pass_struct::block>.foo
+types:
+  block:
+    seq:
+      - id: foo
+        type: u1
+  struct_type:
+    params:
+      - id: foo
+        type: struct
+    seq:
+      - id: bar
+        type: baz(foo)
+    types:
+      baz:
+        params:
+          - id: foo
+            type: struct
+        seq:
+          - id: qux
+            type: u1
+"#,
+    );
+    let mut ss = KaitaiStream::new(&[0xff, 0x01]);
+    let rs = KaitaiInterpreter::new(struct_ksy).parse(&mut ss);
+    assert!(rs.errors.is_empty(), "params_pass_struct errors: {:?}", rs.errors);
+    assert_eq!(rs.fields.iter().find(|f| f.id == "chk_one_foo").unwrap().value, FieldValue::U64(255));
+    assert_eq!(rs.fields.iter().find(|f| f.id == "chk_bar_foo").unwrap().value, FieldValue::U64(255));
+
+    // 3. params_pass_array_struct
+    let arr_struct_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_array_struct
+seq:
+  - id: one
+    type: foo
+  - id: two
+    type: bar
+  - id: pass_structs
+    type: struct_type(one_two)
+instances:
+  one_two:
+    value: '[one, two]'
+  chk_sz:
+    value: pass_structs.structs.size
+  chk_0:
+    value: pass_structs.structs[0].as<params_pass_array_struct::foo>.f
+  chk_1:
+    value: pass_structs.structs[1].as<params_pass_array_struct::bar>.b
+types:
+  foo:
+    seq:
+      - id: f
+        type: u1
+  bar:
+    seq:
+      - id: b
+        type: u1
+  struct_type:
+    params:
+      - id: structs
+        type: struct[]
+"#,
+    );
+    let mut sas = KaitaiStream::new(pos_end_data);
+    let ras = KaitaiInterpreter::new(arr_struct_ksy).parse(&mut sas);
+    assert!(ras.errors.is_empty(), "params_pass_array_struct errors: {:?}", ras.errors);
+    assert_eq!(ras.fields.iter().find(|f| f.id == "chk_sz").unwrap().value, FieldValue::U64(2));
+    assert_eq!(ras.fields.iter().find(|f| f.id == "chk_0").unwrap().value, FieldValue::U64(1));
+    assert_eq!(ras.fields.iter().find(|f| f.id == "chk_1").unwrap().value, FieldValue::U64(2));
+
+    // 4. params_pass_array_str
+    let arr_str_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_array_str
+  encoding: ascii
+seq:
+  - id: str_array
+    type: str
+    size: 2
+    repeat: expr
+    repeat-expr: 3
+  - id: pass_str_array
+    type: wants_strs(str_array)
+  - id: pass_str_array_calc
+    type: wants_strs(str_array_calc)
+instances:
+  str_array_calc:
+    value: '["aB", "Cd"]'
+  chk_0:
+    value: pass_str_array.strs[0]
+  chk_2:
+    value: pass_str_array.strs[2]
+  chk_calc_sz:
+    value: pass_str_array_calc.strs.size
+  chk_calc_1:
+    value: pass_str_array_calc.strs[1]
+types:
+  wants_strs:
+    params:
+      - id: strs
+        type: str[]
+"#,
+    );
+    let mut sastr = KaitaiStream::new(term_strz_data);
+    let rastr = KaitaiInterpreter::new(arr_str_ksy).parse(&mut sastr);
+    assert!(rastr.errors.is_empty(), "params_pass_array_str errors: {:?}", rastr.errors);
+    assert_eq!(
+        rastr.fields.iter().find(|f| f.id == "chk_0").unwrap().value,
+        FieldValue::String("fo".to_string())
+    );
+    assert_eq!(
+        rastr.fields.iter().find(|f| f.id == "chk_2").unwrap().value,
+        FieldValue::String("ba".to_string())
+    );
+    assert_eq!(rastr.fields.iter().find(|f| f.id == "chk_calc_sz").unwrap().value, FieldValue::U64(2));
+    assert_eq!(
+        rastr.fields.iter().find(|f| f.id == "chk_calc_1").unwrap().value,
+        FieldValue::String("Cd".to_string())
+    );
+
+    // 5. params_pass_array_int (includes `.as<u2[]>`)
+    let arr_int_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_array_int
+  endian: le
+seq:
+  - id: ints
+    type: u2
+    repeat: expr
+    repeat-expr: 3
+  - id: pass_ints
+    type: wants_ints(ints)
+  - id: pass_ints_calc
+    type: wants_ints(ints_calc)
+instances:
+  ints_calc:
+    value: '[27643, 7].as<u2[]>'
+  chk_0:
+    value: pass_ints.nums[0]
+  chk_2:
+    value: pass_ints.nums[2]
+  chk_calc_0:
+    value: pass_ints_calc.nums[0]
+  chk_calc_1:
+    value: pass_ints_calc.nums[1]
+types:
+  wants_ints:
+    params:
+      - id: nums
+        type: u2[]
+"#,
+    );
+    let mut sai = KaitaiStream::new(pos_end_data);
+    let rai = KaitaiInterpreter::new(arr_int_ksy).parse(&mut sai);
+    assert!(rai.errors.is_empty(), "params_pass_array_int errors: {:?}", rai.errors);
+    assert_eq!(rai.fields.iter().find(|f| f.id == "chk_0").unwrap().value, FieldValue::U64(513));
+    assert_eq!(rai.fields.iter().find(|f| f.id == "chk_2").unwrap().value, FieldValue::U64(1541));
+    assert_eq!(rai.fields.iter().find(|f| f.id == "chk_calc_0").unwrap().value, FieldValue::U64(27643));
+    assert_eq!(rai.fields.iter().find(|f| f.id == "chk_calc_1").unwrap().value, FieldValue::U64(7));
+
+    // 6. params_pass_array_usertype
+    let arr_user_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_array_usertype
+seq:
+  - id: blocks
+    type: block
+    repeat: expr
+    repeat-expr: 2
+  - id: pass_blocks
+    type: param_type(blocks)
+instances:
+  chk_sz:
+    value: pass_blocks.bar.size
+  chk_1_foo:
+    value: pass_blocks.bar[1].foo
+types:
+  block:
+    seq:
+      - id: foo
+        type: u1
+  param_type:
+    params:
+      - id: bar
+        type: block[]
+    seq:
+      - id: one
+        size: bar[0].foo
+      - id: two
+        size: bar[1].foo
+"#,
+    );
+    let mut sau = KaitaiStream::new(pos_end_data);
+    let rau = KaitaiInterpreter::new(arr_user_ksy).parse(&mut sau);
+    assert!(rau.errors.is_empty(), "params_pass_array_usertype errors: {:?}", rau.errors);
+    assert_eq!(rau.fields.iter().find(|f| f.id == "chk_sz").unwrap().value, FieldValue::U64(2));
+    assert_eq!(rau.fields.iter().find(|f| f.id == "chk_1_foo").unwrap().value, FieldValue::U64(2));
+    let pb = rau.fields.iter().find(|f| f.id == "pass_blocks").unwrap();
+    assert_eq!(pb.children.iter().find(|c| c.id == "one").unwrap().value, FieldValue::Bytes(vec![3]));
+    assert_eq!(pb.children.iter().find(|c| c.id == "two").unwrap().value, FieldValue::Bytes(vec![4, 5]));
+
+    // 7. process_coerce_usertype1 & process_coerce_usertype2 & process_coerce_switch
+    let coerce_data: &[u8] = &[0x00, 0x41, 0x41, 0x41, 0x41, 0x01, 0xe8, 0xe8, 0xe8, 0xe8];
+    let coerce1_ksy = parse_ksy(
+        r#"
+meta:
+  id: process_coerce_usertype1
+  endian: le
+seq:
+  - id: records
+    type: record
+    repeat: expr
+    repeat-expr: 2
+instances:
+  v0:
+    value: records[0].buf.value
+  v1:
+    value: records[1].buf.value
+types:
+  record:
+    seq:
+      - id: flag
+        type: u1
+      - id: buf_unproc
+        size: 4
+        type: foo
+        if: flag == 0
+      - id: buf_proc
+        size: 4
+        type: foo
+        process: xor(0xaa)
+        if: flag != 0
+    instances:
+      buf:
+        value: 'flag == 0 ? buf_unproc : buf_proc'
+  foo:
+    seq:
+      - id: value
+        type: u4
+"#,
+    );
+    let mut sc1 = KaitaiStream::new(coerce_data);
+    let rc1 = KaitaiInterpreter::new(coerce1_ksy).parse(&mut sc1);
+    assert!(rc1.errors.is_empty(), "process_coerce_usertype1 errors: {:?}", rc1.errors);
+    assert_eq!(rc1.fields.iter().find(|f| f.id == "v0").unwrap().value, FieldValue::U64(0x4141_4141));
+    assert_eq!(rc1.fields.iter().find(|f| f.id == "v1").unwrap().value, FieldValue::U64(0x4242_4242));
+
+    let coerce2_ksy = parse_ksy(
+        r#"
+meta:
+  id: process_coerce_usertype2
+  endian: le
+seq:
+  - id: records
+    type: record
+    repeat: expr
+    repeat-expr: 2
+instances:
+  v0:
+    value: records[0].buf.value
+  v1:
+    value: records[1].buf.value
+types:
+  record:
+    seq:
+      - id: flag
+        type: u1
+      - id: buf_unproc
+        type: foo
+        if: flag == 0
+      - id: buf_proc
+        size: 4
+        type: foo
+        process: xor(0xaa)
+        if: flag != 0
+    instances:
+      buf:
+        value: 'flag == 0 ? buf_unproc : buf_proc'
+  foo:
+    seq:
+      - id: value
+        type: u4
+"#,
+    );
+    let mut sc2 = KaitaiStream::new(coerce_data);
+    let rc2 = KaitaiInterpreter::new(coerce2_ksy).parse(&mut sc2);
+    assert!(rc2.errors.is_empty(), "process_coerce_usertype2 errors: {:?}", rc2.errors);
+    assert_eq!(rc2.fields.iter().find(|f| f.id == "v0").unwrap().value, FieldValue::U64(0x4141_4141));
+    assert_eq!(rc2.fields.iter().find(|f| f.id == "v1").unwrap().value, FieldValue::U64(0x4242_4242));
+
+    let coerce_switch_ksy = parse_ksy(
+        r#"
+meta:
+  id: process_coerce_switch
+seq:
+  - id: buf_type
+    type: u1
+  - id: flag
+    type: u1
+  - id: buf_unproc
+    size: 4
+    if: flag == 0
+    type:
+      switch-on: buf_type
+      cases:
+        0: foo
+  - id: buf_proc
+    size: 4
+    process: xor(0xaa)
+    if: flag != 0
+    type:
+      switch-on: buf_type
+      cases:
+        0: foo
+instances:
+  buf:
+    value: 'flag == 0 ? buf_unproc : buf_proc'
+  chk_bar:
+    value: buf.as<process_coerce_switch::foo>.bar
+types:
+  foo:
+    seq:
+      - id: bar
+        size: 4
+"#,
+    );
+    let mut scs = KaitaiStream::new(&[0x00, 0x00, 0x41, 0x41, 0x41, 0x41]);
+    let rcs = KaitaiInterpreter::new(coerce_switch_ksy).parse(&mut scs);
+    assert!(rcs.errors.is_empty(), "process_coerce_switch errors: {:?}", rcs.errors);
+    assert_eq!(rcs.fields.iter().find(|f| f.id == "chk_bar").unwrap().value, FieldValue::Bytes(vec![0x41; 4]));
+}
