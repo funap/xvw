@@ -1163,13 +1163,55 @@ impl ExprAST {
         ExprValue::Int(0)
     }
 
+    pub fn infer_enum_ref(&self, ctx: &EvalContext) -> Option<String> {
+        match self {
+            ExprAST::MemberAccess { base, is_enum: true, .. } => Self::extract_enum_path(base),
+            ExprAST::Ternary { then_branch, else_branch, .. } => match (then_branch.infer_enum_ref(ctx), else_branch.infer_enum_ref(ctx)) {
+                (Some(a), Some(b)) if a == b => Some(a),
+                (Some(a), _) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            },
+            ExprAST::Cast { base, target_type } => {
+                if ctx.enums.contains_key(target_type) {
+                    Some(target_type.clone())
+                } else {
+                    base.infer_enum_ref(ctx)
+                }
+            }
+            ExprAST::Identifier(_) | ExprAST::MemberAccess { is_enum: false, .. } | ExprAST::IndexAccess { .. } => {
+                if let Some(candidates) = self.collect_candidate_paths(ctx) {
+                    for path in candidates {
+                        if let Some(ename) = ctx.string_values.get(&format!("__enum_type__:{path}")) {
+                            return Some(ename.clone());
+                        }
+                    }
+                }
+                if let ExprAST::MemberAccess { base, member, is_enum: false } = self {
+                    let silent_ctx = EvalContext { errors: None, ..*ctx };
+                    if let ExprValue::StructRef(target_path) = base.eval(&silent_ctx) {
+                        let key = if target_path.is_empty() {
+                            format!("__enum_type__:{member}")
+                        } else {
+                            format!("__enum_type__:{target_path}.{member}")
+                        };
+                        if let Some(ename) = ctx.string_values.get(&key) {
+                            return Some(ename.clone());
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     fn eval_member_access(&self, base: &ExprAST, member: &str, is_enum: bool, ctx: &EvalContext) -> ExprValue {
         if is_enum && let Some(enum_path) = Self::extract_enum_path(base) {
             if let Some(enum_def) = ctx.enums.get(&enum_path) {
                 for (key, label) in enum_def {
                     if label == member {
-                        let v = parse_str_to_int(key, 10);
-                        return ExprValue::Int(v);
+                        return parse_str_to_int_checked(key, 10).unwrap_or_else(|_| ExprValue::Int(parse_str_to_int(key, 10)));
                     }
                 }
                 return ExprValue::Int(0);

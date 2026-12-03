@@ -1,7 +1,7 @@
 use super::progress::ArrayRunningMinMax;
 use super::{KaitaiInterpreter, MAX_RECURSION, normalize_enum};
 use crate::core::structure::definition::*;
-use crate::core::structure::expression::{EvalContext, ExprEvaluator};
+use crate::core::structure::expression::{EvalContext, ExprAST, ExprEvaluator};
 use crate::core::structure::stream::*;
 use crate::core::structure::types::{FieldValue, ParseError, ParsedField};
 use std::collections::HashMap;
@@ -632,15 +632,28 @@ impl KaitaiInterpreter {
                             continue;
                         }
                     }
-                    let ctx = self.make_eval_ctx_silent(stream);
-                    let rich_val = if let Some(ref ast) = inst_attr.compiled_value {
-                        ExprEvaluator::eval_ast_rich(ast, &ctx)
-                    } else if let Some(ref val_expr) = inst_attr.value {
-                        ExprEvaluator::evaluate_rich(val_expr, &ctx)
-                    } else {
-                        continue;
+                    let (rich_val, inferred_enum) = {
+                        let ctx = self.make_eval_ctx_silent(stream);
+                        if let Some(ref ast) = inst_attr.compiled_value {
+                            (
+                                ExprEvaluator::eval_ast_rich(ast, &ctx),
+                                inst_attr.enum_ref.clone().or_else(|| ast.infer_enum_ref(&ctx)),
+                            )
+                        } else if let Some(ref val_expr) = inst_attr.value {
+                            let val = ExprEvaluator::evaluate_rich(val_expr, &ctx);
+                            let ename = inst_attr
+                                .enum_ref
+                                .clone()
+                                .or_else(|| ExprAST::compile(val_expr).and_then(|ast| ast.infer_enum_ref(&ctx)));
+                            (val, ename)
+                        } else {
+                            continue;
+                        }
                     };
                     self.record_expr_value(&full_id, &rich_val);
+                    if let Some(ename) = inferred_enum {
+                        self.string_context.insert(format!("__enum_type__:{full_id}"), ename);
+                    }
                 }
             }
         }

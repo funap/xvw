@@ -8,8 +8,20 @@ use crate::core::structure::types::{FieldValue, ParseError};
 impl KaitaiInterpreter {
     pub(super) fn resolve_enum_label(&self, attr: &KsyAttr, value: &FieldValue, scope: TypeScope) -> Option<String> {
         let enum_name = attr.enum_ref.as_ref()?;
-        let key = value.to_i64().to_string();
-        if let Some(enum_def) = scope.get_enum(enum_name).or_else(|| self.ksy.enums.get(enum_name))
+        self.resolve_enum_label_by_name(enum_name, value, scope)
+    }
+
+    pub(super) fn resolve_enum_label_by_name(&self, enum_name: &str, value: &FieldValue, scope: TypeScope) -> Option<String> {
+        let key = match value {
+            FieldValue::U64(u) => u.to_string(),
+            _ => value.to_i64().to_string(),
+        };
+        let lookup_name = if !self.ksy.meta.id.is_empty() {
+            enum_name.strip_prefix(&format!("{}::", self.ksy.meta.id)).unwrap_or(enum_name)
+        } else {
+            enum_name
+        };
+        if let Some(enum_def) = scope.get_enum(lookup_name).or_else(|| self.ksy.enums.get(lookup_name))
             && let Some(val) = enum_def.get(&key)
         {
             return match val {
@@ -18,7 +30,7 @@ impl KaitaiInterpreter {
                 _ => None,
             };
         }
-        if let Some(norm_map) = self.all_enums.get(enum_name) {
+        if let Some(norm_map) = self.all_enums.get(enum_name).or_else(|| self.all_enums.get(lookup_name)) {
             return norm_map.get(&key).cloned();
         }
         None

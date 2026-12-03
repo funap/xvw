@@ -131,7 +131,10 @@ fn normalize_enum(raw: &HashMap<String, serde_yaml::Value>) -> HashMap<String, S
             let trimmed = key.trim();
             if let Some(hex_part) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
                 if let Ok(int_val) = u64::from_str_radix(&hex_part.replace('_', ""), 16) {
-                    result.insert((int_val as i64).to_string(), label);
+                    result.insert(int_val.to_string(), label.clone());
+                    if int_val <= i64::MAX as u64 {
+                        result.insert((int_val as i64).to_string(), label);
+                    }
                 }
             } else if let Some(hex_part) = trimmed.strip_prefix("-0x").or_else(|| trimmed.strip_prefix("-0X")) {
                 if let Ok(int_val) = u64::from_str_radix(&hex_part.replace('_', ""), 16) {
@@ -139,6 +142,8 @@ fn normalize_enum(raw: &HashMap<String, serde_yaml::Value>) -> HashMap<String, S
                 }
             } else if let Ok(int_val) = trimmed.parse::<i64>() {
                 result.insert(int_val.to_string(), label);
+            } else if let Ok(u_val) = trimmed.parse::<u64>() {
+                result.insert(u_val.to_string(), label);
             }
         }
     }
@@ -162,6 +167,12 @@ fn collect_enums(ksy: &KsyDefinition) -> HashMap<String, HashMap<String, String>
         all.insert(name.clone(), normalize_enum(raw));
     }
     collect_enums_from_types("", &ksy.types, &mut all);
+    if !ksy.meta.id.is_empty() {
+        let root_aliased: Vec<(String, HashMap<String, String>)> = all.iter().map(|(k, v)| (format!("{}::{k}", ksy.meta.id), v.clone())).collect();
+        for (k, v) in root_aliased {
+            all.insert(k, v);
+        }
+    }
     all
 }
 
@@ -651,7 +662,17 @@ impl KaitaiInterpreter {
                         }
                     }
                 };
-                let enum_label = self.resolve_enum_label(attr, &f_val, scope);
+                let effective_enum = attr.enum_ref.clone().or_else(|| {
+                    let ast = attr.compiled_value.clone().or_else(|| ExprAST::compile(value_expr))?;
+                    let silent_ctx = self.make_eval_ctx_silent(stream);
+                    ast.infer_enum_ref(&silent_ctx)
+                });
+                if let Some(ref ename) = effective_enum {
+                    self.string_context.insert(format!("__enum_type__:{full_id}"), ename.clone());
+                }
+                let enum_label = effective_enum
+                    .as_deref()
+                    .and_then(|ename| self.resolve_enum_label_by_name(ename, &f_val, scope));
                 let color = palette::color(self.color_index);
                 self.color_index += 1;
                 self.field_count += 1;
@@ -1269,6 +1290,23 @@ impl KaitaiInterpreter {
             };
 
             // Enum label
+            if let Some(ref ename) = attr.enum_ref
+                && let Some(ref raw_id) = attr.id
+            {
+                let fid = if let Some(i) = index { format!("{raw_id}[{i}]") } else { raw_id.clone() };
+                if self.id_stack.is_empty() {
+                    self.string_context.insert(format!("__enum_type__:{fid}"), ename.clone());
+                    if index.is_some() {
+                        self.string_context.insert(format!("__enum_type__:{raw_id}"), ename.clone());
+                    }
+                } else {
+                    let stack_prefix = self.id_stack.join(".");
+                    self.string_context.insert(format!("__enum_type__:{stack_prefix}.{fid}"), ename.clone());
+                    if index.is_some() {
+                        self.string_context.insert(format!("__enum_type__:{stack_prefix}.{raw_id}"), ename.clone());
+                    }
+                }
+            }
             let enum_label = self.resolve_enum_label(attr, &value, scope);
 
             let color = palette::color(self.color_index);
@@ -1630,7 +1668,7 @@ impl KaitaiInterpreter {
         scope: TypeScope,
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
-        mut tracker: Option<&mut ProgressTracker<'_>>,
+        tracker: Option<&mut ProgressTracker<'_>>,
     ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
         if is_cancelled(cancel_token) {
             return None;
