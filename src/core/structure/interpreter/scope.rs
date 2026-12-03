@@ -465,9 +465,12 @@ impl KaitaiInterpreter {
     }
 
     pub(super) fn record_children_values(&mut self, prefix: &str, children: &[ParsedField]) {
+        let is_repeat_current = prefix == "_" || prefix.starts_with("_.");
         for child in children {
             let child_key = format!("{prefix}.{}", child.id);
-            self.record_field_value(&child_key, &child.value);
+            if !(child.field_type == "value" && !is_repeat_current && self.context.contains_key(&child_key)) {
+                self.record_field_value(&child_key, &child.value);
+            }
             self.context.insert(format!("{child_key}._sizeof"), child.size as i64);
             self.record_children_values(&child_key, &child.children);
         }
