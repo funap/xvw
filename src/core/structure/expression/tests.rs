@@ -100,6 +100,7 @@ fn test_unresolved_extra_and_io_identifiers_report_errors() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_i64("extra", &ctx), 0);
@@ -141,6 +142,7 @@ fn test_scoped_enum_path_lookup_and_error_reporting() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_i64("pkg::inner::animal::horse", &ctx), 7);

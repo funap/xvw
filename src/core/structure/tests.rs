@@ -258,6 +258,7 @@ fn test_expression_bitwise() {
         enums: &enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_i64("flags & 0b1000_0000", &ctx), 128);
@@ -307,6 +308,7 @@ fn test_expression_zero_division() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     let res = ExprEvaluator::eval_i64("10 / 0", &ctx);
@@ -341,6 +343,7 @@ fn test_expr_ast_compilation_and_evaluation() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     let ast = ExprAST::compile("flags & 0x01 != 0 ? len * 2 : 0").expect("Failed to compile AST");
@@ -373,6 +376,7 @@ fn test_ast_member_access_with_base_path() {
         enums: &enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     let ast = ExprAST::compile("sub.val").expect("Failed to compile AST");
@@ -1544,6 +1548,7 @@ fn test_operator_precedence_bitwise_and_comparison() {
         enums: &enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     // In Kaitai / Python, (byte0 & 0b1110_0000 == 0b1100_0000) should be true (1)
@@ -1870,6 +1875,7 @@ fn test_expression_overflow_division() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     // Direct interpreter evaluation
@@ -2005,6 +2011,7 @@ fn test_expression_method_calls() {
         enums: &empty_enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_string("raw.to_s('ASCII')", &ctx), "ABCD");

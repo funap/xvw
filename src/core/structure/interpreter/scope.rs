@@ -6,6 +6,14 @@ use crate::core::structure::stream::*;
 use crate::core::structure::types::{FieldValue, ParseError, ParsedField};
 use std::collections::HashMap;
 
+#[derive(Clone)]
+pub struct ResolvedType<'a> {
+    pub type_def: &'a KsyType,
+    pub chain: Vec<&'a KsyType>,
+    pub imported_module: Option<&'a ImportModule>,
+    pub is_imported_unit_root: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct TypeScope<'a> {
     parent: Option<&'a TypeScope<'a>>,
@@ -13,6 +21,8 @@ pub struct TypeScope<'a> {
     enums: &'a HashMap<String, HashMap<String, serde_yaml::Value>>,
     root_id: &'a str,
     root_type: Option<&'a KsyType>,
+    registry: Option<&'a ImportRegistry>,
+    unit_imports: Option<&'a HashMap<String, String>>,
 }
 
 impl<'a> TypeScope<'a> {
@@ -23,16 +33,25 @@ impl<'a> TypeScope<'a> {
             enums,
             root_id: "",
             root_type: None,
+            registry: None,
+            unit_imports: None,
         }
     }
 
-    pub fn root_with_self(root_id: &'a str, root_type: &'a KsyType) -> Self {
+    pub fn root_with_imports(
+        root_id: &'a str,
+        root_type: &'a KsyType,
+        registry: Option<&'a ImportRegistry>,
+        unit_imports: Option<&'a HashMap<String, String>>,
+    ) -> Self {
         Self {
             parent: None,
             types: &root_type.types,
             enums: &root_type.enums,
             root_id,
             root_type: Some(root_type),
+            registry,
+            unit_imports,
         }
     }
 
@@ -43,7 +62,17 @@ impl<'a> TypeScope<'a> {
             enums,
             root_id: self.root_id,
             root_type: self.root_type,
+            registry: self.registry,
+            unit_imports: self.unit_imports,
         }
+    }
+
+    pub fn registry(&self) -> Option<&'a ImportRegistry> {
+        self.registry
+    }
+
+    pub fn for_imported_module(&self, module: &'a ImportModule) -> Self {
+        Self::root_with_imports(&module.def.meta.id, &module.as_type, self.registry, Some(&module.imports))
     }
 
     fn resolve_path_in_map<'b>(mut types: &'b HashMap<String, KsyType>, path: &str) -> Option<(&'b KsyType, Vec<&'b KsyType>)> {
@@ -59,37 +88,108 @@ impl<'a> TypeScope<'a> {
         Some((curr, ancestors))
     }
 
-    pub fn get_type_with_chain(&self, name: &str) -> Option<(&'a KsyType, Vec<&'a KsyType>)> {
-        if !self.root_id.is_empty() && name == self.root_id {
-            return self.root_type.map(|rt| (rt, Vec::new()));
+    pub fn resolve_type(&self, name: &str) -> Option<ResolvedType<'a>> {
+        if !self.root_id.is_empty()
+            && name == self.root_id
+            && let Some(rt) = self.root_type
+        {
+            return Some(ResolvedType {
+                type_def: rt,
+                chain: Vec::new(),
+                imported_module: None,
+                is_imported_unit_root: false,
+            });
         }
         if !self.root_id.is_empty()
             && let Some(rt) = self.root_type
             && let Some(rest) = name.strip_prefix(&format!("{}::", self.root_id))
+            && let Some((type_def, chain)) = Self::resolve_path_in_map(&rt.types, rest)
         {
-            return Self::resolve_path_in_map(&rt.types, rest);
+            return Some(ResolvedType {
+                type_def,
+                chain,
+                imported_module: None,
+                is_imported_unit_root: false,
+            });
         }
         let mut scope = Some(self);
         while let Some(current) = scope {
-            if let Some(found) = Self::resolve_path_in_map(current.types, name) {
-                return Some(found);
+            if let Some((type_def, chain)) = Self::resolve_path_in_map(current.types, name) {
+                return Some(ResolvedType {
+                    type_def,
+                    chain,
+                    imported_module: None,
+                    is_imported_unit_root: false,
+                });
             }
             scope = current.parent;
+        }
+        if let (Some(reg), Some(imps)) = (self.registry, self.unit_imports) {
+            if let Some((first, rest)) = name.split_once("::") {
+                if let Some(mod_key) = imps.get(first)
+                    && let Some(module) = reg.modules.get(mod_key)
+                    && let Some((type_def, chain)) = Self::resolve_path_in_map(&module.as_type.types, rest)
+                {
+                    return Some(ResolvedType {
+                        type_def,
+                        chain,
+                        imported_module: Some(module),
+                        is_imported_unit_root: false,
+                    });
+                }
+            } else if let Some(mod_key) = imps.get(name)
+                && let Some(module) = reg.modules.get(mod_key)
+            {
+                return Some(ResolvedType {
+                    type_def: &module.as_type,
+                    chain: Vec::new(),
+                    imported_module: Some(module),
+                    is_imported_unit_root: true,
+                });
+            }
         }
         None
     }
 
     pub fn get_type(&self, name: &str) -> Option<&'a KsyType> {
-        self.get_type_with_chain(name).map(|(t, _)| t)
+        self.resolve_type(name).map(|r| r.type_def)
+    }
+
+    fn resolve_enum_in_unit<'b>(
+        enums: &'b HashMap<String, HashMap<String, serde_yaml::Value>>,
+        types: &'b HashMap<String, KsyType>,
+        name: &str,
+    ) -> Option<&'b HashMap<String, serde_yaml::Value>> {
+        if let Some((type_path, enum_id)) = name.rsplit_once("::") {
+            let (target_type, _) = Self::resolve_path_in_map(types, type_path)?;
+            target_type.enums.get(enum_id)
+        } else {
+            enums.get(name)
+        }
     }
 
     pub fn get_enum(&self, name: &str) -> Option<&'a HashMap<String, serde_yaml::Value>> {
         let mut scope = Some(self);
         while let Some(current) = scope {
-            if let Some(enum_def) = current.enums.get(name) {
+            if let Some(enum_def) = Self::resolve_enum_in_unit(current.enums, current.types, name) {
                 return Some(enum_def);
             }
             scope = current.parent;
+        }
+        if !self.root_id.is_empty()
+            && let Some(rt) = self.root_type
+            && let Some(rest) = name.strip_prefix(&format!("{}::", self.root_id))
+            && let Some(enum_def) = Self::resolve_enum_in_unit(&rt.enums, &rt.types, rest)
+        {
+            return Some(enum_def);
+        }
+        if let (Some(reg), Some(imps)) = (self.registry, self.unit_imports)
+            && let Some((first, rest)) = name.split_once("::")
+            && let Some(mod_key) = imps.get(first)
+            && let Some(module) = reg.modules.get(mod_key)
+            && let Some(enum_def) = Self::resolve_enum_in_unit(&module.def.enums, &module.def.types, rest)
+        {
+            return Some(enum_def);
         }
         None
     }
@@ -134,6 +234,9 @@ impl KaitaiInterpreter {
             enums: &self.all_enums,
             errors: Some(&self.errors),
             instance_resolver: None,
+            current_unit_root: self.current_unit_root.as_deref(),
+            struct_parents: &self.struct_parents,
+            struct_roots: &self.struct_roots,
         }
     }
 
@@ -151,6 +254,9 @@ impl KaitaiInterpreter {
             enums: &self.all_enums,
             errors: None,
             instance_resolver: None,
+            current_unit_root: self.current_unit_root.as_deref(),
+            struct_parents: &self.struct_parents,
+            struct_roots: &self.struct_roots,
         }
     }
 
@@ -270,6 +376,20 @@ impl KaitaiInterpreter {
                 format!("{prefix}::{child_name}")
             };
             self.bind_scoped_enums_with_undo(&child_prefix, child_def, undo);
+        }
+    }
+
+    pub(super) fn bind_unit_enums_with_undo(&mut self, module: &ImportModule, undo: &mut ContextUndoLog) {
+        self.bind_scoped_enums_with_undo("", &module.as_type, undo);
+        if !module.def.meta.id.is_empty() {
+            self.bind_scoped_enums_with_undo(&module.def.meta.id, &module.as_type, undo);
+        }
+        if let Some(reg) = self.ksy.import_registry.clone() {
+            for (imp_id, target_key) in &module.imports {
+                if let Some(target_mod) = reg.modules.get(target_key) {
+                    self.bind_scoped_enums_with_undo(imp_id, &target_mod.as_type, undo);
+                }
+            }
         }
     }
 

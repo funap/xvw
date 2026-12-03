@@ -21,35 +21,45 @@ pub struct EvalContext<'a> {
     pub enums: &'a HashMap<String, HashMap<String, String>>,
     pub errors: Option<&'a std::cell::RefCell<Vec<crate::core::structure::types::ParseError>>>,
     pub instance_resolver: Option<&'a InstanceResolver<'a>>,
+    pub current_unit_root: Option<&'a str>,
+    pub struct_parents: &'a HashMap<String, Option<String>>,
+    pub struct_roots: &'a HashMap<String, Option<String>>,
 }
 
 impl<'a> EvalContext<'a> {
     pub fn simple(values: &'a HashMap<String, i64>, base_path: &'a [String]) -> Self {
-        let empty_strings = &G_EMPTY_STRING_MAP;
-        let empty_enums = &G_EMPTY_ENUM_MAP;
-        let empty_bytes = &G_EMPTY_BYTE_MAP;
-        let empty_arrays = &G_EMPTY_ARRAY_MAP;
         Self {
             values,
-            string_values: empty_strings,
-            byte_arrays: empty_bytes,
-            array_values: empty_arrays,
+            string_values: &G_EMPTY_STRING_MAP,
+            byte_arrays: &G_EMPTY_BYTE_MAP,
+            array_values: &G_EMPTY_ARRAY_MAP,
             base_path,
             active_io_prefixes: &[],
             stream_eof: false,
             stream_size: 0,
             stream_pos: 0,
-            enums: empty_enums,
+            enums: &G_EMPTY_ENUM_MAP,
             errors: None,
             instance_resolver: None,
+            current_unit_root: Some(""),
+            struct_parents: &G_EMPTY_BOUNDARY_MAP,
+            struct_roots: &G_EMPTY_BOUNDARY_MAP,
         }
     }
 }
 
+impl Default for EvalContext<'_> {
+    fn default() -> Self {
+        Self::simple(&G_EMPTY_INT_MAP, &[])
+    }
+}
+
+pub static G_EMPTY_INT_MAP: std::sync::LazyLock<HashMap<String, i64>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_STRING_MAP: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_ENUM_MAP: std::sync::LazyLock<HashMap<String, HashMap<String, String>>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_BYTE_MAP: std::sync::LazyLock<HashMap<String, Vec<u8>>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_ARRAY_MAP: std::sync::LazyLock<HashMap<String, Vec<ExprValue>>> = std::sync::LazyLock::new(HashMap::new);
+pub static G_EMPTY_BOUNDARY_MAP: std::sync::LazyLock<HashMap<String, Option<String>>> = std::sync::LazyLock::new(HashMap::new);
 
 /// Expression value - can be integer, float, string, bool, byte array, or general array
 #[derive(Debug, Clone, PartialEq)]
@@ -483,9 +493,22 @@ impl ExprAST {
             match seg {
                 PathSegment::Ident(name) => {
                     if name == "_root" {
-                        stack.clear();
+                        let cur = stack.join(".");
+                        let root_target = ctx.struct_roots.get(&cur).map(|o| o.as_deref()).unwrap_or(ctx.current_unit_root);
+                        match root_target {
+                            Some("") => stack.clear(),
+                            Some(r) => stack = r.split('.').map(String::from).collect(),
+                            None => return None,
+                        }
                     } else if name == "_parent" {
-                        if stack.pop().is_none() && reject_parent_underflow {
+                        let cur = stack.join(".");
+                        if let Some(parent_opt) = ctx.struct_parents.get(&cur) {
+                            match parent_opt.as_deref() {
+                                Some("") => stack.clear(),
+                                Some(p) => stack = p.split('.').map(String::from).collect(),
+                                None => return None,
+                            }
+                        } else if stack.pop().is_none() && reject_parent_underflow {
                             return None;
                         }
                     } else if name == "_" && idx == 0 {
@@ -1080,8 +1103,14 @@ impl ExprAST {
                 let active = ctx.active_io_prefixes.last().cloned().unwrap_or_else(|| "_root".to_string());
                 return ExprValue::IoRef(active);
             }
-            "_root" => return ExprValue::StructRef(String::new()),
+            "_root" => {
+                return ctx.current_unit_root.map(|r| ExprValue::StructRef(r.to_string())).unwrap_or(ExprValue::Null);
+            }
             "_parent" => {
+                let cur = ctx.base_path.join(".");
+                if let Some(opt) = ctx.struct_parents.get(&cur) {
+                    return opt.as_ref().map(|p| ExprValue::StructRef(p.clone())).unwrap_or(ExprValue::Null);
+                }
                 if !ctx.base_path.is_empty() {
                     return ExprValue::StructRef(ctx.base_path[..ctx.base_path.len() - 1].join("."));
                 }
@@ -1330,6 +1359,24 @@ impl ExprAST {
         if let ExprValue::StructRef(ref target_path) = base_val {
             if member == "_io" {
                 return ExprValue::IoRef(target_path.clone());
+            }
+            if member == "_parent" {
+                if let Some(p_opt) = ctx.struct_parents.get(target_path) {
+                    return p_opt.as_ref().map(|p| ExprValue::StructRef(p.clone())).unwrap_or(ExprValue::Null);
+                }
+                if target_path.is_empty() {
+                    return ExprValue::Null;
+                }
+                return match target_path.rsplit_once('.') {
+                    Some((parent_p, _)) => ExprValue::StructRef(parent_p.to_string()),
+                    None => ExprValue::StructRef(String::new()),
+                };
+            }
+            if member == "_root" {
+                if let Some(r_opt) = ctx.struct_roots.get(target_path) {
+                    return r_opt.as_ref().map(|r| ExprValue::StructRef(r.clone())).unwrap_or(ExprValue::Null);
+                }
+                return ctx.current_unit_root.map(|r| ExprValue::StructRef(r.to_string())).unwrap_or(ExprValue::Null);
             }
             let field_key = if target_path.is_empty() {
                 member.to_string()

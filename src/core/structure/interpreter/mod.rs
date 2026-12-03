@@ -41,6 +41,8 @@ struct DeferredChildInstance {
     saved_child_endian: String,
     saved_child_bit_endian: String,
     saved_child_encoding: Option<String>,
+    saved_unit_root: Option<String>,
+    saved_unit_module_key: Option<String>,
 }
 
 struct InstanceFrame {
@@ -93,6 +95,10 @@ pub struct KaitaiInterpreter {
     field_count: usize,
     recursion_depth: usize,
     all_enums: HashMap<String, HashMap<String, String>>,
+    current_unit_root: Option<String>,
+    current_unit_module_key: Option<String>,
+    struct_parents: HashMap<String, Option<String>>,
+    struct_roots: HashMap<String, Option<String>>,
 }
 
 const MAX_RECURSION: usize = 24;
@@ -232,6 +238,16 @@ fn collect_enums(ksy: &KsyDefinition) -> HashMap<String, HashMap<String, String>
             all.insert(k, v);
         }
     }
+    if let Some(ref reg) = ksy.import_registry {
+        for (imp_id, mod_key) in &reg.root_imports {
+            if let Some(mod_entry) = reg.modules.get(mod_key) {
+                for (name, raw) in &mod_entry.def.enums {
+                    all.insert(format!("{imp_id}::{name}"), normalize_enum(raw));
+                }
+                collect_enums_from_types(imp_id, &mod_entry.def.types, &mut all);
+            }
+        }
+    }
     all
 }
 
@@ -309,12 +325,16 @@ fn compute_type_sizeof(type_def: &KsyType, scope: TypeScope<'_>, visited: &mut V
                 "u4" | "u4le" | "u4be" | "s4" | "s4le" | "s4be" | "f4" | "f4le" | "f4be" => 4,
                 "u8" | "u8le" | "u8be" | "s8" | "s8le" | "s8be" | "f8" | "f8le" | "f8be" => 8,
                 _ => {
-                    let Some(sub_def) = scope.get_type(&tname) else {
+                    let Some(resolved) = scope.resolve_type(&tname) else {
                         visited.pop();
                         return None;
                     };
-                    let sub_scope = scope.child(&sub_def.types, &sub_def.enums);
-                    match compute_type_sizeof(sub_def, sub_scope, visited) {
+                    let base_scope = if let Some(imp_mod) = resolved.imported_module {
+                        scope.for_imported_module(imp_mod)
+                    } else {
+                        scope
+                    };
+                    match compute_resolved_type_sizeof(resolved.type_def, &resolved.chain, base_scope, visited) {
                         Some(n) => n,
                         None => {
                             visited.pop();
@@ -332,6 +352,15 @@ fn compute_type_sizeof(type_def: &KsyType, scope: TypeScope<'_>, visited: &mut V
     visited.pop();
     total_bytes += bit_accum.div_ceil(8);
     Some(total_bytes)
+}
+
+fn compute_resolved_type_sizeof(type_def: &KsyType, chain: &[&KsyType], scope: TypeScope<'_>, visited: &mut Vec<*const KsyType>) -> Option<usize> {
+    if let Some((first, rest)) = chain.split_first() {
+        let child_scope = scope.child(&first.types, &first.enums);
+        return compute_resolved_type_sizeof(type_def, rest, child_scope, visited);
+    }
+    let sub_scope = scope.child(&type_def.types, &type_def.enums);
+    compute_type_sizeof(type_def, sub_scope, visited)
 }
 
 fn collect_type_sizeofs(prefix: &str, types: &HashMap<String, KsyType>, parent_scope: TypeScope<'_>, out: &mut HashMap<String, i64>) {
@@ -354,20 +383,30 @@ impl KaitaiInterpreter {
         let all_enums = collect_enums(&ksy);
         let mut ksy = ksy;
         ksy.compile_expressions();
-        let root_as_type = KsyType {
-            meta: Some(ksy.meta.clone()),
-            params: ksy.params.clone(),
-            seq: ksy.seq.clone(),
-            types: ksy.types.clone(),
-            instances: ksy.instances.clone(),
-            enums: ksy.enums.clone(),
-        };
+        let root_as_type = ksy.to_root_type();
         let mut context = HashMap::new();
         let is_le_int = if global_endian == "le" { 1 } else { 0 };
         context.insert("_is_le".to_string(), is_le_int);
         context.insert("__bool__:_is_le".to_string(), is_le_int);
-        let root_scope = TypeScope::root_with_self(&ksy.meta.id, &root_as_type);
+        let root_scope = TypeScope::root_with_imports(
+            &ksy.meta.id,
+            &root_as_type,
+            ksy.import_registry.as_deref(),
+            ksy.import_registry.as_ref().map(|r| &r.root_imports),
+        );
         collect_type_sizeofs("", &ksy.types, root_scope, &mut context);
+        if let Some(ref reg) = ksy.import_registry {
+            for (imp_id, mod_key) in &reg.root_imports {
+                if let Some(mod_entry) = reg.modules.get(mod_key) {
+                    let mod_scope = root_scope.for_imported_module(mod_entry);
+                    let mut visited = Vec::new();
+                    if let Some(sz) = compute_type_sizeof(&mod_entry.as_type, mod_scope, &mut visited) {
+                        context.insert(format!("__sizeof__:{imp_id}"), sz as i64);
+                    }
+                    collect_type_sizeofs(imp_id, &mod_entry.as_type.types, mod_scope, &mut context);
+                }
+            }
+        }
         Self {
             ksy: std::sync::Arc::new(ksy),
             root_as_type: std::sync::Arc::new(root_as_type),
@@ -390,6 +429,10 @@ impl KaitaiInterpreter {
             field_count: 0,
             recursion_depth: 0,
             all_enums,
+            current_unit_root: Some(String::new()),
+            current_unit_module_key: None,
+            struct_parents: HashMap::new(),
+            struct_roots: HashMap::new(),
         }
     }
 
@@ -492,7 +535,16 @@ impl KaitaiInterpreter {
         let total_bytes = self.stream_size;
 
         let mut fields = Vec::new();
-        let root_scope = TypeScope::root_with_self(&ksy_arc.meta.id, &root_type_arc);
+        self.current_unit_root = Some(String::new());
+        self.current_unit_module_key = None;
+        self.struct_parents.insert(String::new(), None);
+        self.struct_roots.insert(String::new(), Some(String::new()));
+        let root_scope = TypeScope::root_with_imports(
+            &ksy_arc.meta.id,
+            &root_type_arc,
+            ksy_arc.import_registry.as_deref(),
+            ksy_arc.import_registry.as_ref().map(|r| &r.root_imports),
+        );
         let root_origin = ProgressOrigin::root(prepare_display_layout);
 
         // Initial progress notification
@@ -947,6 +999,8 @@ impl KaitaiInterpreter {
         let saved_endian = self.global_endian.clone();
         let saved_bit_endian = self.global_bit_endian.clone();
         let saved_encoding = self.global_encoding.clone();
+        let saved_unit_root = self.current_unit_root.clone();
+        let saved_unit_module_key = self.current_unit_module_key.clone();
 
         for deferred in deferred_list {
             if is_cancelled(cancel_token) {
@@ -958,6 +1012,8 @@ impl KaitaiInterpreter {
             self.set_endian(deferred.saved_child_endian.clone());
             self.global_bit_endian = deferred.saved_child_bit_endian.clone();
             self.global_encoding = deferred.saved_child_encoding.clone();
+            self.current_unit_root = deferred.saved_unit_root.clone();
+            self.current_unit_module_key = deferred.saved_unit_module_key.clone();
 
             let mut scope_undo = ContextUndoLog::default();
             let stack_prefix = self.id_stack.join(".");
@@ -995,8 +1051,16 @@ impl KaitaiInterpreter {
                 instances: deferred.instances.clone(),
                 enums: deferred.child_enums.clone(),
             };
+            let imported_mod = deferred
+                .saved_unit_module_key
+                .as_deref()
+                .and_then(|key| parent_scope.registry().and_then(|reg| reg.modules.get(key)));
+            if let Some(mod_entry) = imported_mod {
+                self.bind_unit_enums_with_undo(mod_entry, &mut scope_undo);
+            }
             self.bind_scoped_enums_with_undo("", &temp_type, &mut scope_undo);
-            let child_scope = parent_scope.child(&temp_type.types, &temp_type.enums);
+            let unit_base_scope = imported_mod.map(|m| parent_scope.for_imported_module(m)).unwrap_or(parent_scope);
+            let child_scope = unit_base_scope.child(&temp_type.types, &temp_type.enums);
             let eval_origin = ProgressOrigin {
                 abs_base: deferred.stream_abs_base,
                 abs_limit: None,
@@ -1086,6 +1150,8 @@ impl KaitaiInterpreter {
         self.set_endian(saved_endian);
         self.global_bit_endian = saved_bit_endian;
         self.global_encoding = saved_encoding;
+        self.current_unit_root = saved_unit_root;
+        self.current_unit_module_key = saved_unit_module_key;
         self.stream_size = saved_stream_size;
         self.active_io_prefixes = saved_active_io;
         self.id_stack = saved_id_stack;
@@ -2578,10 +2644,10 @@ impl KaitaiInterpreter {
             return None;
         }
 
-        let (type_def, ancestor_chain) = match scope.get_type_with_chain(type_name) {
+        let resolved = match scope.resolve_type(type_name) {
             Some(found) => found,
             None => {
-                // Type not found (e.g. imported type like dos_datetime).
+                // Type not found (e.g. unresolved external type like dos_datetime without imports).
                 // Still consume the declared `size` bytes so the stream position stays correct.
                 let size_val = self.resolve_size_attr(attr, stream);
                 if let Some(sz) = size_val
@@ -2603,6 +2669,9 @@ impl KaitaiInterpreter {
                 return None;
             }
         };
+        let type_def = resolved.type_def;
+        let ancestor_chain = resolved.chain;
+        let cross_unit = resolved.imported_module.map(|m| (m, resolved.is_imported_unit_root));
 
         // Evaluate size and type_args in the caller's scope BEFORE pushing callee onto id_stack
         let size_val = self.resolve_size_attr(attr, stream);
@@ -2659,10 +2728,16 @@ impl KaitaiInterpreter {
             }
         }
 
+        let target_scope = if let Some((imp_mod, _)) = cross_unit {
+            scope.for_imported_module(imp_mod)
+        } else {
+            scope
+        };
         self.parse_custom_type_in_chain(
             type_def,
             &ancestor_chain,
-            scope,
+            target_scope,
+            cross_unit,
             size_val,
             evaluated_params,
             index,
@@ -2681,6 +2756,7 @@ impl KaitaiInterpreter {
         type_def: &KsyType,
         chain: &[&KsyType],
         scope: TypeScope,
+        cross_unit: Option<(&ImportModule, bool)>,
         size_val: Option<usize>,
         evaluated_params: Vec<EvaluatedParam>,
         index: Option<usize>,
@@ -2697,6 +2773,7 @@ impl KaitaiInterpreter {
                 type_def,
                 rest,
                 child_scope,
+                cross_unit,
                 size_val,
                 evaluated_params,
                 index,
@@ -2711,6 +2788,7 @@ impl KaitaiInterpreter {
         self.parse_custom_type_body(
             type_def,
             scope,
+            cross_unit,
             size_val,
             evaluated_params,
             index,
@@ -2728,6 +2806,7 @@ impl KaitaiInterpreter {
         &mut self,
         type_def: &KsyType,
         scope: TypeScope,
+        cross_unit: Option<(&ImportModule, bool)>,
         size_val: Option<usize>,
         evaluated_params: Vec<EvaluatedParam>,
         index: Option<usize>,
@@ -2746,6 +2825,24 @@ impl KaitaiInterpreter {
         // Bind evaluated parameters in callee's scope, tracking unqualified bindings for restoration
         let mut scope_undo = ContextUndoLog::default();
         let stack_prefix = self.id_stack.join(".");
+        let saved_unit_root = self.current_unit_root.clone();
+        let saved_unit_module_key = self.current_unit_module_key.clone();
+        if let Some((imp_mod, is_unit_root)) = cross_unit {
+            self.struct_parents.insert(stack_prefix.clone(), None);
+            let new_root = if is_unit_root { Some(stack_prefix.clone()) } else { None };
+            self.struct_roots.insert(stack_prefix.clone(), new_root.clone());
+            self.current_unit_root = new_root;
+            self.current_unit_module_key = Some(imp_mod.key.clone());
+            self.bind_unit_enums_with_undo(imp_mod, &mut scope_undo);
+        } else {
+            let parent_prefix = if self.id_stack.len() > 1 {
+                self.id_stack[..self.id_stack.len() - 1].join(".")
+            } else {
+                String::new()
+            };
+            self.struct_parents.insert(stack_prefix.clone(), Some(parent_prefix));
+            self.struct_roots.insert(stack_prefix.clone(), self.current_unit_root.clone());
+        }
         let evaluated_params_for_defer = if type_def.instances.is_empty() {
             Vec::new()
         } else {
@@ -2789,12 +2886,19 @@ impl KaitaiInterpreter {
         self.instance_frames
             .push(InstanceFrame::new(self.id_stack.len(), &type_def.instances, progress_origin));
 
-        // Save and apply subtype-level meta (endian, bit-endian, encoding)
+        // Save and apply subtype/unit-level meta (endian, bit-endian, encoding)
         let saved_endian = self.global_endian.clone();
         let saved_bit_endian = self.global_bit_endian.clone();
         let saved_encoding = self.global_encoding.clone();
         let mut endian_ok = true;
-        if let Some(ref sub_meta) = type_def.meta {
+        if let Some((imp_mod, is_unit_root)) = cross_unit {
+            self.global_bit_endian = imp_mod.def.meta.bit_endian.clone().unwrap_or_else(|| "be".to_string());
+            self.global_encoding = imp_mod.def.meta.encoding.clone();
+            if !is_unit_root {
+                endian_ok = self.update_endian_from_meta(&imp_mod.def.meta, stream, nested_scope, progress_origin, cancel_token, true);
+            }
+        }
+        if endian_ok && let Some(ref sub_meta) = type_def.meta {
             if let Some(ref be) = sub_meta.bit_endian {
                 self.global_bit_endian = be.clone();
             }
@@ -2986,6 +3090,8 @@ impl KaitaiInterpreter {
                             saved_child_endian: self.global_endian.clone(),
                             saved_child_bit_endian: self.global_bit_endian.clone(),
                             saved_child_encoding: self.global_encoding.clone(),
+                            saved_unit_root: self.current_unit_root.clone(),
+                            saved_unit_module_key: self.current_unit_module_key.clone(),
                         });
                     }
                 }
@@ -3081,6 +3187,8 @@ impl KaitaiInterpreter {
                             saved_child_endian: self.global_endian.clone(),
                             saved_child_bit_endian: self.global_bit_endian.clone(),
                             saved_child_encoding: self.global_encoding.clone(),
+                            saved_unit_root: self.current_unit_root.clone(),
+                            saved_unit_module_key: self.current_unit_module_key.clone(),
                         });
                     }
                 }
@@ -3099,6 +3207,8 @@ impl KaitaiInterpreter {
         self.set_endian(saved_endian);
         self.global_bit_endian = saved_bit_endian;
         self.global_encoding = saved_encoding;
+        self.current_unit_root = saved_unit_root;
+        self.current_unit_module_key = saved_unit_module_key;
         self.recursion_depth -= 1;
         self.id_stack.pop();
 
