@@ -5373,3 +5373,164 @@ instances:
     assert_eq!(dt_date.children.iter().find(|f| f.id == "month").unwrap().value.to_i64(), 3);
     assert_eq!(dt_date.children.iter().find(|f| f.id == "day").unwrap().value.to_i64(), 15);
 }
+
+#[test]
+fn test_spec_9_cast_to_top_enum_border_and_repeat_until_complex() {
+    // 1. cast_to_top: root-type recursive instance + cast back to top-level type
+    let cast_to_top_ksy = parse_ksy(
+        r#"
+meta:
+  id: cast_to_top
+seq:
+  - id: code
+    type: u1
+instances:
+  header:
+    pos: 1
+    type: cast_to_top
+  header_casted:
+    value: header.as<cast_to_top>
+  header_casted_code:
+    value: header_casted.code
+"#,
+    );
+    let fixed_bin = &[0x50u8, 0x41, 0x43, 0x4b];
+    let r_top = KaitaiInterpreter::new(cast_to_top_ksy).parse(&mut KaitaiStream::new(fixed_bin));
+    assert!(r_top.errors.is_empty(), "cast_to_top errors: {:?}", r_top.errors);
+    assert_eq!(r_top.fields.iter().find(|f| f.id == "code").unwrap().value.to_i64(), 0x50);
+    let hdr = r_top.fields.iter().find(|f| f.id == "header").unwrap();
+    assert_eq!(hdr.children.iter().find(|f| f.id == "code").unwrap().value.to_i64(), 0x41);
+    assert_eq!(r_top.fields.iter().find(|f| f.id == "header_casted_code").unwrap().value.to_i64(), 0x41);
+
+    // 2. enum_to_i_class_border_1/2: passing _root to imported type accessing a value instance on _root before Pass 2
+    let border2_yaml = r#"
+meta:
+  id: enum_to_i_class_border_2
+  endian: le
+  imports:
+    - enum_to_i_class_border_1
+params:
+  - id: parent
+    type: enum_to_i_class_border_1
+instances:
+  is_dog:
+    value: parent.some_dog.to_i == 4
+"#;
+    let mut border1 = parse_ksy(
+        r#"
+meta:
+  id: enum_to_i_class_border_1
+  endian: le
+  imports:
+    - enum_to_i_class_border_2
+seq:
+  - id: pet_1
+    type: u4
+    enum: animal
+  - id: pet_2
+    type: u4
+    enum: animal
+enums:
+  animal:
+    4: dog
+    7: cat
+    12: chicken
+instances:
+  some_dog:
+    value: 4
+    enum: animal
+  checker:
+    pos: 0
+    type: enum_to_i_class_border_2(_root)
+"#,
+    );
+    let border1_clone_yaml = r#"
+meta:
+  id: enum_to_i_class_border_1
+  endian: le
+  imports:
+    - enum_to_i_class_border_2
+seq:
+  - id: pet_1
+    type: u4
+    enum: animal
+  - id: pet_2
+    type: u4
+    enum: animal
+enums:
+  animal:
+    4: dog
+    7: cat
+    12: chicken
+instances:
+  some_dog:
+    value: 4
+    enum: animal
+  checker:
+    pos: 0
+    type: enum_to_i_class_border_2(_root)
+"#;
+    border1
+        .resolve_imports_with(|p| match p {
+            "enum_to_i_class_border_2" => Ok(parse_ksy(border2_yaml)),
+            "enum_to_i_class_border_1" => Ok(parse_ksy(border1_clone_yaml)),
+            other => Err(format!("unexpected import {other}")),
+        })
+        .unwrap();
+    let enum_0_bin: &[u8] = &[0x07, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00];
+    let r_border = KaitaiInterpreter::new(border1).parse(&mut KaitaiStream::new(enum_0_bin));
+    assert!(r_border.errors.is_empty(), "enum_to_i_class_border errors: {:?}", r_border.errors);
+    let checker = r_border.fields.iter().find(|f| f.id == "checker").unwrap();
+    assert_eq!(checker.children.iter().find(|f| f.id == "is_dog").unwrap().value, FieldValue::Bool(true));
+
+    // 3. repeat_until_complex: scalar repeat-until after struct repeat-until must not retain stale __struct__:_
+    let repeat_complex_ksy = parse_ksy(
+        r#"
+meta:
+  id: repeat_until_complex
+  endian: le
+seq:
+  - id: first
+    type: type_u1
+    repeat: until
+    repeat-until: _.count == 0
+  - id: second
+    type: type_u2
+    repeat: until
+    repeat-until: _.count == 0
+  - id: third
+    type: u1
+    repeat: until
+    repeat-until: _ == 0
+types:
+  type_u1:
+    seq:
+      - id: count
+        type: u1
+      - id: values
+        type: u1
+        repeat: expr
+        repeat-expr: count
+  type_u2:
+    seq:
+      - id: count
+        type: u2
+      - id: values
+        type: u2
+        repeat: expr
+        repeat-expr: count
+"#,
+    );
+    let repeat_complex_bin: &[u8] = &[
+        4, 1, 2, 3, 4, 2, 1, 2, 0, // first
+        6, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, // second[0]
+        3, 0, 1, 0, 2, 0, 3, 0, // second[1]
+        4, 0, 1, 0, 2, 0, 3, 0, 4, 0, // second[2]
+        0, 0, // second[3]
+        102, 111, 111, 98, 97, 114, 0, // third ("foobar\0")
+    ];
+    let r_rep = KaitaiInterpreter::new(repeat_complex_ksy).parse(&mut KaitaiStream::new(repeat_complex_bin));
+    assert!(r_rep.errors.is_empty(), "repeat_until_complex errors: {:?}", r_rep.errors);
+    let third: Vec<i64> = r_rep.fields.iter().filter(|f| f.id.starts_with("third[")).map(|f| f.value.to_i64()).collect();
+    assert_eq!(third, vec![102, 111, 111, 98, 97, 114, 0]);
+}
