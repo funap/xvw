@@ -3390,3 +3390,150 @@ instances:
         FieldValue::U64(11)
     );
 }
+
+#[test]
+fn test_spec_7_nested_type_paths_and_self_recursion() {
+    // 1. Nested type paths a::b::c (`nested_types3`)
+    let nested3_ksy = parse_ksy(
+        r#"
+meta:
+  id: nested_types3
+seq:
+  - id: a_cc
+    type: subtype_a::subtype_cc
+  - id: a_c_d
+    type: subtype_a::subtype_c::subtype_d
+  - id: b
+    type: subtype_b
+types:
+  subtype_a:
+    types:
+      subtype_c:
+        types:
+          subtype_d:
+            seq:
+              - id: value_d
+                type: s1
+      subtype_cc:
+        seq:
+          - id: value_cc
+            type: s1
+  subtype_b:
+    seq:
+      - id: value_b
+        type: s1
+      - id: a_cc
+        type: subtype_a::subtype_cc
+      - id: a_c_d
+        type: subtype_a::subtype_c::subtype_d
+"#,
+    );
+    let mut nested3_stream = KaitaiStream::new(&[80, 65, 67, 75, 45]);
+    let nested3_res = KaitaiInterpreter::new(nested3_ksy).parse(&mut nested3_stream);
+    assert!(nested3_res.errors.is_empty(), "nested_types3 errors: {:?}", nested3_res.errors);
+    assert_eq!(nested3_res.fields[0].children[0].value, FieldValue::I8(80));
+    assert_eq!(nested3_res.fields[1].children[0].value, FieldValue::I8(65));
+    assert_eq!(nested3_res.fields[2].children[0].value, FieldValue::I8(67));
+    assert_eq!(nested3_res.fields[2].children[1].children[0].value, FieldValue::I8(75));
+    assert_eq!(nested3_res.fields[2].children[2].children[0].value, FieldValue::I8(45));
+
+    // 2. Nested type path with params (`nested_type_param`)
+    let nparam_ksy = parse_ksy(
+        r#"
+meta:
+  id: nested_type_param
+seq:
+  - id: main_seq
+    type: nested::my_type(5)
+types:
+  nested:
+    types:
+      my_type:
+        params:
+          - id: my_len
+            type: u4
+        seq:
+          - id: body
+            type: str
+            size: my_len
+            encoding: ASCII
+"#,
+    );
+    let mut nparam_stream = KaitaiStream::new(b"foo|bar");
+    let nparam_res = KaitaiInterpreter::new(nparam_ksy).parse(&mut nparam_stream);
+    assert!(nparam_res.errors.is_empty(), "nested_type_param errors: {:?}", nparam_res.errors);
+    assert_eq!(nparam_res.fields[0].children[0].value, FieldValue::String("foo|b".to_string()));
+
+    // 3. Top-level meta.id self-recursion (`recursive_one`)
+    let rec_ksy = parse_ksy(
+        r#"
+meta:
+  id: recursive_one
+seq:
+  - id: one
+    type: u1
+  - id: next
+    type:
+      switch-on: one & 3
+      cases:
+        0: recursive_one
+        1: recursive_one
+        2: recursive_one
+        3: fini
+instances:
+  lvl1_one:
+    value: next.as<recursive_one>.one
+  lvl2_one:
+    value: next.as<recursive_one>.next.as<recursive_one>.one
+  lvl3_finisher:
+    value: next.as<recursive_one>.next.as<recursive_one>.next.as<recursive_one::fini>.finisher
+types:
+  fini:
+    seq:
+      - id: finisher
+        type: u2le
+"#,
+    );
+    // 0x50 (&3==0) -> 0x41 (&3==1) -> 0x43 (&3==3) -> fini(0x2d4b LE: 0x4b, 0x2d)
+    let mut rec_stream = KaitaiStream::new(&[0x50, 0x41, 0x43, 0x4b, 0x2d]);
+    let rec_res = KaitaiInterpreter::new(rec_ksy).parse(&mut rec_stream);
+    assert!(rec_res.errors.is_empty(), "recursive_one errors: {:?}", rec_res.errors);
+    assert_eq!(rec_res.fields.iter().find(|f| f.id == "lvl1_one").unwrap().value, FieldValue::U64(0x41));
+    assert_eq!(rec_res.fields.iter().find(|f| f.id == "lvl2_one").unwrap().value, FieldValue::U64(0x43));
+    assert_eq!(rec_res.fields.iter().find(|f| f.id == "lvl3_finisher").unwrap().value, FieldValue::U64(0x2d4b));
+
+    // 4. `_parent` & `_root` across recursive invocations (`nav_parent_recursive` & `nav_root_recursive`)
+    let nav_rec_ksy = parse_ksy(
+        r#"
+meta:
+  id: nav_parent_root_recursive
+seq:
+  - id: value
+    type: u1
+  - id: next
+    type: nav_parent_root_recursive
+    if: value == 0xff
+instances:
+  parent_value:
+    value: _parent.as<nav_parent_root_recursive>.value
+    if: value != 0xff
+  root_value:
+    value: _root.value
+  next_parent_val:
+    value: next.parent_value
+  next_root_val:
+    value: next.root_value
+"#,
+    );
+    let mut nav_rec_stream = KaitaiStream::new(&[0xff, 0x01]);
+    let nav_rec_res = KaitaiInterpreter::new(nav_rec_ksy).parse(&mut nav_rec_stream);
+    assert!(nav_rec_res.errors.is_empty(), "nav_parent_root_recursive errors: {:?}", nav_rec_res.errors);
+    assert_eq!(
+        nav_rec_res.fields.iter().find(|f| f.id == "next_parent_val").unwrap().value,
+        FieldValue::U64(0xff)
+    );
+    assert_eq!(
+        nav_rec_res.fields.iter().find(|f| f.id == "next_root_val").unwrap().value,
+        FieldValue::U64(0xff)
+    );
+}
