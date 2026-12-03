@@ -2653,9 +2653,15 @@ instances:
     let mut valid_stream = KaitaiStream::new(&valid_data);
     let valid_res = KaitaiInterpreter::new(parse_ksy_yaml(valid_yaml)).parse(&mut valid_stream);
 
+    assert_eq!(
+        valid_res.errors.len(),
+        1,
+        "Expected only EndOfStreamError from maybe_fail in valid scope test, got {:?}",
+        valid_res.errors
+    );
     assert!(
-        valid_res.errors.is_empty(),
-        "Expected no errors in valid scope test, got {:?}",
+        valid_res.errors[0].message.starts_with("EndOfStreamError:"),
+        "Expected EndOfStreamError, got {:?}",
         valid_res.errors
     );
 
@@ -3065,8 +3071,13 @@ seq:
 "#;
     let empty = Vec::new();
     let eof_res = KaitaiInterpreter::new(parse_ksy_yaml(eof_yaml)).parse(&mut KaitaiStream::new(&empty));
-    assert_eq!(eof_res.errors.len(), 1, "errors: {:?}", eof_res.errors);
-    assert_eq!(eof_res.errors[0].message, "Unresolved identifier: missing_eof");
+    let missing_eof_count = eof_res.errors.iter().filter(|e| e.message == "Unresolved identifier: missing_eof").count();
+    assert_eq!(missing_eof_count, 1, "errors: {:?}", eof_res.errors);
+    assert!(
+        eof_res.errors.iter().any(|e| e.message.starts_with("EndOfStreamError:")),
+        "errors: {:?}",
+        eof_res.errors
+    );
 
     // 3. `_index`-dependent `if:` inside repeat must still be evaluated on each iteration.
     let idx_yaml = r#"

@@ -100,6 +100,7 @@ const MAX_PROGRESS_FIELDS: usize = 512;
 
 enum AttrOnceOutcome {
     Parsed(ParsedField),
+    Partial(ParsedField),
     SkippedByCondition,
     Failed,
 }
@@ -107,6 +108,7 @@ enum AttrOnceOutcome {
 struct AttrRepeatedOutcome {
     fields: Vec<ParsedField>,
     skipped_by_condition: bool,
+    aborted: bool,
 }
 
 /// Helper: extract a simple type string from serde_yaml::Value
@@ -403,6 +405,13 @@ impl KaitaiInterpreter {
         }
     }
 
+    fn record_eof_error(&self, stream: &KaitaiStream) {
+        self.errors.borrow_mut().push(ParseError {
+            message: "EndOfStreamError: unexpected end of stream".to_string(),
+            offset: stream.pos() as usize,
+        });
+    }
+
     fn update_endian_from_meta(
         &mut self,
         meta: &KsyMeta,
@@ -410,12 +419,15 @@ impl KaitaiInterpreter {
         scope: TypeScope,
         origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
-    ) {
+        report_undecided: bool,
+    ) -> bool {
         if let Some(fixed) = meta.fixed_endian() {
             if fixed == "le" || fixed == "be" {
                 self.set_endian(fixed.to_string());
             }
-        } else if let Some((switch_on, cases)) = meta.switch_endian() {
+            return true;
+        }
+        if let Some((switch_on, cases)) = meta.switch_endian() {
             let _ = self.ensure_expr_deps(&switch_on, None, stream, scope, origin, cancel_token, None);
             let ctx = self.make_eval_ctx_silent(stream);
             let switch_val = ExprEvaluator::evaluate_rich(&switch_on, &ctx);
@@ -423,8 +435,17 @@ impl KaitaiInterpreter {
                 && (chosen == "le" || chosen == "be")
             {
                 self.set_endian(chosen);
+                return true;
+            }
+            if report_undecided {
+                self.errors.borrow_mut().push(ParseError {
+                    message: "UndecidedEndiannessError: no matching case in endianness switch".to_string(),
+                    offset: stream.pos() as usize,
+                });
+                return false;
             }
         }
+        true
     }
 
     #[cfg(test)]
@@ -488,7 +509,7 @@ impl KaitaiInterpreter {
 
         self.instance_frames.push(InstanceFrame::new(0, &ksy_arc.instances, root_origin));
 
-        self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token);
+        let _ = self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token, false);
 
         let mut tracker = prepare_display_layout.then(|| ProgressTracker {
             def_id: &def_id,
@@ -505,17 +526,18 @@ impl KaitaiInterpreter {
                 break;
             }
             let parsed = self.parse_attr_repeated_cancellable(attr, stream, root_scope, false, root_origin, cancel_token, tracker.as_mut());
-            if !parsed.skipped_by_condition && parsed.fields.is_empty() && attr.repeat.is_none() {
-                break;
-            }
+            let had_fields = !parsed.fields.is_empty();
             fields.extend(parsed.fields);
             if let Some(t) = tracker.as_mut() {
                 t.flush_if_pending(stream.pos() as usize);
             }
+            if parsed.aborted || (!parsed.skipped_by_condition && !had_fields && attr.repeat.is_none()) {
+                break;
+            }
             if is_cancelled(cancel_token) {
                 break;
             }
-            self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token);
+            let _ = self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token, false);
         }
 
         let root_sizeof = stream.pos() as i64;
@@ -1112,6 +1134,7 @@ impl KaitaiInterpreter {
             return AttrRepeatedOutcome {
                 fields: Vec::new(),
                 skipped_by_condition: false,
+                aborted: false,
             };
         }
 
@@ -1134,6 +1157,7 @@ impl KaitaiInterpreter {
                     return AttrRepeatedOutcome {
                         fields: Vec::new(),
                         skipped_by_condition: true,
+                        aborted: false,
                     };
                 }
             }
@@ -1174,6 +1198,7 @@ impl KaitaiInterpreter {
                 return AttrRepeatedOutcome {
                     fields: Vec::new(),
                     skipped_by_condition: false,
+                    aborted: false,
                 };
             };
             let mut target_stream = if let Some(ref arc) = target_buf_opt {
@@ -1236,6 +1261,7 @@ impl KaitaiInterpreter {
                     return AttrRepeatedOutcome {
                         fields: results,
                         skipped_by_condition: true,
+                        aborted: false,
                     };
                 }
             }
@@ -1316,6 +1342,7 @@ impl KaitaiInterpreter {
             return AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: false,
+                aborted: false,
             };
         }
 
@@ -1336,6 +1363,7 @@ impl KaitaiInterpreter {
                     return AttrRepeatedOutcome {
                         fields: results,
                         skipped_by_condition: true,
+                        aborted: false,
                     };
                 }
             }
@@ -1379,6 +1407,7 @@ impl KaitaiInterpreter {
             let mut array_stats = ArrayRunningMinMax::Uninit;
 
             self.update_array_metadata(loop_attr, &results, &mut array_stats);
+            let mut aborted = false;
 
             match repeat.as_str() {
                 "expr" => {
@@ -1430,13 +1459,30 @@ impl KaitaiInterpreter {
                                         prev_zero_pos = None;
                                     }
                                 }
+                                AttrOnceOutcome::Partial(field) => {
+                                    if let Some(t) = tracker.as_mut() {
+                                        if origin.emit_root_fields {
+                                            t.record_root_field(&field);
+                                        }
+                                        if !is_cancelled(cancel_token) {
+                                            t.maybe_notify(origin.resolve_offset(stream.pos()));
+                                        }
+                                    }
+                                    results.push(field);
+                                    self.update_array_metadata(loop_attr, &results, &mut array_stats);
+                                    aborted = true;
+                                    break;
+                                }
                                 AttrOnceOutcome::SkippedByCondition => {
                                     if cond_uses_index {
                                         continue;
                                     }
                                     break;
                                 }
-                                AttrOnceOutcome::Failed => break,
+                                AttrOnceOutcome::Failed => {
+                                    aborted = true;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1475,6 +1521,20 @@ impl KaitaiInterpreter {
                                 } else {
                                     max_end = Some(max_end.map_or(span_end, |me| me.max(span_end)));
                                 }
+                            }
+                            AttrOnceOutcome::Partial(field) => {
+                                if let Some(t) = tracker.as_mut() {
+                                    if origin.emit_root_fields {
+                                        t.record_root_field(&field);
+                                    }
+                                    if !is_cancelled(cancel_token) {
+                                        t.maybe_notify(origin.resolve_offset(stream.pos()));
+                                    }
+                                }
+                                results.push(field);
+                                self.update_array_metadata(loop_attr, &results, &mut array_stats);
+                                aborted = true;
+                                break;
                             }
                             AttrOnceOutcome::SkippedByCondition | AttrOnceOutcome::Failed => break,
                         }
@@ -1557,6 +1617,20 @@ impl KaitaiInterpreter {
                                         max_end = Some(max_end.map_or(span_end, |me| me.max(span_end)));
                                     }
                                 }
+                                AttrOnceOutcome::Partial(field) => {
+                                    if let Some(t) = tracker.as_mut() {
+                                        if origin.emit_root_fields {
+                                            t.record_root_field(&field);
+                                        }
+                                        if !is_cancelled(cancel_token) {
+                                            t.maybe_notify(origin.resolve_offset(stream.pos()));
+                                        }
+                                    }
+                                    results.push(field);
+                                    self.update_array_metadata(loop_attr, &results, &mut array_stats);
+                                    aborted = true;
+                                    break;
+                                }
                                 AttrOnceOutcome::SkippedByCondition | AttrOnceOutcome::Failed => break,
                             }
                             i += 1;
@@ -1572,6 +1646,7 @@ impl KaitaiInterpreter {
             return AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: false,
+                aborted,
             };
         }
 
@@ -1589,15 +1664,34 @@ impl KaitaiInterpreter {
                 AttrRepeatedOutcome {
                     fields: results,
                     skipped_by_condition: false,
+                    aborted: false,
+                }
+            }
+            AttrOnceOutcome::Partial(field) => {
+                if let Some(t) = tracker.as_mut() {
+                    if origin.emit_root_fields {
+                        t.record_root_field(&field);
+                    }
+                    if !is_cancelled(cancel_token) {
+                        t.maybe_notify(origin.resolve_offset(stream.pos()));
+                    }
+                }
+                results.push(field);
+                AttrRepeatedOutcome {
+                    fields: results,
+                    skipped_by_condition: false,
+                    aborted: true,
                 }
             }
             AttrOnceOutcome::SkippedByCondition => AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: true,
+                aborted: false,
             },
             AttrOnceOutcome::Failed => AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: false,
+                aborted: true,
             },
         }
     }
@@ -1773,20 +1867,24 @@ impl KaitaiInterpreter {
             };
             let res = self.parse_attr_once(&attr_no_io, index, &mut target_stream, scope, is_instance, target_origin, cancel_token, tracker);
             self.restore_io_redirect_state(saved);
-            return match res {
-                AttrOnceOutcome::Parsed(mut field) => {
-                    if target_base > 0 && io_expr != "_root._io" {
-                        let mut pending = vec![(&mut field, target_base)];
-                        while let Some((f, base)) = pending.pop() {
-                            f.offset = f.offset.saturating_add(base);
-                            for child in &mut f.children {
-                                pending.push((child, base));
-                            }
-                        }
+            let (mut field, is_partial) = match res {
+                AttrOnceOutcome::Parsed(field) => (field, false),
+                AttrOnceOutcome::Partial(field) => (field, true),
+                other => return other,
+            };
+            if target_base > 0 && io_expr != "_root._io" {
+                let mut pending = vec![(&mut field, target_base)];
+                while let Some((f, base)) = pending.pop() {
+                    f.offset = f.offset.saturating_add(base);
+                    for child in &mut f.children {
+                        pending.push((child, base));
                     }
-                    AttrOnceOutcome::Parsed(field)
                 }
-                other => other,
+            }
+            return if is_partial {
+                AttrOnceOutcome::Partial(field)
+            } else {
+                AttrOnceOutcome::Parsed(field)
             };
         }
 
@@ -1846,7 +1944,7 @@ impl KaitaiInterpreter {
 
         let _ = self.ensure_attr_body_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
 
-        let parsed = (|| -> Option<ParsedField> {
+        let parsed = (|| -> Option<(ParsedField, bool)> {
             let is_little = self.global_endian == "le";
             let mut size = self.resolve_size_attr(attr, stream);
 
@@ -1951,19 +2049,31 @@ impl KaitaiInterpreter {
                 )
             } else if attr.size.is_some() || attr.size_eos || attr.contents.is_some() {
                 let read_size = if attr.size_eos { self.remaining_bytes(stream) } else { computed_size };
-                stream.read_bytes(read_size).map(|buf| {
-                    let processed = Self::process_fixed_bytes(&buf, Self::attr_terminator(attr), Self::attr_pad_right(attr), attr.include).to_vec();
-                    (FieldValue::Bytes(processed), read_size, Vec::new())
-                })
+                match stream.read_bytes(read_size) {
+                    Some(buf) => {
+                        let processed = Self::process_fixed_bytes(&buf, Self::attr_terminator(attr), Self::attr_pad_right(attr), attr.include).to_vec();
+                        Some((FieldValue::Bytes(processed), read_size, Vec::new(), false))
+                    }
+                    None => {
+                        self.record_eof_error(stream);
+                        None
+                    }
+                }
             } else if let Some(term) = Self::attr_terminator(attr) {
                 let pos_before = stream.pos() as usize;
-                stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error).map(|buf| {
-                    let sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
-                    let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include).to_vec();
-                    (FieldValue::Bytes(processed), sz, Vec::new())
-                })
+                match stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error) {
+                    Some(buf) => {
+                        let sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
+                        let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include).to_vec();
+                        Some((FieldValue::Bytes(processed), sz, Vec::new(), false))
+                    }
+                    None => {
+                        self.record_eof_error(stream);
+                        None
+                    }
+                }
             } else {
-                Some((FieldValue::Bytes(Vec::new()), 0, Vec::new()))
+                Some((FieldValue::Bytes(Vec::new()), 0, Vec::new(), false))
             };
 
             // Restore position if we jumped
@@ -1971,7 +2081,7 @@ impl KaitaiInterpreter {
                 stream.set_pos(p);
             }
 
-            let (mut value, final_size, children) = typed_result?;
+            let (mut value, final_size, children, aborted) = typed_result?;
 
             // Apply process transformation if present (for raw bytes; custom types apply process before parsing their substream)
             if let Some(process_val) = &attr.process
@@ -2060,22 +2170,26 @@ impl KaitaiInterpreter {
             self.field_count += 1;
 
             let type_name = resolved_type.unwrap_or_else(|| "bytes".to_string());
-            Some(ParsedField {
-                id: field_id,
-                field_type: type_name,
-                offset: start_offset,
-                size: final_size,
-                value,
-                color,
-                description: attr.doc.clone(),
-                children,
-                enum_label,
-                is_instance,
-            })
+            Some((
+                ParsedField {
+                    id: field_id,
+                    field_type: type_name,
+                    offset: start_offset,
+                    size: final_size,
+                    value,
+                    color,
+                    description: attr.doc.clone(),
+                    children,
+                    enum_label,
+                    is_instance,
+                },
+                aborted,
+            ))
         })();
 
         match parsed {
-            Some(field) => AttrOnceOutcome::Parsed(field),
+            Some((field, true)) => AttrOnceOutcome::Partial(field),
+            Some((field, false)) => AttrOnceOutcome::Parsed(field),
             None if switch_null => AttrOnceOutcome::SkippedByCondition,
             None => AttrOnceOutcome::Failed,
         }
@@ -2155,8 +2269,53 @@ impl KaitaiInterpreter {
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
         tracker: Option<&mut ProgressTracker<'_>>,
-    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
-        match type_str {
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
+        let is_built_in = matches!(
+            type_str,
+            "u1" | "u2"
+                | "u4"
+                | "u8"
+                | "s1"
+                | "s2"
+                | "s4"
+                | "s8"
+                | "u2le"
+                | "u2be"
+                | "u4le"
+                | "u4be"
+                | "u8le"
+                | "u8be"
+                | "s2le"
+                | "s2be"
+                | "s4le"
+                | "s4be"
+                | "s8le"
+                | "s8be"
+                | "f4"
+                | "f8"
+                | "f4le"
+                | "f4be"
+                | "f8le"
+                | "f8be"
+                | "str"
+                | "strz"
+        ) || is_bitfield_type(type_str);
+        if !is_built_in {
+            return self.parse_custom_type(
+                type_str,
+                type_args,
+                index,
+                attr,
+                start_offset,
+                old_pos,
+                stream,
+                scope,
+                progress_origin,
+                cancel_token,
+                tracker,
+            );
+        }
+        let built_in: Option<(FieldValue, usize, Vec<ParsedField>)> = (|| match type_str {
             "u1" => Some((FieldValue::U8(stream.read_u1()?), 1, Vec::new())),
             "u2" => {
                 let v = if is_little { stream.read_u2le()? } else { stream.read_u2be()? };
@@ -2277,21 +2436,12 @@ impl KaitaiInterpreter {
                     None
                 }
             }
-            // Custom type
-            custom => self.parse_custom_type(
-                custom,
-                type_args,
-                index,
-                attr,
-                start_offset,
-                old_pos,
-                stream,
-                scope,
-                progress_origin,
-                cancel_token,
-                tracker,
-            ),
+            _ => None,
+        })();
+        if built_in.is_none() {
+            self.record_eof_error(stream);
         }
+        built_in.map(|(v, s, c)| (v, s, c, false))
     }
 
     fn decode_string(&self, buf: &[u8], attr: &KsyAttr, offset: usize) -> String {
@@ -2416,7 +2566,7 @@ impl KaitaiInterpreter {
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
         mut tracker: Option<&mut ProgressTracker<'_>>,
-    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
         if is_cancelled(cancel_token) {
             return None;
         }
@@ -2437,12 +2587,18 @@ impl KaitaiInterpreter {
                 if let Some(sz) = size_val
                     && sz > 0
                 {
-                    let buf = stream.read_bytes(sz)?;
-                    return Some((FieldValue::Bytes(buf), sz, Vec::new()));
+                    let Some(buf) = stream.read_bytes(sz) else {
+                        self.record_eof_error(stream);
+                        return None;
+                    };
+                    return Some((FieldValue::Bytes(buf), sz, Vec::new(), false));
                 } else if attr.size_eos {
-                    let buf = stream.read_bytes_remaining()?;
+                    let Some(buf) = stream.read_bytes_remaining() else {
+                        self.record_eof_error(stream);
+                        return None;
+                    };
                     let sz = buf.len();
-                    return Some((FieldValue::Bytes(buf), sz, Vec::new()));
+                    return Some((FieldValue::Bytes(buf), sz, Vec::new(), false));
                 }
                 return None;
             }
@@ -2534,7 +2690,7 @@ impl KaitaiInterpreter {
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
         tracker: Option<&mut ProgressTracker<'_>>,
-    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
         if let Some((first, rest)) = chain.split_first() {
             let child_scope = scope.child(&first.types, &first.enums);
             return self.parse_custom_type_in_chain(
@@ -2581,7 +2737,7 @@ impl KaitaiInterpreter {
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
         mut tracker: Option<&mut ProgressTracker<'_>>,
-    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
         let raw_id = attr.id.clone().unwrap_or_else(|| format!("field_{}", self.field_count));
         let stack_id = if let Some(i) = index { format!("{raw_id}[{i}]") } else { raw_id };
         self.id_stack.push(stack_id);
@@ -2637,6 +2793,7 @@ impl KaitaiInterpreter {
         let saved_endian = self.global_endian.clone();
         let saved_bit_endian = self.global_bit_endian.clone();
         let saved_encoding = self.global_encoding.clone();
+        let mut endian_ok = true;
         if let Some(ref sub_meta) = type_def.meta {
             if let Some(ref be) = sub_meta.bit_endian {
                 self.global_bit_endian = be.clone();
@@ -2644,7 +2801,7 @@ impl KaitaiInterpreter {
             if sub_meta.encoding.is_some() {
                 self.global_encoding = sub_meta.encoding.clone();
             }
-            self.update_endian_from_meta(sub_meta, stream, nested_scope, progress_origin, cancel_token);
+            endian_ok = self.update_endian_from_meta(sub_meta, stream, nested_scope, progress_origin, cancel_token, true);
         }
 
         let term_opt = Self::attr_terminator(attr);
@@ -2653,12 +2810,18 @@ impl KaitaiInterpreter {
         let saved_stream_size = self.stream_size;
         let saved_active_io = self.active_io_prefixes.clone();
 
-        let res = (|| {
+        let res = (|| -> Option<(Vec<ParsedField>, bool)> {
+            if !endian_ok {
+                return None;
+            }
             if use_substream {
                 let (outer_consumed, owned_buf_opt) = if size_val.is_some() || attr.size_eos {
                     let sub_size = if attr.size_eos { self.remaining_bytes(stream) } else { size_val.unwrap_or(0) };
                     if term_opt.is_some() || pad_opt.is_some() || attr.process.is_some() {
-                        let raw_bytes = stream.read_bytes(sub_size)?;
+                        let Some(raw_bytes) = stream.read_bytes(sub_size) else {
+                            self.record_eof_error(stream);
+                            return None;
+                        };
                         let stripped = Self::process_fixed_bytes(&raw_bytes, term_opt, pad_opt, attr.include);
                         let final_bytes = if let Some(ref process_val) = attr.process {
                             self.apply_process(process_val, stripped, stream)?
@@ -2672,7 +2835,10 @@ impl KaitaiInterpreter {
                 } else {
                     let term = term_opt.expect("term_opt must be Some when size/size-eos are absent");
                     let pos_before = stream.pos() as usize;
-                    let raw_bytes = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error)?;
+                    let Some(raw_bytes) = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error) else {
+                        self.record_eof_error(stream);
+                        return None;
+                    };
                     let consumed = (stream.pos() as usize).saturating_sub(pos_before);
                     let stripped = Self::process_fixed_bytes(&raw_bytes, None, pad_opt, attr.include);
                     let final_bytes = if let Some(ref process_val) = attr.process {
@@ -2686,7 +2852,13 @@ impl KaitaiInterpreter {
                 let mut sub_stream = if let Some(ref processed_buf) = owned_buf_opt {
                     KaitaiStream::new_with_root(processed_buf, stream.root_data())
                 } else {
-                    stream.take_substream(outer_consumed)?
+                    match stream.take_substream(outer_consumed) {
+                        Some(s) => s,
+                        None => {
+                            self.record_eof_error(stream);
+                            return None;
+                        }
+                    }
                 };
 
                 let effective_sub_size = sub_stream.size() as usize;
@@ -2720,6 +2892,7 @@ impl KaitaiInterpreter {
                 }
 
                 let mut fields = Vec::new();
+                let mut aborted = false;
                 for nested_attr in &type_def.seq {
                     if is_cancelled(cancel_token) {
                         break;
@@ -2736,15 +2909,26 @@ impl KaitaiInterpreter {
                     if parsed.fields.is_empty() && is_cancelled(cancel_token) {
                         break;
                     }
-                    if !parsed.skipped_by_condition && parsed.fields.is_empty() && nested_attr.repeat.is_none() {
-                        return None;
-                    }
+                    let had_fields = !parsed.fields.is_empty();
                     fields.extend(parsed.fields);
+                    if parsed.aborted || (!parsed.skipped_by_condition && !had_fields && nested_attr.repeat.is_none()) {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
+                    }
                     if is_cancelled(cancel_token) {
                         break;
                     }
-                    if let Some(ref sub_meta) = type_def.meta {
-                        self.update_endian_from_meta(sub_meta, &mut sub_stream, nested_scope, child_origin, cancel_token);
+                    if let Some(ref sub_meta) = type_def.meta
+                        && !self.update_endian_from_meta(sub_meta, &mut sub_stream, nested_scope, child_origin, cancel_token, true)
+                    {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
                     }
                 }
 
@@ -2762,14 +2946,15 @@ impl KaitaiInterpreter {
                 }
 
                 // Evaluate instances after seq lazily with memoization
-                if !is_cancelled(cancel_token) {
+                if !aborted && !is_cancelled(cancel_token) {
                     let inst_fields =
                         self.evaluate_current_frame_instances(&mut sub_stream, nested_scope, child_origin, start_offset, cancel_token, tracker.as_deref_mut());
                     fields.extend(inst_fields);
                     self.resolve_deferred_children(&mut fields, &mut sub_stream, nested_scope, progress_origin.abs_base, cancel_token);
                 }
 
-                if !is_cancelled(cancel_token)
+                if !aborted
+                    && !is_cancelled(cancel_token)
                     && let Some(frame) = self.instance_frames.last_mut()
                     && !frame.deferred_targets.is_empty()
                 {
@@ -2808,7 +2993,7 @@ impl KaitaiInterpreter {
                 self.record_io_state(&stack_prefix, &sub_stream);
                 let new_pos = u64::try_from(start_offset.saturating_add(outer_consumed)).unwrap_or(u64::MAX);
                 stream.set_pos(new_pos);
-                Some(fields)
+                Some((fields, aborted))
             } else {
                 self.active_io_prefixes.push(stack_prefix.clone());
                 let child_origin = ProgressOrigin {
@@ -2820,6 +3005,7 @@ impl KaitaiInterpreter {
                 }
 
                 let mut fields = Vec::new();
+                let mut aborted = false;
                 for nested_attr in &type_def.seq {
                     if is_cancelled(cancel_token) {
                         break;
@@ -2829,15 +3015,26 @@ impl KaitaiInterpreter {
                     if parsed.fields.is_empty() && is_cancelled(cancel_token) {
                         break;
                     }
-                    if !parsed.skipped_by_condition && parsed.fields.is_empty() && nested_attr.repeat.is_none() {
-                        return None;
-                    }
+                    let had_fields = !parsed.fields.is_empty();
                     fields.extend(parsed.fields);
+                    if parsed.aborted || (!parsed.skipped_by_condition && !had_fields && nested_attr.repeat.is_none()) {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
+                    }
                     if is_cancelled(cancel_token) {
                         break;
                     }
-                    if let Some(ref sub_meta) = type_def.meta {
-                        self.update_endian_from_meta(sub_meta, stream, nested_scope, child_origin, cancel_token);
+                    if let Some(ref sub_meta) = type_def.meta
+                        && !self.update_endian_from_meta(sub_meta, stream, nested_scope, child_origin, cancel_token, true)
+                    {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
                     }
                 }
 
@@ -2846,13 +3043,14 @@ impl KaitaiInterpreter {
                 }
 
                 // Evaluate instances after seq lazily with memoization
-                if !is_cancelled(cancel_token) {
+                if !aborted && !is_cancelled(cancel_token) {
                     let inst_fields = self.evaluate_current_frame_instances(stream, nested_scope, child_origin, 0, cancel_token, tracker.as_deref_mut());
                     fields.extend(inst_fields);
                     self.resolve_deferred_children(&mut fields, stream, nested_scope, progress_origin.abs_base, cancel_token);
                 }
 
-                if !is_cancelled(cancel_token)
+                if !aborted
+                    && !is_cancelled(cancel_token)
                     && let Some(frame) = self.instance_frames.last_mut()
                     && !frame.deferred_targets.is_empty()
                 {
@@ -2890,7 +3088,7 @@ impl KaitaiInterpreter {
                 let parent_io = saved_active_io.last().cloned().unwrap_or_else(|| "_root".to_string());
                 self.io_aliases.insert(stack_prefix.clone(), parent_io);
                 self.record_io_state(&stack_prefix, stream);
-                Some(fields)
+                Some((fields, aborted))
             }
         })();
 
@@ -2904,11 +3102,11 @@ impl KaitaiInterpreter {
         self.recursion_depth -= 1;
         self.id_stack.pop();
 
-        let nested_fields = res?;
+        let (nested_fields, aborted) = res?;
         let current_pos = stream.pos() as usize;
         let total_size = current_pos.saturating_sub(start_offset);
         self.context.insert(format!("{stack_prefix}._sizeof"), total_size as i64);
 
-        Some((FieldValue::Struct, total_size, nested_fields))
+        Some((FieldValue::Struct, total_size, nested_fields, aborted))
     }
 }
