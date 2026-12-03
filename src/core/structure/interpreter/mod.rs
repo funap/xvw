@@ -13,10 +13,63 @@ use crate::core::structure::stream::*;
 use crate::core::structure::types::{FieldCollection, FieldValue, ParseError, ParseProgress, ParseResult, ParsedField, StructureIndexBuilder};
 use std::collections::HashMap;
 
-use dependency::{can_preeval_pos_instance_with_blocked, compute_preeval_blocked_ids, expr_uses_ident, is_cancelled};
+use dependency::{collect_attr_all_parent_refs, collect_attr_body_idents, collect_expr_idents, expr_uses_ident, is_cancelled};
 use progress::{ArrayRunningMinMax, ProgressOrigin, ProgressTracker, empty_field_chunk};
 use scope::ContextUndoLog;
 pub use scope::TypeScope;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstanceEvalResult {
+    Evaluated,
+    Deferred(usize),
+}
+
+struct DeferredChildInstance {
+    rel_path: Vec<String>,
+    child_full_stack: Vec<String>,
+    child_types: HashMap<String, KsyType>,
+    child_enums: HashMap<String, HashMap<String, serde_yaml::Value>>,
+    instances: HashMap<String, KsyAttr>,
+    deferred_ids: Vec<String>,
+    child_meta: Option<KsyMeta>,
+    evaluated_params: Vec<EvaluatedParam>,
+    child_stream_size: usize,
+    saved_active_io: Vec<String>,
+    substream_bytes: Option<Vec<u8>>,
+    stream_abs_base: usize,
+    saved_stream_pos: u64,
+    saved_child_endian: String,
+    saved_child_bit_endian: String,
+    saved_child_encoding: Option<String>,
+}
+
+struct InstanceFrame {
+    stack_len: usize,
+    instances: HashMap<String, KsyAttr>,
+    evaluated: std::collections::HashSet<String>,
+    in_progress: std::collections::HashSet<String>,
+    deferred_targets: HashMap<String, usize>,
+    memoized: HashMap<String, Vec<ParsedField>>,
+    origin: ProgressOrigin,
+    seq_finished: bool,
+    deferred_children: Vec<DeferredChildInstance>,
+}
+
+impl InstanceFrame {
+    fn new(stack_len: usize, instances: &HashMap<String, KsyAttr>, origin: ProgressOrigin) -> Self {
+        Self {
+            stack_len,
+            instances: instances.clone(),
+            evaluated: std::collections::HashSet::new(),
+            in_progress: std::collections::HashSet::new(),
+            deferred_targets: HashMap::new(),
+            memoized: HashMap::new(),
+            origin,
+            seq_finished: false,
+            deferred_children: Vec::new(),
+        }
+    }
+}
 
 pub struct KaitaiInterpreter {
     ksy: std::sync::Arc<KsyDefinition>,
@@ -28,6 +81,7 @@ pub struct KaitaiInterpreter {
     array_values: HashMap<String, Vec<crate::core::structure::expression::ExprValue>>,
     id_stack: Vec<String>,
     active_io_prefixes: Vec<String>,
+    instance_frames: Vec<InstanceFrame>,
     color_index: usize,
     errors: std::cell::RefCell<Vec<ParseError>>,
     global_endian: String,
@@ -319,6 +373,7 @@ impl KaitaiInterpreter {
             array_values: HashMap::new(),
             id_stack: Vec::new(),
             active_io_prefixes: vec!["_root".to_string()],
+            instance_frames: Vec::new(),
             color_index: 0,
             errors: std::cell::RefCell::new(Vec::new()),
             global_endian,
@@ -342,12 +397,20 @@ impl KaitaiInterpreter {
         }
     }
 
-    fn update_endian_from_meta(&mut self, meta: &KsyMeta, stream: &KaitaiStream) {
+    fn update_endian_from_meta(
+        &mut self,
+        meta: &KsyMeta,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+    ) {
         if let Some(fixed) = meta.fixed_endian() {
             if fixed == "le" || fixed == "be" {
                 self.set_endian(fixed.to_string());
             }
         } else if let Some((switch_on, cases)) = meta.switch_endian() {
+            let _ = self.ensure_expr_deps(&switch_on, None, stream, scope, origin, cancel_token, None);
             let ctx = self.make_eval_ctx_silent(stream);
             let switch_val = ExprEvaluator::evaluate_rich(&switch_on, &ctx);
             if let Some(chosen) = self.match_switch_case(&switch_val, &cases, stream)
@@ -403,6 +466,7 @@ impl KaitaiInterpreter {
 
         let mut fields = Vec::new();
         let root_scope = TypeScope::root_with_self(&ksy_arc.meta.id, &root_type_arc);
+        let root_origin = ProgressOrigin::root(prepare_display_layout);
 
         // Initial progress notification
         on_progress(&ParseProgress {
@@ -416,28 +480,9 @@ impl KaitaiInterpreter {
             parse_result: None,
         });
 
-        self.update_endian_from_meta(&ksy_arc.meta, stream);
+        self.instance_frames.push(InstanceFrame::new(0, &ksy_arc.instances, root_origin));
 
-        // Pre-evaluate pos-based instances before seq so seq attributes can reference them
-        let errors_before_root = self.errors.borrow().len();
-        let saved_root_pos = stream.pos();
-        let root_blocked = compute_preeval_blocked_ids(&ksy_arc.seq, &ksy_arc.instances, root_scope, true);
-        for (id, inst_attr) in &ksy_arc.instances {
-            if is_cancelled(cancel_token) {
-                break;
-            }
-            if can_preeval_pos_instance_with_blocked(inst_attr, &root_blocked, root_scope, true) {
-                let mut inst_copy = inst_attr.clone();
-                inst_copy.id = Some(id.clone());
-                self.parse_attr_repeated_cancellable(&inst_copy, stream, root_scope, true, ProgressOrigin::root(false), cancel_token, None);
-            }
-        }
-        stream.set_pos(saved_root_pos);
-        self.errors.borrow_mut().truncate(errors_before_root);
-
-        if !is_cancelled(cancel_token) {
-            self.evaluate_value_instances_silent(&ksy_arc.instances, stream);
-        }
+        self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token);
 
         let mut tracker = prepare_display_layout.then(|| ProgressTracker {
             def_id: &def_id,
@@ -453,15 +498,7 @@ impl KaitaiInterpreter {
             if is_cancelled(cancel_token) {
                 break;
             }
-            let parsed = self.parse_attr_repeated_cancellable(
-                attr,
-                stream,
-                root_scope,
-                false,
-                ProgressOrigin::root(prepare_display_layout),
-                cancel_token,
-                tracker.as_mut(),
-            );
+            let parsed = self.parse_attr_repeated_cancellable(attr, stream, root_scope, false, root_origin, cancel_token, tracker.as_mut());
             if !parsed.skipped_by_condition && parsed.fields.is_empty() && attr.repeat.is_none() {
                 break;
             }
@@ -472,52 +509,24 @@ impl KaitaiInterpreter {
             if is_cancelled(cancel_token) {
                 break;
             }
-            self.update_endian_from_meta(&ksy_arc.meta, stream);
-            self.evaluate_value_instances_silent(&ksy_arc.instances, stream);
+            self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token);
         }
 
         let root_sizeof = stream.pos() as i64;
         self.context.insert("_sizeof".to_string(), root_sizeof);
         self.context.insert("_root._sizeof".to_string(), root_sizeof);
 
-        // First evaluate pos-based instances, then refresh value instances, then emit value instances
-        if !is_cancelled(cancel_token) {
-            for is_pos_pass in [true, false] {
-                if is_cancelled(cancel_token) {
-                    break;
-                }
-                if !is_pos_pass {
-                    self.evaluate_value_instances_silent(&ksy_arc.instances, stream);
-                }
-                for (id, attr) in &ksy_arc.instances {
-                    if is_cancelled(cancel_token) {
-                        break;
-                    }
-                    let is_pos_inst = attr.pos.is_some();
-                    if is_pos_inst != is_pos_pass {
-                        continue;
-                    }
-                    if attr.pos.is_some() || attr.value.is_some() {
-                        let mut inst_attr = attr.clone();
-                        inst_attr.id = Some(id.clone());
-                        let parsed = self.parse_attr_repeated_cancellable(
-                            &inst_attr,
-                            stream,
-                            root_scope,
-                            true,
-                            ProgressOrigin::root(prepare_display_layout),
-                            cancel_token,
-                            tracker.as_mut(),
-                        );
-                        fields.extend(parsed.fields);
-
-                        if let Some(t) = tracker.as_mut() {
-                            t.flush_if_pending(stream.pos() as usize);
-                        }
-                    }
-                }
-            }
+        if let Some(frame) = self.instance_frames.last_mut() {
+            frame.seq_finished = true;
         }
+
+        // Evaluate remaining/emit all root instances lazily with memoization
+        if !is_cancelled(cancel_token) {
+            let inst_fields = self.evaluate_current_frame_instances(stream, root_scope, root_origin, 0, cancel_token, tracker.as_mut());
+            fields.extend(inst_fields);
+            self.resolve_deferred_children(&mut fields, stream, root_scope, 0, cancel_token);
+        }
+        self.instance_frames.pop();
 
         let mut index_builder = tracker.take().and_then(|t| t.index_builder);
 
@@ -563,6 +572,485 @@ impl KaitaiInterpreter {
         });
 
         final_result
+    }
+
+    fn has_field_key(&self, prefix: &str, name: &str) -> bool {
+        let key = if prefix.is_empty() { name.to_string() } else { format!("{prefix}.{name}") };
+        self.context.contains_key(&key)
+            || self.string_context.contains_key(&key)
+            || self.byte_arrays.contains_key(&key)
+            || self.array_values.contains_key(&key)
+            || self.context.contains_key(&format!("__float__:{key}"))
+            || self.context.contains_key(&format!("__bool__:{key}"))
+            || self.context.contains_key(&format!("__null__:{key}"))
+            || self.string_context.contains_key(&format!("__struct__:{key}"))
+            || self.string_context.contains_key(&format!("__io__:{key}"))
+    }
+
+    fn find_missing_parent_dep(&self, attr: &KsyAttr) -> Option<usize> {
+        let current_idx = self.instance_frames.len().checked_sub(1)?;
+        let mut parent_refs = Vec::new();
+        collect_attr_all_parent_refs(attr, &mut parent_refs);
+        let mut target_ancestor: Option<usize> = None;
+        for (hops, field_name) in parent_refs {
+            let Some(anc_idx) = current_idx.checked_sub(hops) else {
+                continue;
+            };
+            if self.instance_frames[anc_idx].seq_finished {
+                continue;
+            }
+            let anc_stack_len = self.instance_frames[anc_idx].stack_len;
+            let anc_prefix = if anc_stack_len == 0 {
+                String::new()
+            } else {
+                self.id_stack[..anc_stack_len].join(".")
+            };
+            if !self.has_field_key(&anc_prefix, &field_name) {
+                target_ancestor = Some(target_ancestor.map_or(anc_idx, |cur| cur.min(anc_idx)));
+            }
+        }
+        target_ancestor
+    }
+
+    fn ensure_idents_evaluated(
+        &mut self,
+        idents: &[String],
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        if idents.is_empty() || self.instance_frames.is_empty() {
+            return None;
+        }
+        for ident in idents {
+            if let InstanceEvalResult::Deferred(target_idx) = self.ensure_instance_evaluated(ident, stream, scope, origin, cancel_token, tracker.as_deref_mut())
+            {
+                return Some(target_idx);
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_expr_deps(
+        &mut self,
+        expr: &str,
+        compiled: Option<&crate::core::structure::expression::ExprAST>,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        if self.instance_frames.last().is_none_or(|f| f.instances.is_empty()) {
+            return None;
+        }
+        let mut idents = Vec::new();
+        collect_expr_idents(expr, compiled, &mut idents);
+        self.ensure_idents_evaluated(&idents, stream, scope, origin, cancel_token, tracker)
+    }
+
+    fn ensure_attr_condition_deps(
+        &mut self,
+        attr: &KsyAttr,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        let cond = attr.condition.as_deref()?;
+        self.ensure_expr_deps(cond, attr.compiled_condition.as_ref(), stream, scope, origin, cancel_token, tracker)
+    }
+
+    fn ensure_attr_body_deps(
+        &mut self,
+        attr: &KsyAttr,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        if self.instance_frames.last().is_none_or(|f| f.instances.is_empty()) {
+            return None;
+        }
+        let mut idents = Vec::new();
+        collect_attr_body_idents(attr, &mut idents);
+        self.ensure_idents_evaluated(&idents, stream, scope, origin, cancel_token, tracker)
+    }
+
+    fn ensure_instance_evaluated(
+        &mut self,
+        id: &str,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> InstanceEvalResult {
+        if is_cancelled(cancel_token) {
+            return InstanceEvalResult::Evaluated;
+        }
+        let Some(frame_idx) = self.instance_frames.len().checked_sub(1) else {
+            return InstanceEvalResult::Evaluated;
+        };
+        if let Some(&target_idx) = self.instance_frames[frame_idx].deferred_targets.get(id) {
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+        if self.instance_frames[frame_idx].evaluated.contains(id) || self.instance_frames[frame_idx].in_progress.contains(id) {
+            return InstanceEvalResult::Evaluated;
+        }
+        let Some(inst_attr) = self.instance_frames[frame_idx].instances.get(id).cloned() else {
+            return InstanceEvalResult::Evaluated;
+        };
+        if inst_attr.pos.is_none() && inst_attr.value.is_none() {
+            return InstanceEvalResult::Evaluated;
+        }
+        if let Some(target_idx) = self.find_missing_parent_dep(&inst_attr) {
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+
+        self.instance_frames[frame_idx].in_progress.insert(id.to_string());
+
+        // Check condition dependencies first; if condition triggers a deferred dependency, defer us too.
+        if let Some(target_idx) = self.ensure_attr_condition_deps(&inst_attr, stream, scope, origin, cancel_token, tracker.as_deref_mut()) {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+
+        let cond_uses_index = inst_attr.condition.as_deref().is_some_and(|c| expr_uses_ident(c, "_index"));
+        if !cond_uses_index && let Some(cond) = &inst_attr.condition {
+            let ctx = self.make_eval_ctx(stream);
+            let cond_holds = if let Some(ref ast) = inst_attr.compiled_condition {
+                ExprEvaluator::eval_ast_bool(ast, &ctx)
+            } else {
+                ExprEvaluator::eval_bool(cond, &ctx)
+            };
+            if !cond_holds {
+                let full_id = if self.id_stack.is_empty() {
+                    id.to_string()
+                } else {
+                    format!("{}.{id}", self.id_stack.join("."))
+                };
+                if !self.has_field_key("", &full_id) {
+                    self.context.insert(format!("__null__:{full_id}"), 1);
+                }
+                self.instance_frames[frame_idx].in_progress.remove(id);
+                self.instance_frames[frame_idx].evaluated.insert(id.to_string());
+                self.instance_frames[frame_idx].memoized.insert(id.to_string(), Vec::new());
+                return InstanceEvalResult::Evaluated;
+            }
+        }
+
+        if let Some(ref value_expr) = inst_attr.value
+            && let Some(target_idx) = self.ensure_expr_deps(
+                value_expr,
+                inst_attr.compiled_value.as_ref(),
+                stream,
+                scope,
+                origin,
+                cancel_token,
+                tracker.as_deref_mut(),
+            )
+        {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+        if let Some(KsyValue::Expr(ref pos_expr)) = inst_attr.pos
+            && !expr_uses_ident(pos_expr, "_index")
+            && let Some(target_idx) = self.ensure_expr_deps(
+                pos_expr,
+                inst_attr.compiled_pos.as_ref(),
+                stream,
+                scope,
+                origin,
+                cancel_token,
+                tracker.as_deref_mut(),
+            )
+        {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+        if let Some(target_idx) = self.ensure_attr_body_deps(&inst_attr, stream, scope, origin, cancel_token, tracker.as_deref_mut()) {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+
+        let saved_pos = stream.pos();
+        let mut inst_copy = inst_attr.clone();
+        inst_copy.id = Some(id.to_string());
+        let eval_origin = ProgressOrigin {
+            abs_base: origin.abs_base,
+            abs_limit: origin.abs_limit,
+            emit_root_fields: false,
+        };
+        let parsed = self.parse_attr_repeated_cancellable(&inst_copy, stream, scope, true, eval_origin, cancel_token, tracker);
+        if inst_attr.pos.is_some() && inst_attr.io.is_none() && stream.pos() != saved_pos {
+            stream.set_pos(saved_pos);
+        }
+
+        if let Some(frame) = self.instance_frames.get_mut(frame_idx) {
+            frame.in_progress.remove(id);
+            frame.evaluated.insert(id.to_string());
+            frame.memoized.insert(id.to_string(), parsed.fields);
+        }
+        InstanceEvalResult::Evaluated
+    }
+
+    fn evaluate_current_frame_instances(
+        &mut self,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        substream_shift: usize,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Vec<ParsedField> {
+        let mut all_fields = Vec::new();
+        let Some(frame_idx) = self.instance_frames.len().checked_sub(1) else {
+            return all_fields;
+        };
+        let mut keys_and_attrs: Vec<(String, KsyAttr)> = self.instance_frames[frame_idx].instances.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        // Order deterministically and evaluate simple value instances (without child-field member chains) before dotted member accesses.
+        keys_and_attrs.sort_by(|(a_id, a_attr), (b_id, b_attr)| {
+            let a_dotted = a_attr.value.as_ref().is_some_and(|v| {
+                let mut idents = Vec::new();
+                collect_expr_idents(v, a_attr.compiled_value.as_ref(), &mut idents);
+                !idents.is_empty() && v.contains('.')
+            });
+            let b_dotted = b_attr.value.as_ref().is_some_and(|v| {
+                let mut idents = Vec::new();
+                collect_expr_idents(v, b_attr.compiled_value.as_ref(), &mut idents);
+                !idents.is_empty() && v.contains('.')
+            });
+            a_dotted.cmp(&b_dotted).then_with(|| a_id.cmp(b_id))
+        });
+        for is_pos_pass in [true, false] {
+            for (id, attr) in &keys_and_attrs {
+                if is_cancelled(cancel_token) {
+                    break;
+                }
+                let is_pos_inst = attr.pos.is_some();
+                if is_pos_inst != is_pos_pass {
+                    continue;
+                }
+                if attr.pos.is_none() && attr.value.is_none() {
+                    continue;
+                }
+                let eval_res = self.ensure_instance_evaluated(id, stream, scope, origin, cancel_token, tracker.as_deref_mut());
+                if matches!(eval_res, InstanceEvalResult::Deferred(_)) {
+                    continue;
+                }
+                let mut inst_fields = self.instance_frames[frame_idx].memoized.remove(id).unwrap_or_default();
+                if substream_shift > 0 && attr.io.as_deref() != Some("_root._io") {
+                    let mut inst_pending = inst_fields.iter_mut().map(|field| (field, substream_shift)).collect::<Vec<_>>();
+                    while let Some((field, base)) = inst_pending.pop() {
+                        field.offset = field.offset.saturating_add(base);
+                        for child in &mut field.children {
+                            inst_pending.push((child, base));
+                        }
+                    }
+                }
+                if origin.emit_root_fields
+                    && let Some(t) = tracker.as_deref_mut()
+                {
+                    for field in &inst_fields {
+                        t.record_root_field(field);
+                    }
+                    if !is_cancelled(cancel_token) {
+                        t.maybe_notify(origin.resolve_offset(stream.pos()));
+                    }
+                }
+                all_fields.extend(inst_fields);
+            }
+        }
+        if let Some(t) = tracker {
+            t.flush_if_pending(origin.resolve_offset(stream.pos()));
+        }
+        all_fields
+    }
+
+    fn find_field_by_rel_path_mut<'a>(fields: &'a mut [ParsedField], rel_path: &[String]) -> Option<&'a mut ParsedField> {
+        let (first, rest) = rel_path.split_first()?;
+        let target = fields.iter_mut().find(|f| f.id == *first)?;
+        if rest.is_empty() {
+            Some(target)
+        } else {
+            Self::find_field_by_rel_path_mut(&mut target.children, rest)
+        }
+    }
+
+    fn resolve_deferred_children(
+        &mut self,
+        fields: &mut [ParsedField],
+        parent_stream: &mut KaitaiStream,
+        parent_scope: TypeScope,
+        parent_caller_abs_base: usize,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+    ) {
+        let Some(frame) = self.instance_frames.last_mut() else {
+            return;
+        };
+        if frame.deferred_children.is_empty() {
+            return;
+        }
+        let deferred_list = std::mem::take(&mut frame.deferred_children);
+        let saved_id_stack = self.id_stack.clone();
+        let saved_active_io = self.active_io_prefixes.clone();
+        let saved_stream_size = self.stream_size;
+        let saved_endian = self.global_endian.clone();
+        let saved_bit_endian = self.global_bit_endian.clone();
+        let saved_encoding = self.global_encoding.clone();
+
+        for deferred in deferred_list {
+            if is_cancelled(cancel_token) {
+                break;
+            }
+            self.id_stack = deferred.child_full_stack.clone();
+            self.active_io_prefixes = deferred.saved_active_io.clone();
+            self.stream_size = deferred.child_stream_size;
+            self.set_endian(deferred.saved_child_endian.clone());
+            self.global_bit_endian = deferred.saved_child_bit_endian.clone();
+            self.global_encoding = deferred.saved_child_encoding.clone();
+
+            let mut scope_undo = ContextUndoLog::default();
+            let stack_prefix = self.id_stack.join(".");
+            for param in &deferred.evaluated_params {
+                let scoped_param = format!("{stack_prefix}.{}", param.name);
+                self.record_expr_value(&scoped_param, &param.val);
+                self.record_expr_value_with_undo(&param.name, &param.val, &mut scope_undo);
+                for (suffix, v) in &param.child_ints {
+                    if let Some(f_suf) = suffix.strip_prefix("__float__:") {
+                        self.context.insert(format!("__float__:{scoped_param}.{f_suf}"), *v);
+                        self.set_context_int_with_undo(format!("__float__:{}.{f_suf}", param.name), *v, &mut scope_undo);
+                    } else if let Some(b_suf) = suffix.strip_prefix("__bool__:") {
+                        self.context.insert(format!("__bool__:{scoped_param}.{b_suf}"), *v);
+                        self.set_context_int_with_undo(format!("__bool__:{}.{b_suf}", param.name), *v, &mut scope_undo);
+                    } else {
+                        self.context.insert(format!("{scoped_param}.{suffix}"), *v);
+                        self.set_context_int_with_undo(format!("{}.{suffix}", param.name), *v, &mut scope_undo);
+                    }
+                }
+                for (suffix, s) in &param.child_strs {
+                    self.string_context.insert(format!("{scoped_param}.{suffix}"), s.clone());
+                    self.set_context_string_with_undo(format!("{}.{suffix}", param.name), s.clone(), &mut scope_undo);
+                }
+                for (suffix, b) in &param.child_bytes {
+                    self.byte_arrays.insert(format!("{scoped_param}.{suffix}"), b.clone());
+                    self.set_context_bytes_with_undo(format!("{}.{suffix}", param.name), b.clone(), &mut scope_undo);
+                }
+            }
+
+            let temp_type = KsyType {
+                meta: deferred.child_meta.clone(),
+                params: Vec::new(),
+                seq: Vec::new(),
+                types: deferred.child_types.clone(),
+                instances: deferred.instances.clone(),
+                enums: deferred.child_enums.clone(),
+            };
+            self.bind_scoped_enums_with_undo("", &temp_type, &mut scope_undo);
+            let child_scope = parent_scope.child(&temp_type.types, &temp_type.enums);
+            let eval_origin = ProgressOrigin {
+                abs_base: deferred.stream_abs_base,
+                abs_limit: None,
+                emit_root_fields: false,
+            };
+
+            let deferred_set: std::collections::HashSet<String> = deferred.deferred_ids.iter().cloned().collect();
+            let mut temp_frame = InstanceFrame::new(self.id_stack.len(), &deferred.instances, eval_origin);
+            temp_frame.seq_finished = true;
+            for key in deferred.instances.keys() {
+                if !deferred_set.contains(key) {
+                    temp_frame.evaluated.insert(key.clone());
+                }
+            }
+            self.instance_frames.push(temp_frame);
+
+            let mut evaluated_fields = Vec::new();
+            if let Some(ref bytes) = deferred.substream_bytes {
+                let mut sub_stream = KaitaiStream::new_with_root(bytes, parent_stream.root_data());
+                sub_stream.set_pos(deferred.saved_stream_pos);
+                let shift = deferred.stream_abs_base.saturating_sub(parent_caller_abs_base);
+                for is_pos_pass in [true, false] {
+                    for id in &deferred.deferred_ids {
+                        if let Some(attr) = deferred.instances.get(id) {
+                            let is_pos_inst = attr.pos.is_some();
+                            if is_pos_inst != is_pos_pass || (attr.pos.is_none() && attr.value.is_none()) {
+                                continue;
+                            }
+                            self.ensure_instance_evaluated(id, &mut sub_stream, child_scope, eval_origin, cancel_token, None);
+                            if let Some(cur_frame) = self.instance_frames.last_mut()
+                                && let Some(mut inst_fields) = cur_frame.memoized.remove(id)
+                            {
+                                if shift > 0 && attr.io.as_deref() != Some("_root._io") {
+                                    let mut pending = inst_fields.iter_mut().map(|f| (f, shift)).collect::<Vec<_>>();
+                                    while let Some((field, base)) = pending.pop() {
+                                        field.offset = field.offset.saturating_add(base);
+                                        for child in &mut field.children {
+                                            pending.push((child, base));
+                                        }
+                                    }
+                                }
+                                evaluated_fields.extend(inst_fields);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let parent_saved_pos = parent_stream.pos();
+                parent_stream.set_pos(deferred.saved_stream_pos);
+                let shift = deferred.stream_abs_base.saturating_sub(parent_caller_abs_base);
+                for is_pos_pass in [true, false] {
+                    for id in &deferred.deferred_ids {
+                        if let Some(attr) = deferred.instances.get(id) {
+                            let is_pos_inst = attr.pos.is_some();
+                            if is_pos_inst != is_pos_pass || (attr.pos.is_none() && attr.value.is_none()) {
+                                continue;
+                            }
+                            self.ensure_instance_evaluated(id, parent_stream, child_scope, eval_origin, cancel_token, None);
+                            if let Some(cur_frame) = self.instance_frames.last_mut()
+                                && let Some(mut inst_fields) = cur_frame.memoized.remove(id)
+                            {
+                                if shift > 0 && attr.io.as_deref() != Some("_root._io") {
+                                    let mut pending = inst_fields.iter_mut().map(|f| (f, shift)).collect::<Vec<_>>();
+                                    while let Some((field, base)) = pending.pop() {
+                                        field.offset = field.offset.saturating_add(base);
+                                        for child in &mut field.children {
+                                            pending.push((child, base));
+                                        }
+                                    }
+                                }
+                                evaluated_fields.extend(inst_fields);
+                            }
+                        }
+                    }
+                }
+                parent_stream.set_pos(parent_saved_pos);
+            }
+
+            self.instance_frames.pop();
+            self.restore_scope_bindings(scope_undo);
+
+            if let Some(target_field) = Self::find_field_by_rel_path_mut(fields, &deferred.rel_path) {
+                target_field.children.extend(evaluated_fields);
+            }
+        }
+
+        self.set_endian(saved_endian);
+        self.global_bit_endian = saved_bit_endian;
+        self.global_encoding = saved_encoding;
+        self.stream_size = saved_stream_size;
+        self.active_io_prefixes = saved_active_io;
+        self.id_stack = saved_id_stack;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -612,6 +1100,7 @@ impl KaitaiInterpreter {
         // Handle value instances (computed fields, no stream reading)
         if let Some(value_expr) = &attr.value {
             if let Some(cond) = &attr.condition {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
                 let ctx = self.make_eval_ctx(stream);
                 let cond_holds = if let Some(ref ast) = attr.compiled_condition {
                     ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -625,6 +1114,15 @@ impl KaitaiInterpreter {
                     };
                 }
             }
+            let _ = self.ensure_expr_deps(
+                value_expr,
+                attr.compiled_value.as_ref(),
+                stream,
+                scope,
+                origin,
+                cancel_token,
+                tracker.as_deref_mut(),
+            );
             let ctx = self.make_eval_ctx(stream);
             let rich_val = if let Some(ref ast) = attr.compiled_value {
                 ExprEvaluator::eval_ast_rich(ast, &ctx)
@@ -702,6 +1200,7 @@ impl KaitaiInterpreter {
             if let Some(cond) = &attr.condition
                 && !cond_uses_index
             {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
                 let ctx = self.make_eval_ctx(stream);
                 let cond_holds = if let Some(ref ast) = attr.compiled_condition {
                     ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -724,16 +1223,26 @@ impl KaitaiInterpreter {
             );
             let mut adjusted_attr = None;
             let mut saved_pos_before_repeat = None;
-            if attr.pos.is_some()
-                && !pos_uses_index
-                && let Some(target_pos) = self.resolve_pos(attr, stream)
-            {
-                saved_pos_before_repeat = Some(stream.pos());
-                stream.set_pos(u64::try_from(target_pos).unwrap_or(u64::MAX));
-                let mut cloned = attr.clone();
-                cloned.pos = None;
-                cloned.compiled_pos = None;
-                adjusted_attr = Some(cloned);
+            if attr.pos.is_some() && !pos_uses_index {
+                if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                    let _ = self.ensure_expr_deps(
+                        pos_expr,
+                        attr.compiled_pos.as_ref(),
+                        stream,
+                        scope,
+                        origin,
+                        cancel_token,
+                        tracker.as_deref_mut(),
+                    );
+                }
+                if let Some(target_pos) = self.resolve_pos(attr, stream) {
+                    saved_pos_before_repeat = Some(stream.pos());
+                    stream.set_pos(u64::try_from(target_pos).unwrap_or(u64::MAX));
+                    let mut cloned = attr.clone();
+                    cloned.pos = None;
+                    cloned.compiled_pos = None;
+                    adjusted_attr = Some(cloned);
+                }
             }
             if attr.condition.is_some() && !cond_uses_index {
                 let cloned = adjusted_attr.get_or_insert_with(|| attr.clone());
@@ -749,6 +1258,15 @@ impl KaitaiInterpreter {
             match repeat.as_str() {
                 "expr" => {
                     if let Some(expr) = &loop_attr.repeat_expr {
+                        let _ = self.ensure_expr_deps(
+                            expr,
+                            loop_attr.compiled_repeat_expr.as_ref(),
+                            stream,
+                            scope,
+                            origin,
+                            cancel_token,
+                            tracker.as_deref_mut(),
+                        );
                         let count = if let Some(ref ast) = loop_attr.compiled_repeat_expr {
                             self.resolve_count_ast(ast, stream)
                         } else {
@@ -885,6 +1403,15 @@ impl KaitaiInterpreter {
                                     if is_cancelled(cancel_token) {
                                         break;
                                     }
+                                    let _ = self.ensure_expr_deps(
+                                        until,
+                                        loop_attr.compiled_repeat_until.as_ref(),
+                                        stream,
+                                        scope,
+                                        origin,
+                                        cancel_token,
+                                        tracker.as_deref_mut(),
+                                    );
                                     let ctx = self.make_eval_ctx(stream);
                                     let until_holds = if let Some(ref ast) = loop_attr.compiled_repeat_until {
                                         ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -1027,7 +1554,7 @@ impl KaitaiInterpreter {
         is_instance: bool,
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
-        tracker: Option<&mut ProgressTracker<'_>>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
     ) -> AttrOnceOutcome {
         if is_cancelled(cancel_token) || self.check_recursion_limit(stream) {
             return AttrOnceOutcome::Failed;
@@ -1060,6 +1587,7 @@ impl KaitaiInterpreter {
 
         // Condition check
         if let Some(cond) = &attr.condition {
+            let _ = self.ensure_attr_condition_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
             let ctx = self.make_eval_ctx(stream);
             let cond_holds = if let Some(ref ast) = attr.compiled_condition {
                 ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -1088,6 +1616,17 @@ impl KaitaiInterpreter {
         }
 
         let old_pos = if attr.pos.is_some() {
+            if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                let _ = self.ensure_expr_deps(
+                    pos_expr,
+                    attr.compiled_pos.as_ref(),
+                    stream,
+                    scope,
+                    progress_origin,
+                    cancel_token,
+                    tracker.as_deref_mut(),
+                );
+            }
             let Some(target_pos) = self.resolve_pos(attr, stream) else {
                 return AttrOnceOutcome::Failed;
             };
@@ -1099,6 +1638,8 @@ impl KaitaiInterpreter {
         };
         let mut start_offset = stream.pos() as usize;
         let mut switch_null = false;
+
+        let _ = self.ensure_attr_body_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
 
         let parsed = (|| -> Option<ParsedField> {
             let is_little = self.global_endian == "le";
@@ -1646,6 +2187,7 @@ impl KaitaiInterpreter {
     }
 }
 
+#[derive(Clone)]
 struct EvaluatedParam {
     name: String,
     val: crate::core::structure::expression::ExprValue,
@@ -1668,7 +2210,7 @@ impl KaitaiInterpreter {
         scope: TypeScope,
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
-        tracker: Option<&mut ProgressTracker<'_>>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
     ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
         if is_cancelled(cancel_token) {
             return None;
@@ -1706,6 +2248,7 @@ impl KaitaiInterpreter {
         let mut evaluated_params = Vec::new();
         for (i, param) in type_def.params.iter().enumerate() {
             if let Some(arg_expr) = type_args.get(i) {
+                let _ = self.ensure_expr_deps(arg_expr, None, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
                 let ctx = self.make_eval_ctx(stream);
                 let rich_val = ExprEvaluator::evaluate_rich(arg_expr, &ctx);
 
@@ -1842,6 +2385,11 @@ impl KaitaiInterpreter {
         // Bind evaluated parameters in callee's scope, tracking unqualified bindings for restoration
         let mut scope_undo = ContextUndoLog::default();
         let stack_prefix = self.id_stack.join(".");
+        let evaluated_params_for_defer = if type_def.instances.is_empty() {
+            Vec::new()
+        } else {
+            evaluated_params.clone()
+        };
         for param in evaluated_params {
             let EvaluatedParam {
                 name: param_id,
@@ -1875,6 +2423,11 @@ impl KaitaiInterpreter {
             }
         }
 
+        let nested_scope = scope.child(&type_def.types, &type_def.enums);
+        self.bind_scoped_enums_with_undo("", type_def, &mut scope_undo);
+        self.instance_frames
+            .push(InstanceFrame::new(self.id_stack.len(), &type_def.instances, progress_origin));
+
         // Save and apply subtype-level meta (endian, bit-endian, encoding)
         let saved_endian = self.global_endian.clone();
         let saved_bit_endian = self.global_bit_endian.clone();
@@ -1886,11 +2439,8 @@ impl KaitaiInterpreter {
             if sub_meta.encoding.is_some() {
                 self.global_encoding = sub_meta.encoding.clone();
             }
-            self.update_endian_from_meta(sub_meta, stream);
+            self.update_endian_from_meta(sub_meta, stream, nested_scope, progress_origin, cancel_token);
         }
-
-        let nested_scope = scope.child(&type_def.types, &type_def.enums);
-        self.bind_scoped_enums_with_undo("", type_def, &mut scope_undo);
 
         let term_opt = Self::attr_terminator(attr);
         let pad_opt = Self::attr_pad_right(attr);
@@ -1952,31 +2502,11 @@ impl KaitaiInterpreter {
                     abs_limit: child_limit,
                     emit_root_fields: false,
                 };
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.origin = child_origin;
+                }
 
                 let mut fields = Vec::new();
-
-                // Pre-evaluate pos-based instances before seq (e.g. byte0 at pos: ofs)
-                let errors_before_sub = self.errors.borrow().len();
-                let saved_sub_pos = sub_stream.pos();
-                let sub_blocked = compute_preeval_blocked_ids(&type_def.seq, &type_def.instances, nested_scope, false);
-                for (id, inst_attr) in &type_def.instances {
-                    if is_cancelled(cancel_token) {
-                        break;
-                    }
-                    if can_preeval_pos_instance_with_blocked(inst_attr, &sub_blocked, nested_scope, false) {
-                        let mut inst_copy = inst_attr.clone();
-                        inst_copy.id = Some(id.clone());
-                        self.parse_attr_repeated_cancellable(&inst_copy, &mut sub_stream, nested_scope, true, child_origin, cancel_token, None);
-                    }
-                }
-                sub_stream.set_pos(saved_sub_pos);
-                self.errors.borrow_mut().truncate(errors_before_sub);
-
-                // Pre-evaluate value instances without recording errors (in case seq sizes depend on them)
-                if !is_cancelled(cancel_token) {
-                    self.evaluate_value_instances_silent(&type_def.instances, &sub_stream);
-                }
-
                 for nested_attr in &type_def.seq {
                     if is_cancelled(cancel_token) {
                         break;
@@ -2001,9 +2531,8 @@ impl KaitaiInterpreter {
                         break;
                     }
                     if let Some(ref sub_meta) = type_def.meta {
-                        self.update_endian_from_meta(sub_meta, &sub_stream);
+                        self.update_endian_from_meta(sub_meta, &mut sub_stream, nested_scope, child_origin, cancel_token);
                     }
-                    self.evaluate_value_instances_silent(&type_def.instances, &sub_stream);
                 }
 
                 // Adjust seq offsets from substream-relative to absolute file offsets
@@ -2015,49 +2544,51 @@ impl KaitaiInterpreter {
                     }
                 }
 
-                // Evaluate instances after seq: first pos instances, then refresh value instances, then emit value instances
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.seq_finished = true;
+                }
+
+                // Evaluate instances after seq lazily with memoization
                 if !is_cancelled(cancel_token) {
-                    for is_pos_pass in [true, false] {
-                        if is_cancelled(cancel_token) {
-                            break;
-                        }
-                        if !is_pos_pass {
-                            self.evaluate_value_instances_silent(&type_def.instances, &sub_stream);
-                        }
-                        for (id, inst_attr) in &type_def.instances {
-                            if is_cancelled(cancel_token) {
-                                break;
-                            }
-                            let is_pos_inst = inst_attr.pos.is_some();
-                            if is_pos_inst != is_pos_pass {
-                                continue;
-                            }
-                            if inst_attr.pos.is_some() || inst_attr.value.is_some() {
-                                let mut inst_copy = inst_attr.clone();
-                                inst_copy.id = Some(id.clone());
-                                let mut inst_fields = self
-                                    .parse_attr_repeated_cancellable(
-                                        &inst_copy,
-                                        &mut sub_stream,
-                                        nested_scope,
-                                        true,
-                                        child_origin,
-                                        cancel_token,
-                                        tracker.as_deref_mut(),
-                                    )
-                                    .fields;
-                                if inst_attr.io.as_deref() != Some("_root._io") {
-                                    let mut inst_pending = inst_fields.iter_mut().map(|field| (field, start_offset)).collect::<Vec<_>>();
-                                    while let Some((field, base)) = inst_pending.pop() {
-                                        field.offset = field.offset.saturating_add(base);
-                                        for child in &mut field.children {
-                                            inst_pending.push((child, base));
-                                        }
-                                    }
-                                }
-                                fields.extend(inst_fields);
-                            }
-                        }
+                    let inst_fields =
+                        self.evaluate_current_frame_instances(&mut sub_stream, nested_scope, child_origin, start_offset, cancel_token, tracker.as_deref_mut());
+                    fields.extend(inst_fields);
+                    self.resolve_deferred_children(&mut fields, &mut sub_stream, nested_scope, progress_origin.abs_base, cancel_token);
+                }
+
+                if !is_cancelled(cancel_token)
+                    && let Some(frame) = self.instance_frames.last_mut()
+                    && !frame.deferred_targets.is_empty()
+                {
+                    let targets = std::mem::take(&mut frame.deferred_targets);
+                    let mut grouped: HashMap<usize, Vec<String>> = HashMap::new();
+                    for (id, anc_idx) in targets {
+                        grouped.entry(anc_idx).or_default().push(id);
+                    }
+                    let substream_bytes = Some(sub_stream.raw_bytes().to_vec());
+                    let saved_pos = sub_stream.pos();
+                    let active_io = self.active_io_prefixes.clone();
+                    let stream_sz = self.stream_size;
+                    for (anc_idx, ids) in grouped {
+                        let rel_path = self.id_stack[self.instance_frames[anc_idx].stack_len..].to_vec();
+                        self.instance_frames[anc_idx].deferred_children.push(DeferredChildInstance {
+                            rel_path,
+                            child_full_stack: self.id_stack.clone(),
+                            child_types: type_def.types.clone(),
+                            child_enums: type_def.enums.clone(),
+                            instances: type_def.instances.clone(),
+                            deferred_ids: ids,
+                            child_meta: type_def.meta.clone(),
+                            evaluated_params: evaluated_params_for_defer.clone(),
+                            child_stream_size: stream_sz,
+                            saved_active_io: active_io.clone(),
+                            substream_bytes: substream_bytes.clone(),
+                            stream_abs_base: child_origin.abs_base,
+                            saved_stream_pos: saved_pos,
+                            saved_child_endian: self.global_endian.clone(),
+                            saved_child_bit_endian: self.global_bit_endian.clone(),
+                            saved_child_encoding: self.global_encoding.clone(),
+                        });
                     }
                 }
 
@@ -2071,27 +2602,8 @@ impl KaitaiInterpreter {
                     emit_root_fields: false,
                     ..progress_origin
                 };
-
-                // Pre-evaluate pos-based instances before seq
-                let errors_before = self.errors.borrow().len();
-                let saved_pos = stream.pos();
-                let sub_blocked = compute_preeval_blocked_ids(&type_def.seq, &type_def.instances, nested_scope, false);
-                for (id, inst_attr) in &type_def.instances {
-                    if is_cancelled(cancel_token) {
-                        break;
-                    }
-                    if can_preeval_pos_instance_with_blocked(inst_attr, &sub_blocked, nested_scope, false) {
-                        let mut inst_copy = inst_attr.clone();
-                        inst_copy.id = Some(id.clone());
-                        self.parse_attr_repeated_cancellable(&inst_copy, stream, nested_scope, true, child_origin, cancel_token, None);
-                    }
-                }
-                stream.set_pos(saved_pos);
-                self.errors.borrow_mut().truncate(errors_before);
-
-                // Pre-evaluate value instances without recording errors (in case seq sizes depend on them)
-                if !is_cancelled(cancel_token) {
-                    self.evaluate_value_instances_silent(&type_def.instances, stream);
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.origin = child_origin;
                 }
 
                 let mut fields = Vec::new();
@@ -2112,52 +2624,62 @@ impl KaitaiInterpreter {
                         break;
                     }
                     if let Some(ref sub_meta) = type_def.meta {
-                        self.update_endian_from_meta(sub_meta, stream);
+                        self.update_endian_from_meta(sub_meta, stream, nested_scope, child_origin, cancel_token);
                     }
-                    self.evaluate_value_instances_silent(&type_def.instances, stream);
                 }
 
-                // Evaluate instances after seq: first pos instances, then refresh value instances, then emit value instances
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.seq_finished = true;
+                }
+
+                // Evaluate instances after seq lazily with memoization
                 if !is_cancelled(cancel_token) {
-                    for is_pos_pass in [true, false] {
-                        if is_cancelled(cancel_token) {
-                            break;
-                        }
-                        if !is_pos_pass {
-                            self.evaluate_value_instances_silent(&type_def.instances, stream);
-                        }
-                        for (id, inst_attr) in &type_def.instances {
-                            if is_cancelled(cancel_token) {
-                                break;
-                            }
-                            let is_pos_inst = inst_attr.pos.is_some();
-                            if is_pos_inst != is_pos_pass {
-                                continue;
-                            }
-                            if inst_attr.pos.is_some() || inst_attr.value.is_some() {
-                                let mut inst_copy = inst_attr.clone();
-                                inst_copy.id = Some(id.clone());
-                                fields.extend(
-                                    self.parse_attr_repeated_cancellable(
-                                        &inst_copy,
-                                        stream,
-                                        nested_scope,
-                                        true,
-                                        child_origin,
-                                        cancel_token,
-                                        tracker.as_deref_mut(),
-                                    )
-                                    .fields,
-                                );
-                            }
-                        }
+                    let inst_fields = self.evaluate_current_frame_instances(stream, nested_scope, child_origin, 0, cancel_token, tracker.as_deref_mut());
+                    fields.extend(inst_fields);
+                    self.resolve_deferred_children(&mut fields, stream, nested_scope, progress_origin.abs_base, cancel_token);
+                }
+
+                if !is_cancelled(cancel_token)
+                    && let Some(frame) = self.instance_frames.last_mut()
+                    && !frame.deferred_targets.is_empty()
+                {
+                    let targets = std::mem::take(&mut frame.deferred_targets);
+                    let mut grouped: HashMap<usize, Vec<String>> = HashMap::new();
+                    for (id, anc_idx) in targets {
+                        grouped.entry(anc_idx).or_default().push(id);
+                    }
+                    let saved_pos = stream.pos();
+                    let active_io = self.active_io_prefixes.clone();
+                    let stream_sz = self.stream_size;
+                    for (anc_idx, ids) in grouped {
+                        let rel_path = self.id_stack[self.instance_frames[anc_idx].stack_len..].to_vec();
+                        self.instance_frames[anc_idx].deferred_children.push(DeferredChildInstance {
+                            rel_path,
+                            child_full_stack: self.id_stack.clone(),
+                            child_types: type_def.types.clone(),
+                            child_enums: type_def.enums.clone(),
+                            instances: type_def.instances.clone(),
+                            deferred_ids: ids,
+                            child_meta: type_def.meta.clone(),
+                            evaluated_params: evaluated_params_for_defer.clone(),
+                            child_stream_size: stream_sz,
+                            saved_active_io: active_io.clone(),
+                            substream_bytes: None,
+                            stream_abs_base: progress_origin.abs_base,
+                            saved_stream_pos: saved_pos,
+                            saved_child_endian: self.global_endian.clone(),
+                            saved_child_bit_endian: self.global_bit_endian.clone(),
+                            saved_child_encoding: self.global_encoding.clone(),
+                        });
                     }
                 }
+
                 self.record_io_state(&stack_prefix, stream);
                 Some(fields)
             }
         })();
 
+        self.instance_frames.pop();
         self.stream_size = saved_stream_size;
         self.active_io_prefixes = saved_active_io;
         self.restore_scope_bindings(scope_undo);

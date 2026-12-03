@@ -35,6 +35,10 @@ impl<'a> KaitaiStream<'a> {
         self.root_data
     }
 
+    pub fn raw_bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     pub fn pos(&self) -> u64 {
         self.pos as u64
     }

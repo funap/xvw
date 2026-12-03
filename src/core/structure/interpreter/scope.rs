@@ -1,7 +1,7 @@
 use super::progress::ArrayRunningMinMax;
 use super::{KaitaiInterpreter, MAX_RECURSION, normalize_enum};
 use crate::core::structure::definition::*;
-use crate::core::structure::expression::{EvalContext, ExprAST, ExprEvaluator};
+use crate::core::structure::expression::EvalContext;
 use crate::core::structure::stream::*;
 use crate::core::structure::types::{FieldValue, ParseError, ParsedField};
 use std::collections::HashMap;
@@ -605,55 +605,6 @@ impl KaitaiInterpreter {
                 ArrayRunningMinMax::Floats { min, max } => {
                     self.context.insert(format!("__float__:{prefix}.min"), min.to_bits() as i64);
                     self.context.insert(format!("__float__:{prefix}.max"), max.to_bits() as i64);
-                }
-            }
-        }
-    }
-
-    pub(super) fn evaluate_value_instances_silent(&mut self, instances: &HashMap<String, KsyAttr>, stream: &KaitaiStream) {
-        let passes = instances.len().clamp(1, 6);
-        for _ in 0..passes {
-            for (id, inst_attr) in instances {
-                if inst_attr.value.is_some() && inst_attr.pos.is_none() {
-                    let full_id = if self.id_stack.is_empty() {
-                        id.clone()
-                    } else {
-                        format!("{}.{}", self.id_stack.join("."), id)
-                    };
-                    if let Some(ref cond) = inst_attr.condition {
-                        let ctx = self.make_eval_ctx_silent(stream);
-                        let cond_holds = if let Some(ref ast) = inst_attr.compiled_condition {
-                            ExprEvaluator::eval_ast_bool(ast, &ctx)
-                        } else {
-                            ExprEvaluator::eval_bool(cond, &ctx)
-                        };
-                        if !cond_holds {
-                            self.record_expr_value(&full_id, &crate::core::structure::expression::ExprValue::Null);
-                            continue;
-                        }
-                    }
-                    let (rich_val, inferred_enum) = {
-                        let ctx = self.make_eval_ctx_silent(stream);
-                        if let Some(ref ast) = inst_attr.compiled_value {
-                            (
-                                ExprEvaluator::eval_ast_rich(ast, &ctx),
-                                inst_attr.enum_ref.clone().or_else(|| ast.infer_enum_ref(&ctx)),
-                            )
-                        } else if let Some(ref val_expr) = inst_attr.value {
-                            let val = ExprEvaluator::evaluate_rich(val_expr, &ctx);
-                            let ename = inst_attr
-                                .enum_ref
-                                .clone()
-                                .or_else(|| ExprAST::compile(val_expr).and_then(|ast| ast.infer_enum_ref(&ctx)));
-                            (val, ename)
-                        } else {
-                            continue;
-                        }
-                    };
-                    self.record_expr_value(&full_id, &rich_val);
-                    if let Some(ename) = inferred_enum {
-                        self.string_context.insert(format!("__enum_type__:{full_id}"), ename);
-                    }
                 }
             }
         }
