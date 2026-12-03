@@ -8,8 +8,20 @@ use crate::core::structure::types::{FieldValue, ParseError};
 impl KaitaiInterpreter {
     pub(super) fn resolve_enum_label(&self, attr: &KsyAttr, value: &FieldValue, scope: TypeScope) -> Option<String> {
         let enum_name = attr.enum_ref.as_ref()?;
-        let key = value.to_i64().to_string();
-        if let Some(enum_def) = scope.get_enum(enum_name).or_else(|| self.ksy.enums.get(enum_name))
+        self.resolve_enum_label_by_name(enum_name, value, scope)
+    }
+
+    pub(super) fn resolve_enum_label_by_name(&self, enum_name: &str, value: &FieldValue, scope: TypeScope) -> Option<String> {
+        let key = match value {
+            FieldValue::U64(u) => u.to_string(),
+            _ => value.to_i64().to_string(),
+        };
+        let lookup_name = if !self.ksy.meta.id.is_empty() {
+            enum_name.strip_prefix(&format!("{}::", self.ksy.meta.id)).unwrap_or(enum_name)
+        } else {
+            enum_name
+        };
+        if let Some(enum_def) = scope.get_enum(lookup_name).or_else(|| self.ksy.enums.get(lookup_name))
             && let Some(val) = enum_def.get(&key)
         {
             return match val {
@@ -18,7 +30,7 @@ impl KaitaiInterpreter {
                 _ => None,
             };
         }
-        if let Some(norm_map) = self.all_enums.get(enum_name) {
+        if let Some(norm_map) = self.all_enums.get(enum_name).or_else(|| self.all_enums.get(lookup_name)) {
             return norm_map.get(&key).cloned();
         }
         None
@@ -204,7 +216,34 @@ impl KaitaiInterpreter {
         }
     }
 
+    fn eval_bytes_bound(&self, bound: &serde_yaml::Value, stream: &KaitaiStream) -> Option<Vec<u8>> {
+        if let Some(seq) = bound.as_sequence() {
+            let mut out = Vec::with_capacity(seq.len());
+            for item in seq {
+                if let Some(n) = item.as_i64() {
+                    out.push(n as u8);
+                } else if let Some(u) = item.as_u64() {
+                    out.push(u as u8);
+                } else {
+                    let s = item.as_str()?;
+                    out.extend_from_slice(s.as_bytes());
+                }
+            }
+            return Some(out);
+        }
+        if let Some(s) = bound.as_str() {
+            let ctx = self.make_eval_ctx_silent(stream);
+            return ExprEvaluator::evaluate_rich(s, &ctx).as_bytes();
+        }
+        None
+    }
+
     fn check_val_min(&self, min_val: &serde_yaml::Value, actual: &FieldValue, stream: &KaitaiStream) -> bool {
+        if let FieldValue::Bytes(actual_b) = actual
+            && let Some(min_b) = self.eval_bytes_bound(min_val, stream)
+        {
+            return actual_b.as_slice() >= min_b.as_slice();
+        }
         if let FieldValue::F32(f) = actual
             && let Some(min_f) = min_val.as_f64()
         {
@@ -216,7 +255,16 @@ impl KaitaiInterpreter {
             return *f >= min_f;
         }
         if let Some(min_n) = min_val.as_i64() {
+            if let FieldValue::U64(actual_u) = actual {
+                return min_n < 0 || *actual_u >= min_n as u64;
+            }
             return actual.to_i64() >= min_n;
+        }
+        if let Some(min_u) = min_val.as_u64() {
+            if let FieldValue::U64(actual_u) = actual {
+                return *actual_u >= min_u;
+            }
+            return (actual.to_i64() as i128) >= (min_u as i128);
         }
         if let Some(s) = min_val.as_str() {
             let ctx = self.make_eval_ctx_silent(stream);
@@ -224,12 +272,20 @@ impl KaitaiInterpreter {
             if let (FieldValue::String(actual_s), crate::core::structure::expression::ExprValue::Str(min_s)) = (actual, &eval_val) {
                 return actual_s >= min_s;
             }
-            return actual.to_i64() >= eval_val.to_i64();
+            if let FieldValue::U64(actual_u) = actual {
+                return (*actual_u as i128) >= eval_val.to_i128();
+            }
+            return (actual.to_i64() as i128) >= eval_val.to_i128();
         }
         true
     }
 
     fn check_val_max(&self, max_val: &serde_yaml::Value, actual: &FieldValue, stream: &KaitaiStream) -> bool {
+        if let FieldValue::Bytes(actual_b) = actual
+            && let Some(max_b) = self.eval_bytes_bound(max_val, stream)
+        {
+            return actual_b.as_slice() <= max_b.as_slice();
+        }
         if let FieldValue::F32(f) = actual
             && let Some(max_f) = max_val.as_f64()
         {
@@ -241,7 +297,16 @@ impl KaitaiInterpreter {
             return *f <= max_f;
         }
         if let Some(max_n) = max_val.as_i64() {
+            if let FieldValue::U64(actual_u) = actual {
+                return max_n >= 0 && *actual_u <= max_n as u64;
+            }
             return actual.to_i64() <= max_n;
+        }
+        if let Some(max_u) = max_val.as_u64() {
+            if let FieldValue::U64(actual_u) = actual {
+                return *actual_u <= max_u;
+            }
+            return (actual.to_i64() as i128) <= (max_u as i128);
         }
         if let Some(s) = max_val.as_str() {
             let ctx = self.make_eval_ctx_silent(stream);
@@ -249,7 +314,10 @@ impl KaitaiInterpreter {
             if let (FieldValue::String(actual_s), crate::core::structure::expression::ExprValue::Str(max_s)) = (actual, &eval_val) {
                 return actual_s <= max_s;
             }
-            return actual.to_i64() <= eval_val.to_i64();
+            if let FieldValue::U64(actual_u) = actual {
+                return (*actual_u as i128) <= eval_val.to_i128();
+            }
+            return (actual.to_i64() as i128) <= eval_val.to_i128();
         }
         true
     }

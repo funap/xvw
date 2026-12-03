@@ -35,6 +35,10 @@ impl<'a> KaitaiStream<'a> {
         self.root_data
     }
 
+    pub fn raw_bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     pub fn pos(&self) -> u64 {
         self.pos as u64
     }
@@ -46,6 +50,18 @@ impl<'a> KaitaiStream<'a> {
 
     pub fn is_eof(&self) -> bool {
         self.pos >= self.data.len() && self.bits_left == 0
+    }
+
+    pub fn bits_left(&self) -> usize {
+        self.bits_left
+    }
+
+    pub fn bit_pos(&self) -> u64 {
+        (self.pos as u64).saturating_mul(8).saturating_sub(self.bits_left as u64)
+    }
+
+    pub fn current_bit_byte_offset(&self) -> usize {
+        self.pos.saturating_sub(self.bits_left.div_ceil(8))
     }
 
     pub fn size(&self) -> u64 {
@@ -316,6 +332,29 @@ impl<'a> KaitaiStream<'a> {
 
         let rem = &self.data[self.pos..];
         if let Some(idx) = rem.windows(unit_size).position(|w| w == terminator) {
+            let result_len = if include { idx + unit_size } else { idx };
+            let result = rem[..result_len].to_vec();
+            self.pos += if consume { idx + unit_size } else { idx };
+            Some(result)
+        } else if eos_error {
+            None
+        } else {
+            let result = rem.to_vec();
+            self.pos = self.data.len();
+            Some(result)
+        }
+    }
+
+    pub fn read_bytes_term_multi_aligned(&mut self, terminator: &[u8], include: bool, consume: bool, eos_error: bool) -> Option<Vec<u8>> {
+        self.align_to_byte();
+        let unit_size = terminator.len();
+        if unit_size == 0 {
+            return Some(Vec::new());
+        }
+
+        let rem = &self.data[self.pos..];
+        if let Some(chunk_idx) = rem.chunks_exact(unit_size).position(|c| c == terminator) {
+            let idx = chunk_idx * unit_size;
             let result_len = if include { idx + unit_size } else { idx };
             let result = rem[..result_len].to_vec();
             self.pos += if consume { idx + unit_size } else { idx };

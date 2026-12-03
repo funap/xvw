@@ -166,6 +166,59 @@ impl ParseUpdateMailbox {
     }
 }
 
+/// Errors returned while loading a `.ksy` structure definition from disk.
+pub enum KsyLoadError {
+    Read(std::io::Error),
+    Parse(serde_yaml::Error),
+}
+
+fn find_disk_import_file(base_dir: &std::path::Path, import_key: &str) -> Option<std::path::PathBuf> {
+    if let Some(rel_abs) = import_key.strip_prefix('/') {
+        let rel_file = format!("{rel_abs}.ksy");
+        for anc in base_dir.ancestors() {
+            let direct = anc.join(&rel_file);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let ks_path = anc.join("ks_path").join(&rel_file);
+            if ks_path.is_file() {
+                return Some(ks_path);
+            }
+        }
+        None
+    } else {
+        let candidate = base_dir.join(format!("{import_key}.ksy"));
+        candidate.is_file().then_some(candidate)
+    }
+}
+
+fn resolve_ksy_disk_imports(ksy: &mut KsyDefinition, root_path: &std::path::Path) -> Result<(), String> {
+    let base_dir = root_path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    ksy.resolve_imports_with(|import_key| {
+        let target =
+            find_disk_import_file(base_dir, import_key).ok_or_else(|| format!("Imported KSY '{import_key}' not found relative to {}", base_dir.display()))?;
+        let text = std::fs::read_to_string(&target).map_err(|e| format!("Failed to read {}: {e}", target.display()))?;
+        serde_yaml::from_str::<KsyDefinition>(&text).map_err(|e| format!("Failed to parse {}: {e}", target.display()))
+    })
+}
+
+/// Loads a `.ksy` file from `path` and strictly resolves all declared `meta.imports`.
+#[allow(dead_code)]
+pub fn load_ksy_from_path_with_imports(path: &std::path::Path) -> Result<KsyDefinition, String> {
+    let contents = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let mut ksy = serde_yaml::from_str::<KsyDefinition>(&contents).map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
+    resolve_ksy_disk_imports(&mut ksy, path)?;
+    Ok(ksy)
+}
+
+/// Loads a `.ksy` file for UI presentation, resolving companion imports on disk best-effort.
+pub fn load_ksy_for_ui(path: &std::path::Path) -> Result<KsyDefinition, KsyLoadError> {
+    let contents = std::fs::read_to_string(path).map_err(KsyLoadError::Read)?;
+    let mut ksy = serde_yaml::from_str::<KsyDefinition>(&contents).map_err(KsyLoadError::Parse)?;
+    let _ = resolve_ksy_disk_imports(&mut ksy, path);
+    Ok(ksy)
+}
+
 /// Service managing asynchronous structure parsing, progress streaming,
 /// and background object lifecycle management.
 #[derive(Debug, Clone, Default)]
@@ -378,5 +431,39 @@ mod tests {
         let service = StructureService::new();
         let _cloned = service.clone();
         assert_eq!(format!("{service:?}"), "StructureService");
+    }
+
+    #[test]
+    fn test_load_ksy_from_path_with_imports() {
+        let unique = format!(
+            "xvw_ksy_import_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root_dir = std::env::temp_dir().join(unique);
+        let common_dir = root_dir.join("common");
+        let sub_dir = root_dir.join("formats");
+        std::fs::create_dir_all(&common_dir).unwrap();
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        std::fs::write(common_dir.join("item.ksy"), "meta:\n  id: item\nseq:\n  - id: v\n    type: u1\n").unwrap();
+        std::fs::write(sub_dir.join("rel.ksy"), "meta:\n  id: rel\nseq:\n  - id: x\n    type: u1\n").unwrap();
+        let main_path = sub_dir.join("main.ksy");
+        std::fs::write(
+            &main_path,
+            "meta:\n  id: main\n  imports:\n    - rel\n    - /common/item\nseq:\n  - id: r\n    type: rel\n  - id: i\n    type: item\n",
+        )
+        .unwrap();
+
+        let loaded = load_ksy_from_path_with_imports(&main_path).unwrap();
+        let res = KaitaiInterpreter::new(loaded).parse(&mut KaitaiStream::new(&[0x12, 0x34]));
+        assert!(res.errors.is_empty(), "disk import errors: {:?}", res.errors);
+        assert_eq!(res.fields[0].children[0].value.to_i64(), 0x12);
+        assert_eq!(res.fields[1].children[0].value.to_i64(), 0x34);
+
+        let _ = std::fs::remove_dir_all(&root_dir);
     }
 }

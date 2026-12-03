@@ -7,25 +7,91 @@ mod validation;
 mod tests;
 
 use crate::core::structure::definition::*;
-use crate::core::structure::expression::ExprEvaluator;
+use crate::core::structure::expression::{EvalContext, ExprAST, ExprEvaluator};
 use crate::core::structure::palette;
 use crate::core::structure::stream::*;
 use crate::core::structure::types::{FieldCollection, FieldValue, ParseError, ParseProgress, ParseResult, ParsedField, StructureIndexBuilder};
 use std::collections::HashMap;
 
-use dependency::{can_preeval_pos_instance_with_blocked, compute_preeval_blocked_ids, expr_uses_ident, is_cancelled};
+use dependency::{collect_attr_all_parent_refs, collect_attr_all_root_refs, collect_attr_body_idents, collect_expr_idents, expr_uses_ident, is_cancelled};
 use progress::{ArrayRunningMinMax, ProgressOrigin, ProgressTracker, empty_field_chunk};
 use scope::ContextUndoLog;
 pub use scope::TypeScope;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstanceEvalResult {
+    Evaluated,
+    Deferred(usize),
+}
+
+struct DeferredChildInstance {
+    rel_path: Vec<String>,
+    child_full_stack: Vec<String>,
+    child_types: HashMap<String, KsyType>,
+    child_enums: HashMap<String, HashMap<String, serde_yaml::Value>>,
+    instances: HashMap<String, KsyAttr>,
+    deferred_ids: Vec<String>,
+    child_meta: Option<KsyMeta>,
+    evaluated_params: Vec<EvaluatedParam>,
+    child_stream_size: usize,
+    saved_active_io: Vec<String>,
+    substream_bytes: Option<Vec<u8>>,
+    stream_abs_base: usize,
+    saved_stream_pos: u64,
+    saved_child_endian: String,
+    saved_child_bit_endian: String,
+    saved_child_encoding: Option<String>,
+    saved_unit_root: Option<String>,
+    saved_unit_module_key: Option<String>,
+}
+
+struct InstanceFrame {
+    stack_len: usize,
+    type_ptr: usize,
+    instances: HashMap<String, KsyAttr>,
+    evaluated: std::collections::HashSet<String>,
+    in_progress: std::collections::HashSet<String>,
+    cycle_skipped: std::collections::HashSet<String>,
+    deferred_targets: HashMap<String, usize>,
+    memoized: HashMap<String, Vec<ParsedField>>,
+    origin: ProgressOrigin,
+    seq_finished: bool,
+    deferred_children: Vec<DeferredChildInstance>,
+}
+
+impl InstanceFrame {
+    fn new(stack_len: usize, type_ptr: usize, instances: &HashMap<String, KsyAttr>, origin: ProgressOrigin) -> Self {
+        Self {
+            stack_len,
+            type_ptr,
+            instances: instances.clone(),
+            evaluated: std::collections::HashSet::new(),
+            in_progress: std::collections::HashSet::new(),
+            cycle_skipped: std::collections::HashSet::new(),
+            deferred_targets: HashMap::new(),
+            memoized: HashMap::new(),
+            origin,
+            seq_finished: false,
+            deferred_children: Vec::new(),
+        }
+    }
+}
+
 pub struct KaitaiInterpreter {
     ksy: std::sync::Arc<KsyDefinition>,
+    root_as_type: std::sync::Arc<KsyType>,
     stream_size: usize,
     context: HashMap<String, i64>,
     string_context: HashMap<String, String>,
     byte_arrays: HashMap<String, Vec<u8>>,
+    array_values: HashMap<String, Vec<crate::core::structure::expression::ExprValue>>,
+    io_buffers: HashMap<String, std::sync::Arc<[u8]>>,
+    io_aliases: HashMap<String, String>,
+    io_base_offsets: HashMap<String, usize>,
     id_stack: Vec<String>,
     active_io_prefixes: Vec<String>,
+    instance_frames: Vec<InstanceFrame>,
+    active_instance_sites: Vec<(usize, String, usize)>,
     color_index: usize,
     errors: std::cell::RefCell<Vec<ParseError>>,
     global_endian: String,
@@ -34,13 +100,20 @@ pub struct KaitaiInterpreter {
     field_count: usize,
     recursion_depth: usize,
     all_enums: HashMap<String, HashMap<String, String>>,
+    current_unit_root: Option<String>,
+    current_unit_module_key: Option<String>,
+    struct_parents: HashMap<String, Option<String>>,
+    struct_roots: HashMap<String, Option<String>>,
 }
 
 const MAX_RECURSION: usize = 24;
 const MAX_PROGRESS_FIELDS: usize = 512;
 
+type ResolvedIoTarget = (String, Option<std::sync::Arc<[u8]>>, usize);
+
 enum AttrOnceOutcome {
     Parsed(ParsedField),
+    Partial(ParsedField),
     SkippedByCondition,
     Failed,
 }
@@ -48,6 +121,7 @@ enum AttrOnceOutcome {
 struct AttrRepeatedOutcome {
     fields: Vec<ParsedField>,
     skipped_by_condition: bool,
+    aborted: bool,
 }
 
 /// Helper: extract a simple type string from serde_yaml::Value
@@ -103,6 +177,12 @@ fn parse_type_with_args(type_str: &str) -> (String, Vec<String>) {
     (s.to_string(), Vec::new())
 }
 
+fn is_bitfield_type(t: &str) -> bool {
+    t.starts_with('b')
+        && !t[1..].trim_end_matches("le").trim_end_matches("be").is_empty()
+        && t[1..].trim_end_matches("le").trim_end_matches("be").chars().all(|c| c.is_ascii_digit())
+}
+
 /// Helper: check if type value is a switch-on/cases
 fn type_as_switch(val: &serde_yaml::Value) -> Option<(String, HashMap<String, String>)> {
     parse_switch_map(val)
@@ -123,7 +203,10 @@ fn normalize_enum(raw: &HashMap<String, serde_yaml::Value>) -> HashMap<String, S
             let trimmed = key.trim();
             if let Some(hex_part) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
                 if let Ok(int_val) = u64::from_str_radix(&hex_part.replace('_', ""), 16) {
-                    result.insert((int_val as i64).to_string(), label);
+                    result.insert(int_val.to_string(), label.clone());
+                    if int_val <= i64::MAX as u64 {
+                        result.insert((int_val as i64).to_string(), label);
+                    }
                 }
             } else if let Some(hex_part) = trimmed.strip_prefix("-0x").or_else(|| trimmed.strip_prefix("-0X")) {
                 if let Ok(int_val) = u64::from_str_radix(&hex_part.replace('_', ""), 16) {
@@ -131,6 +214,8 @@ fn normalize_enum(raw: &HashMap<String, serde_yaml::Value>) -> HashMap<String, S
                 }
             } else if let Ok(int_val) = trimmed.parse::<i64>() {
                 result.insert(int_val.to_string(), label);
+            } else if let Ok(u_val) = trimmed.parse::<u64>() {
+                result.insert(u_val.to_string(), label);
             }
         }
     }
@@ -154,7 +239,146 @@ fn collect_enums(ksy: &KsyDefinition) -> HashMap<String, HashMap<String, String>
         all.insert(name.clone(), normalize_enum(raw));
     }
     collect_enums_from_types("", &ksy.types, &mut all);
+    if !ksy.meta.id.is_empty() {
+        let root_aliased: Vec<(String, HashMap<String, String>)> = all.iter().map(|(k, v)| (format!("{}::{k}", ksy.meta.id), v.clone())).collect();
+        for (k, v) in root_aliased {
+            all.insert(k, v);
+        }
+    }
+    if let Some(ref reg) = ksy.import_registry {
+        for (imp_id, mod_key) in &reg.root_imports {
+            if let Some(mod_entry) = reg.modules.get(mod_key) {
+                for (name, raw) in &mod_entry.def.enums {
+                    all.insert(format!("{imp_id}::{name}"), normalize_enum(raw));
+                }
+                collect_enums_from_types(imp_id, &mod_entry.def.types, &mut all);
+            }
+        }
+    }
     all
+}
+
+fn eval_const_non_negative_int(ast: Option<&ExprAST>, raw: Option<&str>) -> Option<usize> {
+    let empty_values = HashMap::new();
+    let ctx = EvalContext::simple(&empty_values, &[]);
+    let val = if let Some(ast) = ast {
+        ExprEvaluator::eval_ast_i64(ast, &ctx)
+    } else {
+        let raw = raw?;
+        ExprEvaluator::eval_i64(raw, &ctx)
+    };
+    usize::try_from(val).ok()
+}
+
+fn compute_type_sizeof(type_def: &KsyType, scope: TypeScope<'_>, visited: &mut Vec<*const KsyType>) -> Option<usize> {
+    let ptr = type_def as *const KsyType;
+    if visited.contains(&ptr) {
+        return None;
+    }
+    visited.push(ptr);
+    let mut total_bytes = 0usize;
+    let mut bit_accum = 0usize;
+    for attr in &type_def.seq {
+        if attr.condition.is_some() || attr.size_eos {
+            visited.pop();
+            return None;
+        }
+        let repeat_count = match attr.repeat.as_deref() {
+            None => 1usize,
+            Some("expr") => match eval_const_non_negative_int(attr.compiled_repeat_expr.as_ref(), attr.repeat_expr.as_deref()) {
+                Some(n) => n,
+                None => {
+                    visited.pop();
+                    return None;
+                }
+            },
+            _ => {
+                visited.pop();
+                return None;
+            }
+        };
+        let raw_type = attr.attr_type.as_ref().and_then(type_as_str);
+        if let Some(ref t) = raw_type
+            && is_bitfield_type(t)
+        {
+            let bits_str = t[1..].trim_end_matches("le").trim_end_matches("be");
+            let Ok(bits) = bits_str.parse::<usize>() else {
+                visited.pop();
+                return None;
+            };
+            bit_accum += bits * repeat_count;
+            continue;
+        }
+        total_bytes += bit_accum.div_ceil(8);
+        bit_accum = 0;
+
+        let item_bytes = if let Some(ref sz) = attr.size {
+            match sz {
+                KsyValue::Int(n) => *n,
+                KsyValue::Expr(raw) => match eval_const_non_negative_int(attr.compiled_size.as_ref(), Some(raw.as_str())) {
+                    Some(n) => n,
+                    None => {
+                        visited.pop();
+                        return None;
+                    }
+                },
+            }
+        } else if let Some(ref t) = raw_type {
+            let (tname, _) = parse_type_with_args(t);
+            match tname.as_str() {
+                "u1" | "s1" => 1,
+                "u2" | "u2le" | "u2be" | "s2" | "s2le" | "s2be" => 2,
+                "u4" | "u4le" | "u4be" | "s4" | "s4le" | "s4be" | "f4" | "f4le" | "f4be" => 4,
+                "u8" | "u8le" | "u8be" | "s8" | "s8le" | "s8be" | "f8" | "f8le" | "f8be" => 8,
+                _ => {
+                    let Some(resolved) = scope.resolve_type(&tname) else {
+                        visited.pop();
+                        return None;
+                    };
+                    let base_scope = if let Some(imp_mod) = resolved.imported_module {
+                        scope.for_imported_module(imp_mod)
+                    } else {
+                        scope
+                    };
+                    match compute_resolved_type_sizeof(resolved.type_def, &resolved.chain, base_scope, visited) {
+                        Some(n) => n,
+                        None => {
+                            visited.pop();
+                            return None;
+                        }
+                    }
+                }
+            }
+        } else {
+            visited.pop();
+            return None;
+        };
+        total_bytes += item_bytes * repeat_count;
+    }
+    visited.pop();
+    total_bytes += bit_accum.div_ceil(8);
+    Some(total_bytes)
+}
+
+fn compute_resolved_type_sizeof(type_def: &KsyType, chain: &[&KsyType], scope: TypeScope<'_>, visited: &mut Vec<*const KsyType>) -> Option<usize> {
+    if let Some((first, rest)) = chain.split_first() {
+        let child_scope = scope.child(&first.types, &first.enums);
+        return compute_resolved_type_sizeof(type_def, rest, child_scope, visited);
+    }
+    let sub_scope = scope.child(&type_def.types, &type_def.enums);
+    compute_type_sizeof(type_def, sub_scope, visited)
+}
+
+fn collect_type_sizeofs(prefix: &str, types: &HashMap<String, KsyType>, parent_scope: TypeScope<'_>, out: &mut HashMap<String, i64>) {
+    let mut visited = Vec::new();
+    for (tname, type_def) in types {
+        let scoped_tname = if prefix.is_empty() { tname.clone() } else { format!("{prefix}::{tname}") };
+        let sub_scope = parent_scope.child(&type_def.types, &type_def.enums);
+        if let Some(sz) = compute_type_sizeof(type_def, sub_scope, &mut visited) {
+            out.insert(format!("__sizeof__:{scoped_tname}"), sz as i64);
+        }
+        collect_type_sizeofs(&scoped_tname, &type_def.types, sub_scope, out);
+    }
 }
 
 impl KaitaiInterpreter {
@@ -165,18 +389,45 @@ impl KaitaiInterpreter {
         let all_enums = collect_enums(&ksy);
         let mut ksy = ksy;
         ksy.compile_expressions();
+        let root_as_type = ksy.to_root_type();
         let mut context = HashMap::new();
         let is_le_int = if global_endian == "le" { 1 } else { 0 };
         context.insert("_is_le".to_string(), is_le_int);
         context.insert("__bool__:_is_le".to_string(), is_le_int);
+        let root_scope = TypeScope::root_with_imports(
+            &ksy.meta.id,
+            &root_as_type,
+            ksy.import_registry.as_deref(),
+            ksy.import_registry.as_ref().map(|r| &r.root_imports),
+        );
+        collect_type_sizeofs("", &ksy.types, root_scope, &mut context);
+        if let Some(ref reg) = ksy.import_registry {
+            for (imp_id, mod_key) in &reg.root_imports {
+                if let Some(mod_entry) = reg.modules.get(mod_key) {
+                    let mod_scope = root_scope.for_imported_module(mod_entry);
+                    let mut visited = Vec::new();
+                    if let Some(sz) = compute_type_sizeof(&mod_entry.as_type, mod_scope, &mut visited) {
+                        context.insert(format!("__sizeof__:{imp_id}"), sz as i64);
+                    }
+                    collect_type_sizeofs(imp_id, &mod_entry.as_type.types, mod_scope, &mut context);
+                }
+            }
+        }
         Self {
             ksy: std::sync::Arc::new(ksy),
+            root_as_type: std::sync::Arc::new(root_as_type),
             stream_size: 0,
             context,
             string_context: HashMap::new(),
             byte_arrays: HashMap::new(),
+            array_values: HashMap::new(),
+            io_buffers: HashMap::new(),
+            io_aliases: HashMap::new(),
+            io_base_offsets: HashMap::new(),
             id_stack: Vec::new(),
             active_io_prefixes: vec!["_root".to_string()],
+            instance_frames: Vec::new(),
+            active_instance_sites: Vec::new(),
             color_index: 0,
             errors: std::cell::RefCell::new(Vec::new()),
             global_endian,
@@ -185,6 +436,10 @@ impl KaitaiInterpreter {
             field_count: 0,
             recursion_depth: 0,
             all_enums,
+            current_unit_root: Some(String::new()),
+            current_unit_module_key: None,
+            struct_parents: HashMap::new(),
+            struct_roots: HashMap::new(),
         }
     }
 
@@ -200,20 +455,47 @@ impl KaitaiInterpreter {
         }
     }
 
-    fn update_endian_from_meta(&mut self, meta: &KsyMeta, stream: &KaitaiStream) {
+    fn record_eof_error(&self, stream: &KaitaiStream) {
+        self.errors.borrow_mut().push(ParseError {
+            message: "EndOfStreamError: unexpected end of stream".to_string(),
+            offset: stream.pos() as usize,
+        });
+    }
+
+    fn update_endian_from_meta(
+        &mut self,
+        meta: &KsyMeta,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        report_undecided: bool,
+    ) -> bool {
         if let Some(fixed) = meta.fixed_endian() {
             if fixed == "le" || fixed == "be" {
                 self.set_endian(fixed.to_string());
             }
-        } else if let Some((switch_on, cases)) = meta.switch_endian() {
+            return true;
+        }
+        if let Some((switch_on, cases)) = meta.switch_endian() {
+            let _ = self.ensure_expr_deps(&switch_on, None, stream, scope, origin, cancel_token, None);
             let ctx = self.make_eval_ctx_silent(stream);
             let switch_val = ExprEvaluator::evaluate_rich(&switch_on, &ctx);
             if let Some(chosen) = self.match_switch_case(&switch_val, &cases, stream)
                 && (chosen == "le" || chosen == "be")
             {
                 self.set_endian(chosen);
+                return true;
+            }
+            if report_undecided {
+                self.errors.borrow_mut().push(ParseError {
+                    message: "UndecidedEndiannessError: no matching case in endianness switch".to_string(),
+                    offset: stream.pos() as usize,
+                });
+                return false;
             }
         }
+        true
     }
 
     #[cfg(test)]
@@ -255,11 +537,22 @@ impl KaitaiInterpreter {
         self.stream_size = stream.size() as usize;
         self.record_io_state("_root", stream);
         let ksy_arc = self.ksy.clone();
+        let root_type_arc = self.root_as_type.clone();
         let def_id = ksy_arc.meta.id.clone();
         let total_bytes = self.stream_size;
 
         let mut fields = Vec::new();
-        let root_scope = TypeScope::root(&ksy_arc.types, &ksy_arc.enums);
+        self.current_unit_root = Some(String::new());
+        self.current_unit_module_key = None;
+        self.struct_parents.insert(String::new(), None);
+        self.struct_roots.insert(String::new(), Some(String::new()));
+        let root_scope = TypeScope::root_with_imports(
+            &ksy_arc.meta.id,
+            &root_type_arc,
+            ksy_arc.import_registry.as_deref(),
+            ksy_arc.import_registry.as_ref().map(|r| &r.root_imports),
+        );
+        let root_origin = ProgressOrigin::root(prepare_display_layout);
 
         // Initial progress notification
         on_progress(&ParseProgress {
@@ -273,28 +566,14 @@ impl KaitaiInterpreter {
             parse_result: None,
         });
 
-        self.update_endian_from_meta(&ksy_arc.meta, stream);
+        self.instance_frames.push(InstanceFrame::new(
+            0,
+            std::sync::Arc::as_ptr(&root_type_arc) as usize,
+            &ksy_arc.instances,
+            root_origin,
+        ));
 
-        // Pre-evaluate pos-based instances before seq so seq attributes can reference them
-        let errors_before_root = self.errors.borrow().len();
-        let saved_root_pos = stream.pos();
-        let root_blocked = compute_preeval_blocked_ids(&ksy_arc.seq, &ksy_arc.instances, root_scope, true);
-        for (id, inst_attr) in &ksy_arc.instances {
-            if is_cancelled(cancel_token) {
-                break;
-            }
-            if can_preeval_pos_instance_with_blocked(inst_attr, &root_blocked, root_scope, true) {
-                let mut inst_copy = inst_attr.clone();
-                inst_copy.id = Some(id.clone());
-                self.parse_attr_repeated_cancellable(&inst_copy, stream, root_scope, true, ProgressOrigin::root(false), cancel_token, None);
-            }
-        }
-        stream.set_pos(saved_root_pos);
-        self.errors.borrow_mut().truncate(errors_before_root);
-
-        if !is_cancelled(cancel_token) {
-            self.evaluate_value_instances_silent(&ksy_arc.instances, stream);
-        }
+        let _ = self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token, false);
 
         let mut tracker = prepare_display_layout.then(|| ProgressTracker {
             def_id: &def_id,
@@ -310,67 +589,36 @@ impl KaitaiInterpreter {
             if is_cancelled(cancel_token) {
                 break;
             }
-            let parsed = self.parse_attr_repeated_cancellable(
-                attr,
-                stream,
-                root_scope,
-                false,
-                ProgressOrigin::root(prepare_display_layout),
-                cancel_token,
-                tracker.as_mut(),
-            );
-            if !parsed.skipped_by_condition && parsed.fields.is_empty() && attr.repeat.is_none() {
-                break;
-            }
+            let parsed = self.parse_attr_repeated_cancellable(attr, stream, root_scope, false, root_origin, cancel_token, tracker.as_mut());
+            let had_fields = !parsed.fields.is_empty();
             fields.extend(parsed.fields);
             if let Some(t) = tracker.as_mut() {
                 t.flush_if_pending(stream.pos() as usize);
             }
+            if parsed.aborted || (!parsed.skipped_by_condition && !had_fields && attr.repeat.is_none()) {
+                break;
+            }
             if is_cancelled(cancel_token) {
                 break;
             }
-            self.update_endian_from_meta(&ksy_arc.meta, stream);
-            self.evaluate_value_instances_silent(&ksy_arc.instances, stream);
+            let _ = self.update_endian_from_meta(&ksy_arc.meta, stream, root_scope, root_origin, cancel_token, false);
         }
 
-        // First evaluate pos-based instances, then refresh value instances, then emit value instances
+        let root_sizeof = stream.pos() as i64;
+        self.context.insert("_sizeof".to_string(), root_sizeof);
+        self.context.insert("_root._sizeof".to_string(), root_sizeof);
+
+        if let Some(frame) = self.instance_frames.last_mut() {
+            frame.seq_finished = true;
+        }
+
+        // Evaluate remaining/emit all root instances lazily with memoization
         if !is_cancelled(cancel_token) {
-            for is_pos_pass in [true, false] {
-                if is_cancelled(cancel_token) {
-                    break;
-                }
-                if !is_pos_pass {
-                    self.evaluate_value_instances_silent(&ksy_arc.instances, stream);
-                }
-                for (id, attr) in &ksy_arc.instances {
-                    if is_cancelled(cancel_token) {
-                        break;
-                    }
-                    let is_pos_inst = attr.pos.is_some();
-                    if is_pos_inst != is_pos_pass {
-                        continue;
-                    }
-                    if attr.pos.is_some() || attr.value.is_some() {
-                        let mut inst_attr = attr.clone();
-                        inst_attr.id = Some(id.clone());
-                        let parsed = self.parse_attr_repeated_cancellable(
-                            &inst_attr,
-                            stream,
-                            root_scope,
-                            true,
-                            ProgressOrigin::root(prepare_display_layout),
-                            cancel_token,
-                            tracker.as_mut(),
-                        );
-                        fields.extend(parsed.fields);
-
-                        if let Some(t) = tracker.as_mut() {
-                            t.flush_if_pending(stream.pos() as usize);
-                        }
-                    }
-                }
-            }
+            let inst_fields = self.evaluate_current_frame_instances(stream, root_scope, root_origin, 0, cancel_token, tracker.as_mut());
+            fields.extend(inst_fields);
+            self.resolve_deferred_children(&mut fields, stream, root_scope, 0, cancel_token);
         }
+        self.instance_frames.pop();
 
         let mut index_builder = tracker.take().and_then(|t| t.index_builder);
 
@@ -418,6 +666,596 @@ impl KaitaiInterpreter {
         final_result
     }
 
+    fn has_field_key(&self, prefix: &str, name: &str) -> bool {
+        let key = if prefix.is_empty() { name.to_string() } else { format!("{prefix}.{name}") };
+        self.context.contains_key(&key)
+            || self.string_context.contains_key(&key)
+            || self.byte_arrays.contains_key(&key)
+            || self.array_values.contains_key(&key)
+            || self.context.contains_key(&format!("__float__:{key}"))
+            || self.context.contains_key(&format!("__bool__:{key}"))
+            || self.context.contains_key(&format!("__null__:{key}"))
+            || self.string_context.contains_key(&format!("__struct__:{key}"))
+            || self.string_context.contains_key(&format!("__io__:{key}"))
+    }
+
+    fn find_missing_parent_dep(&self, attr: &KsyAttr) -> Option<usize> {
+        let current_idx = self.instance_frames.len().checked_sub(1)?;
+        let mut parent_refs = Vec::new();
+        collect_attr_all_parent_refs(attr, &mut parent_refs);
+        let mut target_ancestor: Option<usize> = None;
+        for (hops, field_name) in parent_refs {
+            let Some(anc_idx) = current_idx.checked_sub(hops) else {
+                continue;
+            };
+            if self.instance_frames[anc_idx].seq_finished {
+                continue;
+            }
+            let anc_stack_len = self.instance_frames[anc_idx].stack_len;
+            let anc_prefix = if anc_stack_len == 0 {
+                String::new()
+            } else {
+                self.id_stack[..anc_stack_len].join(".")
+            };
+            if !self.has_field_key(&anc_prefix, &field_name) {
+                target_ancestor = Some(target_ancestor.map_or(anc_idx, |cur| cur.min(anc_idx)));
+            }
+        }
+        if current_idx > 0 && !self.instance_frames[0].seq_finished {
+            let mut root_refs = Vec::new();
+            collect_attr_all_root_refs(attr, &mut root_refs);
+            for field_name in root_refs {
+                if !self.has_field_key("", &field_name) {
+                    target_ancestor = Some(0);
+                    break;
+                }
+            }
+        }
+        target_ancestor
+    }
+
+    fn ensure_idents_evaluated(
+        &mut self,
+        idents: &[String],
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        if idents.is_empty() || self.instance_frames.is_empty() {
+            return None;
+        }
+        for ident in idents {
+            if let InstanceEvalResult::Deferred(target_idx) = self.ensure_instance_evaluated(ident, stream, scope, origin, cancel_token, tracker.as_deref_mut())
+            {
+                return Some(target_idx);
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_expr_deps(
+        &mut self,
+        expr: &str,
+        compiled: Option<&crate::core::structure::expression::ExprAST>,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        if self.instance_frames.last().is_none_or(|f| f.instances.is_empty()) {
+            return None;
+        }
+        let mut idents = Vec::new();
+        collect_expr_idents(expr, compiled, &mut idents);
+        self.ensure_idents_evaluated(&idents, stream, scope, origin, cancel_token, tracker)
+    }
+
+    fn ensure_attr_condition_deps(
+        &mut self,
+        attr: &KsyAttr,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        let cond = attr.condition.as_deref()?;
+        self.ensure_expr_deps(cond, attr.compiled_condition.as_ref(), stream, scope, origin, cancel_token, tracker)
+    }
+
+    fn ensure_attr_body_deps(
+        &mut self,
+        attr: &KsyAttr,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<usize> {
+        if self.instance_frames.last().is_none_or(|f| f.instances.is_empty()) {
+            return None;
+        }
+        let mut idents = Vec::new();
+        collect_attr_body_idents(attr, &mut idents);
+        self.ensure_idents_evaluated(&idents, stream, scope, origin, cancel_token, tracker)
+    }
+
+    fn ensure_instance_evaluated(
+        &mut self,
+        id: &str,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> InstanceEvalResult {
+        if is_cancelled(cancel_token) {
+            return InstanceEvalResult::Evaluated;
+        }
+        let Some(frame_idx) = self.instance_frames.len().checked_sub(1) else {
+            return InstanceEvalResult::Evaluated;
+        };
+        if let Some(&target_idx) = self.instance_frames[frame_idx].deferred_targets.get(id) {
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+        if self.instance_frames[frame_idx].evaluated.contains(id)
+            || self.instance_frames[frame_idx].in_progress.contains(id)
+            || self.instance_frames[frame_idx].cycle_skipped.contains(id)
+        {
+            return InstanceEvalResult::Evaluated;
+        }
+        let frame_type_ptr = self.instance_frames[frame_idx].type_ptr;
+        let Some(inst_attr) = self.instance_frames[frame_idx].instances.get(id).cloned() else {
+            return InstanceEvalResult::Evaluated;
+        };
+        if inst_attr.pos.is_none() && inst_attr.value.is_none() {
+            return InstanceEvalResult::Evaluated;
+        }
+        if let Some(target_idx) = self.find_missing_parent_dep(&inst_attr) {
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+
+        self.instance_frames[frame_idx].in_progress.insert(id.to_string());
+
+        let mark_cycle_skipped = |interp: &mut KaitaiInterpreter| {
+            let full_id = if interp.id_stack.is_empty() {
+                id.to_string()
+            } else {
+                format!("{}.{id}", interp.id_stack.join("."))
+            };
+            interp.context.insert(format!("__null__:{full_id}"), 1);
+            if let Some(frame) = interp.instance_frames.get_mut(frame_idx) {
+                frame.in_progress.remove(id);
+                frame.cycle_skipped.insert(id.to_string());
+                frame.evaluated.insert(id.to_string());
+                frame.memoized.insert(id.to_string(), Vec::new());
+            }
+        };
+
+        // Check condition dependencies first; if condition triggers a deferred dependency, defer us too.
+        if let Some(target_idx) = self.ensure_attr_condition_deps(&inst_attr, stream, scope, origin, cancel_token, tracker.as_deref_mut()) {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+        if let Some(ref cond) = inst_attr.condition {
+            let mut cond_idents = Vec::new();
+            collect_expr_idents(cond, inst_attr.compiled_condition.as_ref(), &mut cond_idents);
+            if cond_idents.iter().any(|d| self.instance_frames[frame_idx].cycle_skipped.contains(d)) {
+                mark_cycle_skipped(self);
+                return InstanceEvalResult::Evaluated;
+            }
+        }
+
+        let cond_uses_index = inst_attr.condition.as_deref().is_some_and(|c| expr_uses_ident(c, "_index"));
+        if !cond_uses_index && let Some(cond) = &inst_attr.condition {
+            let ctx = self.make_eval_ctx(stream);
+            let cond_holds = if let Some(ref ast) = inst_attr.compiled_condition {
+                ExprEvaluator::eval_ast_bool(ast, &ctx)
+            } else {
+                ExprEvaluator::eval_bool(cond, &ctx)
+            };
+            if !cond_holds {
+                let full_id = if self.id_stack.is_empty() {
+                    id.to_string()
+                } else {
+                    format!("{}.{id}", self.id_stack.join("."))
+                };
+                if !self.has_field_key("", &full_id) {
+                    self.context.insert(format!("__null__:{full_id}"), 1);
+                }
+                self.instance_frames[frame_idx].in_progress.remove(id);
+                self.instance_frames[frame_idx].evaluated.insert(id.to_string());
+                self.instance_frames[frame_idx].memoized.insert(id.to_string(), Vec::new());
+                return InstanceEvalResult::Evaluated;
+            }
+        }
+
+        if let Some(ref value_expr) = inst_attr.value
+            && let Some(target_idx) = self.ensure_expr_deps(
+                value_expr,
+                inst_attr.compiled_value.as_ref(),
+                stream,
+                scope,
+                origin,
+                cancel_token,
+                tracker.as_deref_mut(),
+            )
+        {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+        if let Some(KsyValue::Expr(ref pos_expr)) = inst_attr.pos
+            && !expr_uses_ident(pos_expr, "_index")
+            && let Some(target_idx) = self.ensure_expr_deps(
+                pos_expr,
+                inst_attr.compiled_pos.as_ref(),
+                stream,
+                scope,
+                origin,
+                cancel_token,
+                tracker.as_deref_mut(),
+            )
+        {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+        if let Some(target_idx) = self.ensure_attr_body_deps(&inst_attr, stream, scope, origin, cancel_token, tracker.as_deref_mut()) {
+            self.instance_frames[frame_idx].in_progress.remove(id);
+            self.instance_frames[frame_idx].deferred_targets.insert(id.to_string(), target_idx);
+            return InstanceEvalResult::Deferred(target_idx);
+        }
+
+        let mut dep_idents = Vec::new();
+        if let Some(ref value_expr) = inst_attr.value {
+            collect_expr_idents(value_expr, inst_attr.compiled_value.as_ref(), &mut dep_idents);
+        }
+        if let Some(KsyValue::Expr(ref pos_expr)) = inst_attr.pos {
+            collect_expr_idents(pos_expr, inst_attr.compiled_pos.as_ref(), &mut dep_idents);
+        }
+        collect_attr_body_idents(&inst_attr, &mut dep_idents);
+        if dep_idents.iter().any(|d| self.instance_frames[frame_idx].cycle_skipped.contains(d)) {
+            mark_cycle_skipped(self);
+            return InstanceEvalResult::Evaluated;
+        }
+
+        let site_opt = if frame_type_ptr != 0 && inst_attr.pos.is_some() && !matches!(&inst_attr.pos, Some(KsyValue::Expr(e)) if expr_uses_ident(e, "_index")) {
+            self.resolve_pos(&inst_attr, stream)
+                .map(|p| (frame_type_ptr, id.to_string(), origin.abs_base.saturating_add(usize::try_from(p).unwrap_or(0))))
+        } else {
+            None
+        };
+        if let Some(ref site) = site_opt
+            && self.active_instance_sites.contains(site)
+        {
+            mark_cycle_skipped(self);
+            return InstanceEvalResult::Evaluated;
+        }
+        if let Some(site) = site_opt.clone() {
+            self.active_instance_sites.push(site);
+        }
+
+        let saved_pos = stream.pos();
+        let mut inst_copy = inst_attr.clone();
+        inst_copy.id = Some(id.to_string());
+        let eval_origin = ProgressOrigin {
+            abs_base: origin.abs_base,
+            abs_limit: origin.abs_limit,
+            emit_root_fields: false,
+        };
+        let parsed = self.parse_attr_repeated_cancellable(&inst_copy, stream, scope, true, eval_origin, cancel_token, tracker);
+        if site_opt.is_some() {
+            self.active_instance_sites.pop();
+        }
+        if inst_attr.pos.is_some() && inst_attr.io.is_none() && stream.pos() != saved_pos {
+            stream.set_pos(saved_pos);
+        }
+
+        if let Some(frame) = self.instance_frames.get_mut(frame_idx) {
+            frame.in_progress.remove(id);
+            frame.evaluated.insert(id.to_string());
+            frame.memoized.insert(id.to_string(), parsed.fields);
+        }
+        InstanceEvalResult::Evaluated
+    }
+
+    fn evaluate_current_frame_instances(
+        &mut self,
+        stream: &mut KaitaiStream,
+        scope: TypeScope,
+        origin: ProgressOrigin,
+        substream_shift: usize,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Vec<ParsedField> {
+        let mut all_fields = Vec::new();
+        let Some(frame_idx) = self.instance_frames.len().checked_sub(1) else {
+            return all_fields;
+        };
+        let mut keys_and_attrs: Vec<(String, KsyAttr)> = self.instance_frames[frame_idx].instances.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        // Order deterministically and evaluate simple value instances (without child-field member chains) before dotted member accesses.
+        keys_and_attrs.sort_by(|(a_id, a_attr), (b_id, b_attr)| {
+            let a_dotted = a_attr.value.as_ref().is_some_and(|v| {
+                let mut idents = Vec::new();
+                collect_expr_idents(v, a_attr.compiled_value.as_ref(), &mut idents);
+                !idents.is_empty() && v.contains('.')
+            });
+            let b_dotted = b_attr.value.as_ref().is_some_and(|v| {
+                let mut idents = Vec::new();
+                collect_expr_idents(v, b_attr.compiled_value.as_ref(), &mut idents);
+                !idents.is_empty() && v.contains('.')
+            });
+            a_dotted.cmp(&b_dotted).then_with(|| a_id.cmp(b_id))
+        });
+        for is_pos_pass in [true, false] {
+            for (id, attr) in &keys_and_attrs {
+                if is_cancelled(cancel_token) {
+                    break;
+                }
+                let is_pos_inst = attr.pos.is_some();
+                if is_pos_inst != is_pos_pass {
+                    continue;
+                }
+                if attr.pos.is_none() && attr.value.is_none() {
+                    continue;
+                }
+                let eval_res = self.ensure_instance_evaluated(id, stream, scope, origin, cancel_token, tracker.as_deref_mut());
+                if matches!(eval_res, InstanceEvalResult::Deferred(_)) {
+                    continue;
+                }
+                let mut inst_fields = self.instance_frames[frame_idx].memoized.remove(id).unwrap_or_default();
+                if substream_shift > 0 && attr.io.as_deref() != Some("_root._io") {
+                    let mut inst_pending = inst_fields.iter_mut().map(|field| (field, substream_shift)).collect::<Vec<_>>();
+                    while let Some((field, base)) = inst_pending.pop() {
+                        field.offset = field.offset.saturating_add(base);
+                        for child in &mut field.children {
+                            inst_pending.push((child, base));
+                        }
+                    }
+                }
+                if origin.emit_root_fields
+                    && let Some(t) = tracker.as_deref_mut()
+                {
+                    for field in &inst_fields {
+                        t.record_root_field(field);
+                    }
+                    if !is_cancelled(cancel_token) {
+                        t.maybe_notify(origin.resolve_offset(stream.pos()));
+                    }
+                }
+                all_fields.extend(inst_fields);
+            }
+        }
+        if let Some(t) = tracker {
+            t.flush_if_pending(origin.resolve_offset(stream.pos()));
+        }
+        all_fields
+    }
+
+    fn find_field_by_rel_path_mut<'a>(fields: &'a mut [ParsedField], rel_path: &[String]) -> Option<&'a mut ParsedField> {
+        let (first, rest) = rel_path.split_first()?;
+        let target = fields.iter_mut().find(|f| f.id == *first)?;
+        if rest.is_empty() {
+            Some(target)
+        } else {
+            Self::find_field_by_rel_path_mut(&mut target.children, rest)
+        }
+    }
+
+    fn resolve_deferred_children(
+        &mut self,
+        fields: &mut [ParsedField],
+        parent_stream: &mut KaitaiStream,
+        parent_scope: TypeScope,
+        parent_caller_abs_base: usize,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+    ) {
+        let Some(frame) = self.instance_frames.last_mut() else {
+            return;
+        };
+        if frame.deferred_children.is_empty() {
+            return;
+        }
+        let deferred_list = std::mem::take(&mut frame.deferred_children);
+        let saved_id_stack = self.id_stack.clone();
+        let saved_active_io = self.active_io_prefixes.clone();
+        let saved_stream_size = self.stream_size;
+        let saved_endian = self.global_endian.clone();
+        let saved_bit_endian = self.global_bit_endian.clone();
+        let saved_encoding = self.global_encoding.clone();
+        let saved_unit_root = self.current_unit_root.clone();
+        let saved_unit_module_key = self.current_unit_module_key.clone();
+
+        for deferred in deferred_list {
+            if is_cancelled(cancel_token) {
+                break;
+            }
+            self.id_stack = deferred.child_full_stack.clone();
+            self.active_io_prefixes = deferred.saved_active_io.clone();
+            self.stream_size = deferred.child_stream_size;
+            self.set_endian(deferred.saved_child_endian.clone());
+            self.global_bit_endian = deferred.saved_child_bit_endian.clone();
+            self.global_encoding = deferred.saved_child_encoding.clone();
+            self.current_unit_root = deferred.saved_unit_root.clone();
+            self.current_unit_module_key = deferred.saved_unit_module_key.clone();
+
+            let mut scope_undo = ContextUndoLog::default();
+            let stack_prefix = self.id_stack.join(".");
+            for param in &deferred.evaluated_params {
+                let scoped_param = format!("{stack_prefix}.{}", param.name);
+                self.record_expr_value(&scoped_param, &param.val);
+                self.record_expr_value_with_undo(&param.name, &param.val, &mut scope_undo);
+                for (suffix, v) in &param.child_ints {
+                    if let Some(f_suf) = suffix.strip_prefix("__float__:") {
+                        self.context.insert(format!("__float__:{scoped_param}.{f_suf}"), *v);
+                        self.set_context_int_with_undo(format!("__float__:{}.{f_suf}", param.name), *v, &mut scope_undo);
+                    } else if let Some(b_suf) = suffix.strip_prefix("__bool__:") {
+                        self.context.insert(format!("__bool__:{scoped_param}.{b_suf}"), *v);
+                        self.set_context_int_with_undo(format!("__bool__:{}.{b_suf}", param.name), *v, &mut scope_undo);
+                    } else {
+                        self.context.insert(format!("{scoped_param}.{suffix}"), *v);
+                        self.set_context_int_with_undo(format!("{}.{suffix}", param.name), *v, &mut scope_undo);
+                    }
+                }
+                for (suffix, s) in &param.child_strs {
+                    self.string_context.insert(format!("{scoped_param}.{suffix}"), s.clone());
+                    self.set_context_string_with_undo(format!("{}.{suffix}", param.name), s.clone(), &mut scope_undo);
+                }
+                for (suffix, b) in &param.child_bytes {
+                    self.byte_arrays.insert(format!("{scoped_param}.{suffix}"), b.clone());
+                    self.set_context_bytes_with_undo(format!("{}.{suffix}", param.name), b.clone(), &mut scope_undo);
+                }
+            }
+
+            let temp_type = KsyType {
+                meta: deferred.child_meta.clone(),
+                params: Vec::new(),
+                seq: Vec::new(),
+                types: deferred.child_types.clone(),
+                instances: deferred.instances.clone(),
+                enums: deferred.child_enums.clone(),
+            };
+            let imported_mod = deferred
+                .saved_unit_module_key
+                .as_deref()
+                .and_then(|key| parent_scope.registry().and_then(|reg| reg.modules.get(key)));
+            if let Some(mod_entry) = imported_mod {
+                self.bind_unit_enums_with_undo(mod_entry, &mut scope_undo);
+            }
+            self.bind_scoped_enums_with_undo("", &temp_type, &mut scope_undo);
+            let unit_base_scope = imported_mod.map(|m| parent_scope.for_imported_module(m)).unwrap_or(parent_scope);
+            let child_scope = unit_base_scope.child(&temp_type.types, &temp_type.enums);
+            let eval_origin = ProgressOrigin {
+                abs_base: deferred.stream_abs_base,
+                abs_limit: None,
+                emit_root_fields: false,
+            };
+
+            let deferred_set: std::collections::HashSet<String> = deferred.deferred_ids.iter().cloned().collect();
+            let mut temp_frame = InstanceFrame::new(self.id_stack.len(), 0, &deferred.instances, eval_origin);
+            temp_frame.seq_finished = true;
+            for key in deferred.instances.keys() {
+                if !deferred_set.contains(key) {
+                    temp_frame.evaluated.insert(key.clone());
+                }
+            }
+            self.instance_frames.push(temp_frame);
+
+            let mut evaluated_fields = Vec::new();
+            if let Some(ref bytes) = deferred.substream_bytes {
+                let mut sub_stream = KaitaiStream::new_with_root(bytes, parent_stream.root_data());
+                sub_stream.set_pos(deferred.saved_stream_pos);
+                let shift = deferred.stream_abs_base.saturating_sub(parent_caller_abs_base);
+                for is_pos_pass in [true, false] {
+                    for id in &deferred.deferred_ids {
+                        if let Some(attr) = deferred.instances.get(id) {
+                            let is_pos_inst = attr.pos.is_some();
+                            if is_pos_inst != is_pos_pass || (attr.pos.is_none() && attr.value.is_none()) {
+                                continue;
+                            }
+                            self.ensure_instance_evaluated(id, &mut sub_stream, child_scope, eval_origin, cancel_token, None);
+                            if let Some(cur_frame) = self.instance_frames.last_mut()
+                                && let Some(mut inst_fields) = cur_frame.memoized.remove(id)
+                            {
+                                if shift > 0 && attr.io.as_deref() != Some("_root._io") {
+                                    let mut pending = inst_fields.iter_mut().map(|f| (f, shift)).collect::<Vec<_>>();
+                                    while let Some((field, base)) = pending.pop() {
+                                        field.offset = field.offset.saturating_add(base);
+                                        for child in &mut field.children {
+                                            pending.push((child, base));
+                                        }
+                                    }
+                                }
+                                evaluated_fields.extend(inst_fields);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let parent_saved_pos = parent_stream.pos();
+                parent_stream.set_pos(deferred.saved_stream_pos);
+                let shift = deferred.stream_abs_base.saturating_sub(parent_caller_abs_base);
+                for is_pos_pass in [true, false] {
+                    for id in &deferred.deferred_ids {
+                        if let Some(attr) = deferred.instances.get(id) {
+                            let is_pos_inst = attr.pos.is_some();
+                            if is_pos_inst != is_pos_pass || (attr.pos.is_none() && attr.value.is_none()) {
+                                continue;
+                            }
+                            self.ensure_instance_evaluated(id, parent_stream, child_scope, eval_origin, cancel_token, None);
+                            if let Some(cur_frame) = self.instance_frames.last_mut()
+                                && let Some(mut inst_fields) = cur_frame.memoized.remove(id)
+                            {
+                                if shift > 0 && attr.io.as_deref() != Some("_root._io") {
+                                    let mut pending = inst_fields.iter_mut().map(|f| (f, shift)).collect::<Vec<_>>();
+                                    while let Some((field, base)) = pending.pop() {
+                                        field.offset = field.offset.saturating_add(base);
+                                        for child in &mut field.children {
+                                            pending.push((child, base));
+                                        }
+                                    }
+                                }
+                                evaluated_fields.extend(inst_fields);
+                            }
+                        }
+                    }
+                }
+                parent_stream.set_pos(parent_saved_pos);
+            }
+
+            self.instance_frames.pop();
+            self.restore_scope_bindings(scope_undo);
+
+            if let Some(target_field) = Self::find_field_by_rel_path_mut(fields, &deferred.rel_path) {
+                target_field.children.extend(evaluated_fields);
+            }
+        }
+
+        self.set_endian(saved_endian);
+        self.global_bit_endian = saved_bit_endian;
+        self.global_encoding = saved_encoding;
+        self.current_unit_root = saved_unit_root;
+        self.current_unit_module_key = saved_unit_module_key;
+        self.stream_size = saved_stream_size;
+        self.active_io_prefixes = saved_active_io;
+        self.id_stack = saved_id_stack;
+    }
+
+    fn resolve_io_expr(&self, io_expr: &str, stream: &KaitaiStream) -> Option<ResolvedIoTarget> {
+        let mut key = if io_expr == "_root._io" {
+            "_root".to_string()
+        } else if io_expr == "_io" {
+            self.active_io_prefixes.last().cloned().unwrap_or_else(|| "_root".to_string())
+        } else {
+            let ctx = self.make_eval_ctx(stream);
+            match ExprEvaluator::evaluate_rich(io_expr, &ctx) {
+                crate::core::structure::expression::ExprValue::IoRef(target) | crate::core::structure::expression::ExprValue::StructRef(target) => {
+                    if target.is_empty() { "_root".to_string() } else { target }
+                }
+                _ => return None,
+            }
+        };
+        while let Some(next) = self.io_aliases.get(&key) {
+            if next == &key {
+                break;
+            }
+            key = next.clone();
+        }
+        if key == "_root" {
+            return Some((key, None, 0));
+        }
+        let buf = self.io_buffers.get(&key).cloned()?;
+        let base = self.io_base_offsets.get(&key).copied().unwrap_or(0);
+        Some((key, Some(buf), base))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn parse_attr_repeated_cancellable(
         &mut self,
@@ -433,30 +1271,114 @@ impl KaitaiInterpreter {
             return AttrRepeatedOutcome {
                 fields: Vec::new(),
                 skipped_by_condition: false,
+                aborted: false,
             };
         }
 
-        // Redirect io: _root._io at attribute level so repeated reads advance on a single root stream.
-        if attr.io.as_deref() == Some("_root._io") {
-            let root_slice = stream.root_data();
-            let mut root_stream = KaitaiStream::new(root_slice);
-            let saved = self.save_root_io_state();
+        // Redirect io: <expr> at repeat level so repeated reads advance on the target stream.
+        if let Some(io_expr) = attr.io.clone()
+            && attr.repeat.is_some()
+        {
+            let cond_uses_index = attr.condition.as_deref().is_some_and(|c| expr_uses_ident(c, "_index"));
+            if let Some(cond) = &attr.condition
+                && !cond_uses_index
+            {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
+                let ctx = self.make_eval_ctx(stream);
+                let cond_holds = if let Some(ref ast) = attr.compiled_condition {
+                    ExprEvaluator::eval_ast_bool(ast, &ctx)
+                } else {
+                    ExprEvaluator::eval_bool(cond, &ctx)
+                };
+                if !cond_holds {
+                    return AttrRepeatedOutcome {
+                        fields: Vec::new(),
+                        skipped_by_condition: true,
+                        aborted: false,
+                    };
+                }
+            }
+            let pos_uses_index = matches!(
+                &attr.pos,
+                Some(KsyValue::Expr(expr)) if expr_uses_ident(expr, "_index") || expr_uses_ident(expr, "_")
+            );
+            let resolved_pos = if attr.pos.is_some() && !pos_uses_index {
+                if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                    let _ = self.ensure_expr_deps(
+                        pos_expr,
+                        attr.compiled_pos.as_ref(),
+                        stream,
+                        scope,
+                        origin,
+                        cancel_token,
+                        tracker.as_deref_mut(),
+                    );
+                }
+                self.resolve_pos(attr, stream)
+            } else {
+                None
+            };
+            let _ = self.ensure_attr_body_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
+            let resolved_count = if attr.repeat.as_deref() == Some("expr")
+                && let Some(ref expr) = attr.repeat_expr
+            {
+                Some(if let Some(ref ast) = attr.compiled_repeat_expr {
+                    self.resolve_count_ast(ast, stream)
+                } else {
+                    self.resolve_count(expr, stream)
+                })
+            } else {
+                None
+            };
+
+            let Some((target_owner, target_buf_opt, target_base)) = self.resolve_io_expr(&io_expr, stream) else {
+                return AttrRepeatedOutcome {
+                    fields: Vec::new(),
+                    skipped_by_condition: false,
+                    aborted: false,
+                };
+            };
+            let mut target_stream = if let Some(ref arc) = target_buf_opt {
+                KaitaiStream::new_with_root(arc, stream.root_data())
+            } else {
+                KaitaiStream::new(stream.root_data())
+            };
+            let saved = self.save_io_redirect_state(&target_owner);
             self.sync_active_io_states(stream);
-            self.stream_size = root_slice.len();
-            self.active_io_prefixes = vec!["_root".to_string()];
-            self.record_io_state("_root", &root_stream);
+            self.stream_size = target_stream.size() as usize;
+            self.active_io_prefixes = vec![target_owner.clone()];
+            self.record_io_state(&target_owner, &target_stream);
+
             let mut attr_no_io = attr.clone();
             attr_no_io.io = None;
-            let res = self.parse_attr_repeated_cancellable(
-                &attr_no_io,
-                &mut root_stream,
-                scope,
-                is_instance,
-                ProgressOrigin::root(origin.emit_root_fields),
-                cancel_token,
-                tracker,
-            );
-            self.restore_root_io_state(saved);
+            if !cond_uses_index {
+                attr_no_io.condition = None;
+                attr_no_io.compiled_condition = None;
+            }
+            if let Some(p) = resolved_pos {
+                attr_no_io.pos = Some(KsyValue::Int(p));
+                attr_no_io.compiled_pos = None;
+            }
+            if let Some(cnt) = resolved_count {
+                attr_no_io.repeat_expr = Some(cnt.to_string());
+                attr_no_io.compiled_repeat_expr = None;
+            }
+            let target_origin = ProgressOrigin {
+                abs_base: target_base,
+                abs_limit: None,
+                emit_root_fields: origin.emit_root_fields && target_owner == "_root",
+            };
+            let mut res = self.parse_attr_repeated_cancellable(&attr_no_io, &mut target_stream, scope, is_instance, target_origin, cancel_token, tracker);
+            self.restore_io_redirect_state(saved);
+            if target_base > 0 && io_expr != "_root._io" {
+                let mut pending = res.fields.iter_mut().map(|f| (f, target_base)).collect::<Vec<_>>();
+                while let Some((field, base)) = pending.pop() {
+                    field.offset = field.offset.saturating_add(base);
+                    for child in &mut field.children {
+                        pending.push((child, base));
+                    }
+                }
+            }
             return res;
         }
 
@@ -465,6 +1387,7 @@ impl KaitaiInterpreter {
         // Handle value instances (computed fields, no stream reading)
         if let Some(value_expr) = &attr.value {
             if let Some(cond) = &attr.condition {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
                 let ctx = self.make_eval_ctx(stream);
                 let cond_holds = if let Some(ref ast) = attr.compiled_condition {
                     ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -475,9 +1398,19 @@ impl KaitaiInterpreter {
                     return AttrRepeatedOutcome {
                         fields: results,
                         skipped_by_condition: true,
+                        aborted: false,
                     };
                 }
             }
+            let _ = self.ensure_expr_deps(
+                value_expr,
+                attr.compiled_value.as_ref(),
+                stream,
+                scope,
+                origin,
+                cancel_token,
+                tracker.as_deref_mut(),
+            );
             let ctx = self.make_eval_ctx(stream);
             let rich_val = if let Some(ref ast) = attr.compiled_value {
                 ExprEvaluator::eval_ast_rich(ast, &ctx)
@@ -491,9 +1424,6 @@ impl KaitaiInterpreter {
                 format!("{}.{}", self.id_stack.join("."), field_id)
             };
             self.record_expr_value(&full_id, &rich_val);
-            if let Some(ref raw_id) = attr.id {
-                self.record_expr_value(raw_id, &rich_val);
-            }
             if is_instance {
                 let f_val = match rich_val {
                     crate::core::structure::expression::ExprValue::Int(v) => {
@@ -503,9 +1433,12 @@ impl KaitaiInterpreter {
                             FieldValue::I64(v)
                         }
                     }
+                    crate::core::structure::expression::ExprValue::UInt(v) => FieldValue::U64(v),
                     crate::core::structure::expression::ExprValue::Float(v) => FieldValue::F64(v),
                     crate::core::structure::expression::ExprValue::Str(s) => FieldValue::String(s),
                     crate::core::structure::expression::ExprValue::Bool(b) => FieldValue::Bool(b),
+                    crate::core::structure::expression::ExprValue::Null => FieldValue::Bytes(Vec::new()),
+                    crate::core::structure::expression::ExprValue::StructRef(_) | crate::core::structure::expression::ExprValue::IoRef(_) => FieldValue::Struct,
                     crate::core::structure::expression::ExprValue::Bytes(b) => FieldValue::Bytes(b),
                     crate::core::structure::expression::ExprValue::Array(ref arr) => {
                         if let Some(b) = rich_val.as_bytes() {
@@ -515,7 +1448,17 @@ impl KaitaiInterpreter {
                         }
                     }
                 };
-                let enum_label = self.resolve_enum_label(attr, &f_val, scope);
+                let effective_enum = attr.enum_ref.clone().or_else(|| {
+                    let ast = attr.compiled_value.clone().or_else(|| ExprAST::compile(value_expr))?;
+                    let silent_ctx = self.make_eval_ctx_silent(stream);
+                    ast.infer_enum_ref(&silent_ctx)
+                });
+                if let Some(ref ename) = effective_enum {
+                    self.string_context.insert(format!("__enum_type__:{full_id}"), ename.clone());
+                }
+                let enum_label = effective_enum
+                    .as_deref()
+                    .and_then(|ename| self.resolve_enum_label_by_name(ename, &f_val, scope));
                 let color = palette::color(self.color_index);
                 self.color_index += 1;
                 self.field_count += 1;
@@ -536,6 +1479,7 @@ impl KaitaiInterpreter {
             return AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: false,
+                aborted: false,
             };
         }
 
@@ -545,6 +1489,7 @@ impl KaitaiInterpreter {
             if let Some(cond) = &attr.condition
                 && !cond_uses_index
             {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, origin, cancel_token, tracker.as_deref_mut());
                 let ctx = self.make_eval_ctx(stream);
                 let cond_holds = if let Some(ref ast) = attr.compiled_condition {
                     ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -555,6 +1500,7 @@ impl KaitaiInterpreter {
                     return AttrRepeatedOutcome {
                         fields: results,
                         skipped_by_condition: true,
+                        aborted: false,
                     };
                 }
             }
@@ -567,16 +1513,26 @@ impl KaitaiInterpreter {
             );
             let mut adjusted_attr = None;
             let mut saved_pos_before_repeat = None;
-            if attr.pos.is_some()
-                && !pos_uses_index
-                && let Some(target_pos) = self.resolve_pos(attr, stream)
-            {
-                saved_pos_before_repeat = Some(stream.pos());
-                stream.set_pos(u64::try_from(target_pos).unwrap_or(u64::MAX));
-                let mut cloned = attr.clone();
-                cloned.pos = None;
-                cloned.compiled_pos = None;
-                adjusted_attr = Some(cloned);
+            if attr.pos.is_some() && !pos_uses_index {
+                if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                    let _ = self.ensure_expr_deps(
+                        pos_expr,
+                        attr.compiled_pos.as_ref(),
+                        stream,
+                        scope,
+                        origin,
+                        cancel_token,
+                        tracker.as_deref_mut(),
+                    );
+                }
+                if let Some(target_pos) = self.resolve_pos(attr, stream) {
+                    saved_pos_before_repeat = Some(stream.pos());
+                    stream.set_pos(u64::try_from(target_pos).unwrap_or(u64::MAX));
+                    let mut cloned = attr.clone();
+                    cloned.pos = None;
+                    cloned.compiled_pos = None;
+                    adjusted_attr = Some(cloned);
+                }
             }
             if attr.condition.is_some() && !cond_uses_index {
                 let cloned = adjusted_attr.get_or_insert_with(|| attr.clone());
@@ -588,10 +1544,20 @@ impl KaitaiInterpreter {
             let mut array_stats = ArrayRunningMinMax::Uninit;
 
             self.update_array_metadata(loop_attr, &results, &mut array_stats);
+            let mut aborted = false;
 
             match repeat.as_str() {
                 "expr" => {
                     if let Some(expr) = &loop_attr.repeat_expr {
+                        let _ = self.ensure_expr_deps(
+                            expr,
+                            loop_attr.compiled_repeat_expr.as_ref(),
+                            stream,
+                            scope,
+                            origin,
+                            cancel_token,
+                            tracker.as_deref_mut(),
+                        );
                         let count = if let Some(ref ast) = loop_attr.compiled_repeat_expr {
                             self.resolve_count_ast(ast, stream)
                         } else {
@@ -603,7 +1569,7 @@ impl KaitaiInterpreter {
                                 break;
                             }
                             self.set_repeat_index(i);
-                            let pos_before = stream.pos();
+                            let bit_pos_before = stream.bit_pos();
                             match self.parse_attr_once(loop_attr, Some(i), stream, scope, is_instance, origin, cancel_token, tracker.as_deref_mut()) {
                                 AttrOnceOutcome::Parsed(field) => {
                                     let field_offset = field.offset;
@@ -619,7 +1585,7 @@ impl KaitaiInterpreter {
                                     results.push(field);
                                     self.update_array_metadata(loop_attr, &results, &mut array_stats);
                                     if loop_attr.pos.is_none() {
-                                        if stream.pos() <= pos_before {
+                                        if stream.bit_pos() <= bit_pos_before && i >= 1024 {
                                             break;
                                         }
                                     } else if field_size == 0 && (field_offset >= stream_len || prev_zero_pos == Some(field_offset)) {
@@ -630,13 +1596,30 @@ impl KaitaiInterpreter {
                                         prev_zero_pos = None;
                                     }
                                 }
+                                AttrOnceOutcome::Partial(field) => {
+                                    if let Some(t) = tracker.as_mut() {
+                                        if origin.emit_root_fields {
+                                            t.record_root_field(&field);
+                                        }
+                                        if !is_cancelled(cancel_token) {
+                                            t.maybe_notify(origin.resolve_offset(stream.pos()));
+                                        }
+                                    }
+                                    results.push(field);
+                                    self.update_array_metadata(loop_attr, &results, &mut array_stats);
+                                    aborted = true;
+                                    break;
+                                }
                                 AttrOnceOutcome::SkippedByCondition => {
                                     if cond_uses_index {
                                         continue;
                                     }
                                     break;
                                 }
-                                AttrOnceOutcome::Failed => break,
+                                AttrOnceOutcome::Failed => {
+                                    aborted = true;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -649,7 +1632,7 @@ impl KaitaiInterpreter {
                             break;
                         }
                         self.set_repeat_index(i);
-                        let pos_before = stream.pos();
+                        let bit_pos_before = stream.bit_pos();
                         match self.parse_attr_once(loop_attr, Some(i), stream, scope, is_instance, origin, cancel_token, tracker.as_deref_mut()) {
                             AttrOnceOutcome::Parsed(field) => {
                                 let span_end = field.offset.saturating_add(field.size);
@@ -667,7 +1650,7 @@ impl KaitaiInterpreter {
                                 results.push(field);
                                 self.update_array_metadata(loop_attr, &results, &mut array_stats);
                                 if loop_attr.pos.is_none() {
-                                    if stream.pos() <= pos_before {
+                                    if stream.bit_pos() <= bit_pos_before {
                                         break;
                                     }
                                 } else if span_end >= stream_len {
@@ -675,6 +1658,20 @@ impl KaitaiInterpreter {
                                 } else {
                                     max_end = Some(max_end.map_or(span_end, |me| me.max(span_end)));
                                 }
+                            }
+                            AttrOnceOutcome::Partial(field) => {
+                                if let Some(t) = tracker.as_mut() {
+                                    if origin.emit_root_fields {
+                                        t.record_root_field(&field);
+                                    }
+                                    if !is_cancelled(cancel_token) {
+                                        t.maybe_notify(origin.resolve_offset(stream.pos()));
+                                    }
+                                }
+                                results.push(field);
+                                self.update_array_metadata(loop_attr, &results, &mut array_stats);
+                                aborted = true;
+                                break;
                             }
                             AttrOnceOutcome::SkippedByCondition | AttrOnceOutcome::Failed => break,
                         }
@@ -691,7 +1688,7 @@ impl KaitaiInterpreter {
                                 break;
                             }
                             self.set_repeat_index(i);
-                            let pos_before = stream.pos();
+                            let bit_pos_before = stream.bit_pos();
                             match self.parse_attr_once(loop_attr, Some(i), stream, scope, is_instance, origin, cancel_token, tracker.as_deref_mut()) {
                                 AttrOnceOutcome::Parsed(field) => {
                                     let span = (field.offset, field.size);
@@ -728,6 +1725,15 @@ impl KaitaiInterpreter {
                                     if is_cancelled(cancel_token) {
                                         break;
                                     }
+                                    let _ = self.ensure_expr_deps(
+                                        until,
+                                        loop_attr.compiled_repeat_until.as_ref(),
+                                        stream,
+                                        scope,
+                                        origin,
+                                        cancel_token,
+                                        tracker.as_deref_mut(),
+                                    );
                                     let ctx = self.make_eval_ctx(stream);
                                     let until_holds = if let Some(ref ast) = loop_attr.compiled_repeat_until {
                                         ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -738,7 +1744,7 @@ impl KaitaiInterpreter {
                                         break;
                                     }
                                     if loop_attr.pos.is_none() {
-                                        if stream.pos() <= pos_before {
+                                        if stream.bit_pos() <= bit_pos_before {
                                             break;
                                         }
                                     } else {
@@ -747,6 +1753,20 @@ impl KaitaiInterpreter {
                                         }
                                         max_end = Some(max_end.map_or(span_end, |me| me.max(span_end)));
                                     }
+                                }
+                                AttrOnceOutcome::Partial(field) => {
+                                    if let Some(t) = tracker.as_mut() {
+                                        if origin.emit_root_fields {
+                                            t.record_root_field(&field);
+                                        }
+                                        if !is_cancelled(cancel_token) {
+                                            t.maybe_notify(origin.resolve_offset(stream.pos()));
+                                        }
+                                    }
+                                    results.push(field);
+                                    self.update_array_metadata(loop_attr, &results, &mut array_stats);
+                                    aborted = true;
+                                    break;
                                 }
                                 AttrOnceOutcome::SkippedByCondition | AttrOnceOutcome::Failed => break,
                             }
@@ -763,6 +1783,7 @@ impl KaitaiInterpreter {
             return AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: false,
+                aborted,
             };
         }
 
@@ -780,15 +1801,34 @@ impl KaitaiInterpreter {
                 AttrRepeatedOutcome {
                     fields: results,
                     skipped_by_condition: false,
+                    aborted: false,
+                }
+            }
+            AttrOnceOutcome::Partial(field) => {
+                if let Some(t) = tracker.as_mut() {
+                    if origin.emit_root_fields {
+                        t.record_root_field(&field);
+                    }
+                    if !is_cancelled(cancel_token) {
+                        t.maybe_notify(origin.resolve_offset(stream.pos()));
+                    }
+                }
+                results.push(field);
+                AttrRepeatedOutcome {
+                    fields: results,
+                    skipped_by_condition: false,
+                    aborted: true,
                 }
             }
             AttrOnceOutcome::SkippedByCondition => AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: true,
+                aborted: false,
             },
             AttrOnceOutcome::Failed => AttrRepeatedOutcome {
                 fields: results,
                 skipped_by_condition: false,
+                aborted: true,
             },
         }
     }
@@ -816,9 +1856,15 @@ impl KaitaiInterpreter {
             .or_else(|| {
                 if matches!(
                     switch_val,
-                    crate::core::structure::expression::ExprValue::Int(_) | crate::core::structure::expression::ExprValue::Bool(_)
+                    crate::core::structure::expression::ExprValue::Int(_)
+                        | crate::core::structure::expression::ExprValue::UInt(_)
+                        | crate::core::structure::expression::ExprValue::Bool(_)
                 ) {
-                    cases.get(&switch_int.to_string())
+                    if let crate::core::structure::expression::ExprValue::UInt(u) = switch_val {
+                        cases.get(&u.to_string()).or_else(|| cases.get(&switch_int.to_string()))
+                    } else {
+                        cases.get(&switch_int.to_string())
+                    }
                 } else {
                     None
                 }
@@ -835,6 +1881,10 @@ impl KaitaiInterpreter {
             let case_val = ExprEvaluator::evaluate_rich(k, &silent_ctx);
             let matched = match (switch_val, &case_val) {
                 (crate::core::structure::expression::ExprValue::Int(a), crate::core::structure::expression::ExprValue::Int(b)) => a == b,
+                (
+                    crate::core::structure::expression::ExprValue::UInt(_) | crate::core::structure::expression::ExprValue::Int(_),
+                    crate::core::structure::expression::ExprValue::UInt(_) | crate::core::structure::expression::ExprValue::Int(_),
+                ) => switch_val.to_i128() == case_val.to_i128(),
                 (crate::core::structure::expression::ExprValue::Bool(a), crate::core::structure::expression::ExprValue::Bool(b)) => a == b,
                 (crate::core::structure::expression::ExprValue::Str(a), crate::core::structure::expression::ExprValue::Str(b)) => a == b,
                 (crate::core::structure::expression::ExprValue::Bytes(a), _) => case_val.as_bytes().is_some_and(|b| a == &b),
@@ -860,39 +1910,124 @@ impl KaitaiInterpreter {
         is_instance: bool,
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
-        tracker: Option<&mut ProgressTracker<'_>>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
     ) -> AttrOnceOutcome {
         if is_cancelled(cancel_token) || self.check_recursion_limit(stream) {
             return AttrOnceOutcome::Failed;
         }
 
-        // Handle io: _root._io by redirecting stream reads to a stream over root_data
-        if attr.io.as_deref() == Some("_root._io") {
-            let root_slice = stream.root_data();
-            let mut root_stream = KaitaiStream::new(root_slice);
-            let saved = self.save_root_io_state();
+        // Redirect io: <expr> (evaluating condition, pos, and size in the caller's stream context first)
+        if let Some(io_expr) = attr.io.clone() {
+            if let Some(cond) = &attr.condition {
+                let _ = self.ensure_attr_condition_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
+                let ctx = self.make_eval_ctx(stream);
+                let cond_holds = if let Some(ref ast) = attr.compiled_condition {
+                    ExprEvaluator::eval_ast_bool(ast, &ctx)
+                } else {
+                    ExprEvaluator::eval_bool(cond, &ctx)
+                };
+                if !cond_holds {
+                    if index.is_none()
+                        && let Some(ref raw_id) = attr.id
+                    {
+                        let full_id = if self.id_stack.is_empty() {
+                            raw_id.clone()
+                        } else {
+                            format!("{}.{raw_id}", self.id_stack.join("."))
+                        };
+                        if !self.has_field_key("", &full_id) {
+                            self.context.insert(format!("__null__:{full_id}"), 1);
+                        }
+                    }
+                    return AttrOnceOutcome::SkippedByCondition;
+                }
+            }
+
+            let resolved_pos = if attr.pos.is_some() {
+                if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                    let _ = self.ensure_expr_deps(
+                        pos_expr,
+                        attr.compiled_pos.as_ref(),
+                        stream,
+                        scope,
+                        progress_origin,
+                        cancel_token,
+                        tracker.as_deref_mut(),
+                    );
+                }
+                let Some(p) = self.resolve_pos(attr, stream) else {
+                    return AttrOnceOutcome::Failed;
+                };
+                Some(p)
+            } else {
+                None
+            };
+
+            let _ = self.ensure_attr_body_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
+
+            let resolved_size = if attr.size.is_some() && !attr.size_eos {
+                self.resolve_size_attr(attr, stream)
+            } else {
+                None
+            };
+
+            let Some((target_owner, target_buf_opt, target_base)) = self.resolve_io_expr(&io_expr, stream) else {
+                return AttrOnceOutcome::Failed;
+            };
+            let mut target_stream = if let Some(ref arc) = target_buf_opt {
+                KaitaiStream::new_with_root(arc, stream.root_data())
+            } else {
+                KaitaiStream::new(stream.root_data())
+            };
+            let saved = self.save_io_redirect_state(&target_owner);
             self.sync_active_io_states(stream);
-            self.stream_size = root_slice.len();
-            self.active_io_prefixes = vec!["_root".to_string()];
-            self.record_io_state("_root", &root_stream);
+            self.stream_size = target_stream.size() as usize;
+            self.active_io_prefixes = vec![target_owner.clone()];
+            self.record_io_state(&target_owner, &target_stream);
+
             let mut attr_no_io = attr.clone();
             attr_no_io.io = None;
-            let res = self.parse_attr_once(
-                &attr_no_io,
-                index,
-                &mut root_stream,
-                scope,
-                is_instance,
-                ProgressOrigin::root(progress_origin.emit_root_fields),
-                cancel_token,
-                tracker,
-            );
-            self.restore_root_io_state(saved);
-            return res;
+            attr_no_io.condition = None;
+            attr_no_io.compiled_condition = None;
+            if let Some(p) = resolved_pos {
+                attr_no_io.pos = Some(KsyValue::Int(p));
+                attr_no_io.compiled_pos = None;
+            }
+            if let Some(sz) = resolved_size {
+                attr_no_io.size = Some(KsyValue::Int(sz));
+                attr_no_io.compiled_size = None;
+            }
+            let target_origin = ProgressOrigin {
+                abs_base: target_base,
+                abs_limit: None,
+                emit_root_fields: progress_origin.emit_root_fields && target_owner == "_root",
+            };
+            let res = self.parse_attr_once(&attr_no_io, index, &mut target_stream, scope, is_instance, target_origin, cancel_token, tracker);
+            self.restore_io_redirect_state(saved);
+            let (mut field, is_partial) = match res {
+                AttrOnceOutcome::Parsed(field) => (field, false),
+                AttrOnceOutcome::Partial(field) => (field, true),
+                other => return other,
+            };
+            if target_base > 0 && io_expr != "_root._io" {
+                let mut pending = vec![(&mut field, target_base)];
+                while let Some((f, base)) = pending.pop() {
+                    f.offset = f.offset.saturating_add(base);
+                    for child in &mut f.children {
+                        pending.push((child, base));
+                    }
+                }
+            }
+            return if is_partial {
+                AttrOnceOutcome::Partial(field)
+            } else {
+                AttrOnceOutcome::Parsed(field)
+            };
         }
 
         // Condition check
         if let Some(cond) = &attr.condition {
+            let _ = self.ensure_attr_condition_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
             let ctx = self.make_eval_ctx(stream);
             let cond_holds = if let Some(ref ast) = attr.compiled_condition {
                 ExprEvaluator::eval_ast_bool(ast, &ctx)
@@ -900,11 +2035,38 @@ impl KaitaiInterpreter {
                 ExprEvaluator::eval_bool(cond, &ctx)
             };
             if !cond_holds {
+                if index.is_none()
+                    && let Some(ref raw_id) = attr.id
+                {
+                    let full_id = if self.id_stack.is_empty() {
+                        raw_id.clone()
+                    } else {
+                        format!("{}.{raw_id}", self.id_stack.join("."))
+                    };
+                    if !self.context.contains_key(&full_id)
+                        && !self.string_context.contains_key(&full_id)
+                        && !self.byte_arrays.contains_key(&full_id)
+                        && !self.array_values.contains_key(&full_id)
+                    {
+                        self.context.insert(format!("__null__:{full_id}"), 1);
+                    }
+                }
                 return AttrOnceOutcome::SkippedByCondition;
             }
         }
 
         let old_pos = if attr.pos.is_some() {
+            if let Some(KsyValue::Expr(ref pos_expr)) = attr.pos {
+                let _ = self.ensure_expr_deps(
+                    pos_expr,
+                    attr.compiled_pos.as_ref(),
+                    stream,
+                    scope,
+                    progress_origin,
+                    cancel_token,
+                    tracker.as_deref_mut(),
+                );
+            }
             let Some(target_pos) = self.resolve_pos(attr, stream) else {
                 return AttrOnceOutcome::Failed;
             };
@@ -914,9 +2076,12 @@ impl KaitaiInterpreter {
         } else {
             None
         };
-        let start_offset = stream.pos() as usize;
+        let mut start_offset = stream.pos() as usize;
+        let mut switch_null = false;
 
-        let parsed = (|| -> Option<ParsedField> {
+        let _ = self.ensure_attr_body_deps(attr, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
+
+        let parsed = (|| -> Option<(ParsedField, bool)> {
             let is_little = self.global_endian == "le";
             let mut size = self.resolve_size_attr(attr, stream);
 
@@ -947,6 +2112,7 @@ impl KaitaiInterpreter {
             let computed_size = size.unwrap_or(0);
 
             // Resolve type and type arguments
+            let mut is_switch = false;
             let (raw_type_str, type_args) = attr
                 .attr_type
                 .as_ref()
@@ -955,11 +2121,13 @@ impl KaitaiInterpreter {
                         let (tname, args) = parse_type_with_args(&s);
                         Some((tname, args))
                     } else if let Some((ref switch_on, ref cases)) = attr.compiled_switch {
+                        is_switch = true;
                         let ctx = self.make_eval_ctx(stream);
                         let switch_val = ExprEvaluator::evaluate_rich(switch_on, &ctx);
                         let chosen = self.match_switch_case(&switch_val, cases, stream);
                         chosen.map(|s| parse_type_with_args(&s))
                     } else if let Some((switch_on, cases)) = type_as_switch(v) {
+                        is_switch = true;
                         let ctx = self.make_eval_ctx(stream);
                         let switch_val = ExprEvaluator::evaluate_rich(&switch_on, &ctx);
                         let chosen = self.match_switch_case(&switch_val, &cases, stream);
@@ -972,6 +2140,33 @@ impl KaitaiInterpreter {
 
             let resolved_type = raw_type_str;
             let type_args = type_args.unwrap_or_default();
+            if resolved_type.as_deref().is_some_and(is_bitfield_type) {
+                start_offset = stream.current_bit_byte_offset();
+            }
+
+            if resolved_type.is_none() && is_switch && attr.size.is_none() && !attr.size_eos && attr.contents.is_none() && Self::attr_terminator(attr).is_none()
+            {
+                if let Some(p) = old_pos {
+                    stream.set_pos(p);
+                }
+                if let Some(ref raw_id) = attr.id {
+                    let fid = if let Some(i) = index { format!("{raw_id}[{i}]") } else { raw_id.clone() };
+                    if self.id_stack.is_empty() {
+                        self.context.insert(format!("__null__:{fid}"), 1);
+                        if index.is_some() {
+                            self.context.insert(format!("__null__:{raw_id}"), 1);
+                        }
+                    } else {
+                        let stack_prefix = self.id_stack.join(".");
+                        self.context.insert(format!("__null__:{stack_prefix}.{fid}"), 1);
+                        if index.is_some() {
+                            self.context.insert(format!("__null__:{stack_prefix}.{raw_id}"), 1);
+                        }
+                    }
+                }
+                switch_null = true;
+                return None;
+            }
 
             let typed_result = if let Some(type_str) = &resolved_type {
                 self.parse_typed_value(
@@ -991,19 +2186,31 @@ impl KaitaiInterpreter {
                 )
             } else if attr.size.is_some() || attr.size_eos || attr.contents.is_some() {
                 let read_size = if attr.size_eos { self.remaining_bytes(stream) } else { computed_size };
-                stream.read_bytes(read_size).map(|buf| {
-                    let processed = Self::process_fixed_bytes(&buf, Self::attr_terminator(attr), Self::attr_pad_right(attr), attr.include).to_vec();
-                    (FieldValue::Bytes(processed), read_size, Vec::new())
-                })
+                match stream.read_bytes(read_size) {
+                    Some(buf) => {
+                        let processed = Self::process_fixed_bytes(&buf, Self::attr_terminator(attr), Self::attr_pad_right(attr), attr.include).to_vec();
+                        Some((FieldValue::Bytes(processed), read_size, Vec::new(), false))
+                    }
+                    None => {
+                        self.record_eof_error(stream);
+                        None
+                    }
+                }
             } else if let Some(term) = Self::attr_terminator(attr) {
                 let pos_before = stream.pos() as usize;
-                stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error).map(|buf| {
-                    let sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
-                    let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include).to_vec();
-                    (FieldValue::Bytes(processed), sz, Vec::new())
-                })
+                match stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error) {
+                    Some(buf) => {
+                        let sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
+                        let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include).to_vec();
+                        Some((FieldValue::Bytes(processed), sz, Vec::new(), false))
+                    }
+                    None => {
+                        self.record_eof_error(stream);
+                        None
+                    }
+                }
             } else {
-                Some((FieldValue::Bytes(Vec::new()), 0, Vec::new()))
+                Some((FieldValue::Bytes(Vec::new()), 0, Vec::new(), false))
             };
 
             // Restore position if we jumped
@@ -1011,7 +2218,7 @@ impl KaitaiInterpreter {
                 stream.set_pos(p);
             }
 
-            let (mut value, final_size, children) = typed_result?;
+            let (mut value, final_size, children, aborted) = typed_result?;
 
             // Apply process transformation if present (for raw bytes; custom types apply process before parsing their substream)
             if let Some(process_val) = &attr.process
@@ -1044,6 +2251,9 @@ impl KaitaiInterpreter {
                     self.record_children_values(&fid, &children);
                     if index.is_some() {
                         self.record_field_value(raw_id, &value);
+                        if value == FieldValue::Struct {
+                            self.string_context.remove(&format!("__struct__:{raw_id}"));
+                        }
                         self.context.insert(format!("{raw_id}._sizeof"), final_size as i64);
                         self.record_children_values(raw_id, &children);
                     }
@@ -1053,17 +2263,15 @@ impl KaitaiInterpreter {
                     let unindexed_id = format!("{}.{}", stack_prefix, raw_id);
 
                     self.record_field_value(&full_id, &value);
-                    self.record_field_value(&unindexed_id, &value);
-                    self.record_field_value(&fid, &value);
-                    self.record_field_value(raw_id, &value);
-
                     self.context.insert(format!("{full_id}._sizeof"), final_size as i64);
-                    self.context.insert(format!("{unindexed_id}._sizeof"), final_size as i64);
-                    self.context.insert(format!("{fid}._sizeof"), final_size as i64);
-                    self.context.insert(format!("{raw_id}._sizeof"), final_size as i64);
-
                     self.record_children_values(&full_id, &children);
+
                     if index.is_some() {
+                        self.record_field_value(&unindexed_id, &value);
+                        if value == FieldValue::Struct {
+                            self.string_context.remove(&format!("__struct__:{unindexed_id}"));
+                        }
+                        self.context.insert(format!("{unindexed_id}._sizeof"), final_size as i64);
                         self.record_children_values(&unindexed_id, &children);
                     }
                 }
@@ -1075,6 +2283,23 @@ impl KaitaiInterpreter {
             };
 
             // Enum label
+            if let Some(ref ename) = attr.enum_ref
+                && let Some(ref raw_id) = attr.id
+            {
+                let fid = if let Some(i) = index { format!("{raw_id}[{i}]") } else { raw_id.clone() };
+                if self.id_stack.is_empty() {
+                    self.string_context.insert(format!("__enum_type__:{fid}"), ename.clone());
+                    if index.is_some() {
+                        self.string_context.insert(format!("__enum_type__:{raw_id}"), ename.clone());
+                    }
+                } else {
+                    let stack_prefix = self.id_stack.join(".");
+                    self.string_context.insert(format!("__enum_type__:{stack_prefix}.{fid}"), ename.clone());
+                    if index.is_some() {
+                        self.string_context.insert(format!("__enum_type__:{stack_prefix}.{raw_id}"), ename.clone());
+                    }
+                }
+            }
             let enum_label = self.resolve_enum_label(attr, &value, scope);
 
             let color = palette::color(self.color_index);
@@ -1082,47 +2307,87 @@ impl KaitaiInterpreter {
             self.field_count += 1;
 
             let type_name = resolved_type.unwrap_or_else(|| "bytes".to_string());
-            Some(ParsedField {
-                id: field_id,
-                field_type: type_name,
-                offset: start_offset,
-                size: final_size,
-                value,
-                color,
-                description: attr.doc.clone(),
-                children,
-                enum_label,
-                is_instance,
-            })
+            Some((
+                ParsedField {
+                    id: field_id,
+                    field_type: type_name,
+                    offset: start_offset,
+                    size: final_size,
+                    value,
+                    color,
+                    description: attr.doc.clone(),
+                    children,
+                    enum_label,
+                    is_instance,
+                },
+                aborted,
+            ))
         })();
 
         match parsed {
-            Some(field) => AttrOnceOutcome::Parsed(field),
+            Some((field, true)) => AttrOnceOutcome::Partial(field),
+            Some((field, false)) => AttrOnceOutcome::Parsed(field),
+            None if switch_null => AttrOnceOutcome::SkippedByCondition,
             None => AttrOnceOutcome::Failed,
         }
     }
 
     fn process_fixed_bytes(buf: &[u8], term: Option<u8>, pad: Option<u8>, include: bool) -> &[u8] {
         let mut slice = buf;
-        let mut found_term = false;
+        if let Some(p) = pad
+            && term != Some(p)
+        {
+            let mut end = slice.len();
+            while end > 0 && slice[end - 1] == p {
+                end -= 1;
+            }
+            slice = &slice[..end];
+        }
         if let Some(t) = term
             && let Some(pos) = slice.iter().position(|&b| b == t)
         {
-            found_term = true;
             let end = if include { pos + 1 } else { pos };
             slice = &slice[..end];
         }
-        if let Some(p) = pad {
-            let skip_strip = found_term && include && term == Some(p);
-            if !skip_strip {
-                let mut end = slice.len();
-                while end > 0 && slice[end - 1] == p {
-                    end -= 1;
-                }
-                slice = &slice[..end];
+        slice
+    }
+
+    fn process_fixed_bytes_multi<'b>(buf: &'b [u8], term: &[u8], pad: Option<u8>, include: bool) -> &'b [u8] {
+        let mut slice = buf;
+        if let Some(p) = pad
+            && !(term.len() == 1 && term[0] == p)
+        {
+            let mut end = slice.len();
+            while end > 0 && slice[end - 1] == p {
+                end -= 1;
             }
+            slice = &slice[..end];
+        }
+        let unit_size = term.len();
+        if unit_size > 0
+            && let Some(chunk_idx) = slice.chunks_exact(unit_size).position(|c| c == term)
+        {
+            let idx = chunk_idx * unit_size;
+            let end = if include { idx + unit_size } else { idx };
+            slice = &slice[..end];
         }
         slice
+    }
+
+    fn strz_terminator(&self, attr: &KsyAttr) -> Vec<u8> {
+        if let Some(t) = Self::attr_terminator(attr) {
+            return vec![t];
+        }
+        let enc = attr.encoding.as_deref().or(self.global_encoding.as_deref()).unwrap_or("");
+        let norm = enc.trim().to_ascii_uppercase().replace('_', "-");
+        match norm.as_str() {
+            "UTF-16LE" | "UTF16LE" | "UTF16-LE" | "UTF-16-LE" | "CSUTF16LE" | "UCS-2LE" | "UCS2LE" | "UTF-16BE" | "UTF16BE" | "UTF16-BE" | "UTF-16-BE"
+            | "CSUTF16BE" | "UCS-2BE" | "UCS2BE" => vec![0, 0],
+            "UTF-32LE" | "UTF32LE" | "UTF32-LE" | "UTF-32-LE" | "CSUTF32LE" | "UTF-32BE" | "UTF32BE" | "UTF32-BE" | "UTF-32-BE" | "CSUTF32BE" => {
+                vec![0, 0, 0, 0]
+            }
+            _ => vec![0],
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1141,8 +2406,53 @@ impl KaitaiInterpreter {
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
         tracker: Option<&mut ProgressTracker<'_>>,
-    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
-        match type_str {
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
+        let is_built_in = matches!(
+            type_str,
+            "u1" | "u2"
+                | "u4"
+                | "u8"
+                | "s1"
+                | "s2"
+                | "s4"
+                | "s8"
+                | "u2le"
+                | "u2be"
+                | "u4le"
+                | "u4be"
+                | "u8le"
+                | "u8be"
+                | "s2le"
+                | "s2be"
+                | "s4le"
+                | "s4be"
+                | "s8le"
+                | "s8be"
+                | "f4"
+                | "f8"
+                | "f4le"
+                | "f4be"
+                | "f8le"
+                | "f8be"
+                | "str"
+                | "strz"
+        ) || is_bitfield_type(type_str);
+        if !is_built_in {
+            return self.parse_custom_type(
+                type_str,
+                type_args,
+                index,
+                attr,
+                start_offset,
+                old_pos,
+                stream,
+                scope,
+                progress_origin,
+                cancel_token,
+                tracker,
+            );
+        }
+        let built_in: Option<(FieldValue, usize, Vec<ParsedField>)> = (|| match type_str {
             "u1" => Some((FieldValue::U8(stream.read_u1()?), 1, Vec::new())),
             "u2" => {
                 let v = if is_little { stream.read_u2le()? } else { stream.read_u2be()? };
@@ -1201,41 +2511,42 @@ impl KaitaiInterpreter {
                     let read_size = if attr.size_eos { self.remaining_bytes(stream) } else { size };
                     let buf = stream.read_bytes_slice(read_size)?;
                     let processed = Self::process_fixed_bytes(buf, Self::attr_terminator(attr), Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), read_size, Vec::new()))
                 } else if let Some(term) = Self::attr_terminator(attr) {
                     let pos_before = stream.pos() as usize;
                     let buf = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error)?;
                     let read_sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
                     let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), read_sz, Vec::new()))
                 } else {
                     Some((FieldValue::String(String::new()), 0, Vec::new()))
                 }
             }
             "strz" => {
-                let term = Self::attr_terminator(attr).unwrap_or(0);
+                let term = self.strz_terminator(attr);
                 if attr.size.is_some() || attr.size_eos {
                     let read_size = if attr.size_eos { self.remaining_bytes(stream) } else { size };
                     let buf = stream.read_bytes_slice(read_size)?;
-                    let processed = Self::process_fixed_bytes(buf, Some(term), Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let processed = Self::process_fixed_bytes_multi(buf, &term, Self::attr_pad_right(attr), attr.include);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), read_size, Vec::new()))
                 } else {
                     let pos_before = stream.pos() as usize;
-                    let buf = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error)?;
+                    let buf = if term.len() == 1 {
+                        stream.read_bytes_term(term[0], attr.include, attr.consume, attr.eos_error)?
+                    } else {
+                        stream.read_bytes_term_multi_aligned(&term, attr.include, attr.consume, attr.eos_error)?
+                    };
                     let sz = (stream.pos() as usize).saturating_sub(pos_before).max(buf.len());
                     let processed = Self::process_fixed_bytes(&buf, None, Self::attr_pad_right(attr), attr.include);
-                    let s = self.decode_string(processed, attr);
+                    let s = self.decode_string(processed, attr, stream.pos() as usize);
                     Some((FieldValue::String(s), sz, Vec::new()))
                 }
             }
             // Bit fields (supporting bN, bNle, bNbe)
-            t if t.starts_with('b')
-                && !t[1..].trim_end_matches("le").trim_end_matches("be").is_empty()
-                && t[1..].trim_end_matches("le").trim_end_matches("be").chars().all(|c| c.is_ascii_digit()) =>
-            {
+            t if is_bitfield_type(t) => {
                 let (bits_str, is_le) = if t.ends_with("le") {
                     (&t[1..t.len() - 2], true)
                 } else if t.ends_with("be") {
@@ -1244,38 +2555,41 @@ impl KaitaiInterpreter {
                     (&t[1..], self.global_bit_endian == "le")
                 };
                 if let Ok(bits) = bits_str.parse::<usize>() {
+                    let bit_start = stream.current_bit_byte_offset();
                     let val = if is_le {
                         stream.read_bits_int_le(bits)?
                     } else {
                         stream.read_bits_int_be(bits)?
                     };
-                    // size representation: we round up to byte representation for highlight purposes
-                    let bytes_needed = bits.div_ceil(8);
-                    Some((FieldValue::U64(val), bytes_needed, Vec::new()))
+                    let bit_end = (stream.pos() as usize).saturating_sub(stream.bits_left() / 8);
+                    let bytes_needed = if bits == 0 { 0 } else { bit_end.saturating_sub(bit_start).max(1) };
+                    let field_val = if bits == 1 && attr.enum_ref.is_none() {
+                        FieldValue::Bool(val != 0)
+                    } else {
+                        FieldValue::U64(val)
+                    };
+                    Some((field_val, bytes_needed, Vec::new()))
                 } else {
                     None
                 }
             }
-            // Custom type
-            custom => self.parse_custom_type(
-                custom,
-                type_args,
-                index,
-                attr,
-                start_offset,
-                old_pos,
-                stream,
-                scope,
-                progress_origin,
-                cancel_token,
-                tracker,
-            ),
+            _ => None,
+        })();
+        if built_in.is_none() {
+            self.record_eof_error(stream);
         }
+        built_in.map(|(v, s, c)| (v, s, c, false))
     }
 
-    fn decode_string(&self, buf: &[u8], attr: &KsyAttr) -> String {
+    fn decode_string(&self, buf: &[u8], attr: &KsyAttr, offset: usize) -> String {
         if let Some(encoding_str) = attr.encoding.as_ref().or(self.global_encoding.as_ref()) {
-            crate::core::structure::expression::decode_bytes(buf, encoding_str)
+            match crate::core::structure::expression::try_decode_bytes(buf, encoding_str) {
+                Ok(s) => s,
+                Err(message) => {
+                    self.errors.borrow_mut().push(ParseError { message, offset });
+                    String::from_utf8_lossy(buf).into_owned()
+                }
+            }
         } else if let Ok(s) = std::str::from_utf8(buf) {
             s.to_string()
         } else {
@@ -1363,7 +2677,18 @@ impl KaitaiInterpreter {
         }
         None
     }
+}
 
+#[derive(Clone)]
+struct EvaluatedParam {
+    name: String,
+    val: crate::core::structure::expression::ExprValue,
+    child_ints: Vec<(String, i64)>,
+    child_strs: Vec<(String, String)>,
+    child_bytes: Vec<(String, Vec<u8>)>,
+}
+
+impl KaitaiInterpreter {
     #[allow(clippy::too_many_arguments)]
     fn parse_custom_type(
         &mut self,
@@ -1378,7 +2703,7 @@ impl KaitaiInterpreter {
         progress_origin: ProgressOrigin,
         cancel_token: Option<&std::sync::atomic::AtomicBool>,
         mut tracker: Option<&mut ProgressTracker<'_>>,
-    ) -> Option<(FieldValue, usize, Vec<ParsedField>)> {
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
         if is_cancelled(cancel_token) {
             return None;
         }
@@ -1390,33 +2715,72 @@ impl KaitaiInterpreter {
             return None;
         }
 
-        let type_def = match scope.get_type(type_name) {
-            Some(t) => t,
+        let resolved = match scope.resolve_type(type_name) {
+            Some(found) => found,
             None => {
-                // Type not found (e.g. imported type like dos_datetime).
+                // Type not found (e.g. unresolved external type like dos_datetime without imports).
                 // Still consume the declared `size` bytes so the stream position stays correct.
                 let size_val = self.resolve_size_attr(attr, stream);
                 if let Some(sz) = size_val
                     && sz > 0
                 {
-                    let buf = stream.read_bytes(sz)?;
-                    return Some((FieldValue::Bytes(buf), sz, Vec::new()));
+                    let Some(buf) = stream.read_bytes(sz) else {
+                        self.record_eof_error(stream);
+                        return None;
+                    };
+                    return Some((FieldValue::Bytes(buf), sz, Vec::new(), false));
                 } else if attr.size_eos {
-                    let buf = stream.read_bytes_remaining()?;
+                    let Some(buf) = stream.read_bytes_remaining() else {
+                        self.record_eof_error(stream);
+                        return None;
+                    };
                     let sz = buf.len();
-                    return Some((FieldValue::Bytes(buf), sz, Vec::new()));
+                    return Some((FieldValue::Bytes(buf), sz, Vec::new(), false));
                 }
                 return None;
             }
         };
+        let type_def = resolved.type_def;
+        let ancestor_chain = resolved.chain;
+        let cross_unit = resolved.imported_module.map(|m| (m, resolved.is_imported_unit_root));
 
         // Evaluate size and type_args in the caller's scope BEFORE pushing callee onto id_stack
         let size_val = self.resolve_size_attr(attr, stream);
         let mut evaluated_params = Vec::new();
         for (i, param) in type_def.params.iter().enumerate() {
             if let Some(arg_expr) = type_args.get(i) {
+                let _ = self.ensure_expr_deps(arg_expr, None, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
                 let ctx = self.make_eval_ctx(stream);
                 let rich_val = ExprEvaluator::evaluate_rich(arg_expr, &ctx);
+
+                if let crate::core::structure::expression::ExprValue::StructRef(ref target) = rich_val
+                    && let Some(cur_frame) = self.instance_frames.last()
+                    && cur_frame.seq_finished
+                {
+                    let cur_prefix = if cur_frame.stack_len == 0 {
+                        String::new()
+                    } else {
+                        self.id_stack[..cur_frame.stack_len].join(".")
+                    };
+                    if target == &cur_prefix {
+                        let mut val_ids: Vec<String> = cur_frame
+                            .instances
+                            .iter()
+                            .filter(|(k, a)| {
+                                a.value.is_some()
+                                    && a.pos.is_none()
+                                    && !cur_frame.evaluated.contains(*k)
+                                    && !cur_frame.in_progress.contains(*k)
+                                    && !cur_frame.deferred_targets.contains_key(*k)
+                            })
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        val_ids.sort();
+                        for vid in val_ids {
+                            let _ = self.ensure_instance_evaluated(&vid, stream, scope, progress_origin, cancel_token, tracker.as_deref_mut());
+                        }
+                    }
+                }
 
                 // Also collect any struct child entries if arg_expr references a struct in caller scope
                 let arg_trimmed = arg_expr.trim();
@@ -1454,10 +2818,105 @@ impl KaitaiInterpreter {
                         }
                     }
                 }
-                evaluated_params.push((param.id.clone(), rich_val, child_ints, child_strs, child_bytes));
+                evaluated_params.push(EvaluatedParam {
+                    name: param.id.clone(),
+                    val: rich_val,
+                    child_ints,
+                    child_strs,
+                    child_bytes,
+                });
             }
         }
 
+        let target_scope = if let Some((imp_mod, _)) = cross_unit {
+            scope.for_imported_module(imp_mod)
+        } else {
+            scope
+        };
+        self.parse_custom_type_in_chain(
+            type_def,
+            &ancestor_chain,
+            target_scope,
+            cross_unit,
+            size_val,
+            evaluated_params,
+            index,
+            attr,
+            start_offset,
+            stream,
+            progress_origin,
+            cancel_token,
+            tracker,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_custom_type_in_chain(
+        &mut self,
+        type_def: &KsyType,
+        chain: &[&KsyType],
+        scope: TypeScope,
+        cross_unit: Option<(&ImportModule, bool)>,
+        size_val: Option<usize>,
+        evaluated_params: Vec<EvaluatedParam>,
+        index: Option<usize>,
+        attr: &KsyAttr,
+        start_offset: usize,
+        stream: &mut KaitaiStream,
+        progress_origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
+        if let Some((first, rest)) = chain.split_first() {
+            let child_scope = scope.child(&first.types, &first.enums);
+            return self.parse_custom_type_in_chain(
+                type_def,
+                rest,
+                child_scope,
+                cross_unit,
+                size_val,
+                evaluated_params,
+                index,
+                attr,
+                start_offset,
+                stream,
+                progress_origin,
+                cancel_token,
+                tracker,
+            );
+        }
+        self.parse_custom_type_body(
+            type_def,
+            scope,
+            cross_unit,
+            size_val,
+            evaluated_params,
+            index,
+            attr,
+            start_offset,
+            stream,
+            progress_origin,
+            cancel_token,
+            tracker,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_custom_type_body(
+        &mut self,
+        type_def: &KsyType,
+        scope: TypeScope,
+        cross_unit: Option<(&ImportModule, bool)>,
+        size_val: Option<usize>,
+        evaluated_params: Vec<EvaluatedParam>,
+        index: Option<usize>,
+        attr: &KsyAttr,
+        start_offset: usize,
+        stream: &mut KaitaiStream,
+        progress_origin: ProgressOrigin,
+        cancel_token: Option<&std::sync::atomic::AtomicBool>,
+        mut tracker: Option<&mut ProgressTracker<'_>>,
+    ) -> Option<(FieldValue, usize, Vec<ParsedField>, bool)> {
         let raw_id = attr.id.clone().unwrap_or_else(|| format!("field_{}", self.field_count));
         let stack_id = if let Some(i) = index { format!("{raw_id}[{i}]") } else { raw_id };
         self.id_stack.push(stack_id);
@@ -1466,7 +2925,37 @@ impl KaitaiInterpreter {
         // Bind evaluated parameters in callee's scope, tracking unqualified bindings for restoration
         let mut scope_undo = ContextUndoLog::default();
         let stack_prefix = self.id_stack.join(".");
-        for (param_id, rich_val, child_ints, child_strs, child_bytes) in evaluated_params {
+        let saved_unit_root = self.current_unit_root.clone();
+        let saved_unit_module_key = self.current_unit_module_key.clone();
+        if let Some((imp_mod, is_unit_root)) = cross_unit {
+            self.struct_parents.insert(stack_prefix.clone(), None);
+            let new_root = if is_unit_root { Some(stack_prefix.clone()) } else { None };
+            self.struct_roots.insert(stack_prefix.clone(), new_root.clone());
+            self.current_unit_root = new_root;
+            self.current_unit_module_key = Some(imp_mod.key.clone());
+            self.bind_unit_enums_with_undo(imp_mod, &mut scope_undo);
+        } else {
+            let parent_prefix = if self.id_stack.len() > 1 {
+                self.id_stack[..self.id_stack.len() - 1].join(".")
+            } else {
+                String::new()
+            };
+            self.struct_parents.insert(stack_prefix.clone(), Some(parent_prefix));
+            self.struct_roots.insert(stack_prefix.clone(), self.current_unit_root.clone());
+        }
+        let evaluated_params_for_defer = if type_def.instances.is_empty() {
+            Vec::new()
+        } else {
+            evaluated_params.clone()
+        };
+        for param in evaluated_params {
+            let EvaluatedParam {
+                name: param_id,
+                val: rich_val,
+                child_ints,
+                child_strs,
+                child_bytes,
+            } = param;
             let scoped_param = format!("{stack_prefix}.{param_id}");
             self.record_expr_value(&scoped_param, &rich_val);
             self.record_expr_value_with_undo(&param_id, &rich_val, &mut scope_undo);
@@ -1492,66 +2981,111 @@ impl KaitaiInterpreter {
             }
         }
 
-        // Save and apply subtype-level meta (endian, bit-endian, encoding)
+        let nested_scope = scope.child(&type_def.types, &type_def.enums);
+        self.bind_scoped_enums_with_undo("", type_def, &mut scope_undo);
+        self.instance_frames.push(InstanceFrame::new(
+            self.id_stack.len(),
+            type_def as *const KsyType as usize,
+            &type_def.instances,
+            progress_origin,
+        ));
+
+        // Save and apply subtype/unit-level meta (endian, bit-endian, encoding)
         let saved_endian = self.global_endian.clone();
         let saved_bit_endian = self.global_bit_endian.clone();
         let saved_encoding = self.global_encoding.clone();
-        if let Some(ref sub_meta) = type_def.meta {
+        let mut endian_ok = true;
+        if let Some((imp_mod, is_unit_root)) = cross_unit {
+            self.global_bit_endian = imp_mod.def.meta.bit_endian.clone().unwrap_or_else(|| "be".to_string());
+            self.global_encoding = imp_mod.def.meta.encoding.clone();
+            if !is_unit_root {
+                endian_ok = self.update_endian_from_meta(&imp_mod.def.meta, stream, nested_scope, progress_origin, cancel_token, true);
+            }
+        }
+        if endian_ok && let Some(ref sub_meta) = type_def.meta {
             if let Some(ref be) = sub_meta.bit_endian {
                 self.global_bit_endian = be.clone();
             }
             if sub_meta.encoding.is_some() {
                 self.global_encoding = sub_meta.encoding.clone();
             }
-            self.update_endian_from_meta(sub_meta, stream);
+            endian_ok = self.update_endian_from_meta(sub_meta, stream, nested_scope, progress_origin, cancel_token, true);
         }
 
-        let nested_scope = scope.child(&type_def.types, &type_def.enums);
-        self.bind_scoped_enums_with_undo("", type_def, &mut scope_undo);
-
-        // If size is explicitly 0, return an empty struct immediately (consume nothing).
-        if size_val == Some(0) {
-            self.record_empty_io_state(&stack_prefix);
-            self.restore_scope_bindings(scope_undo);
-            self.set_endian(saved_endian);
-            self.global_bit_endian = saved_bit_endian;
-            self.global_encoding = saved_encoding;
-            self.recursion_depth -= 1;
-            self.id_stack.pop();
-            return Some((FieldValue::Struct, 0, Vec::new()));
-        }
-
-        // Align bit cursor when entering a new struct ONLY if neither fixed nor calculated bitfields are mid-byte?
-        // Note: In Kaitai Struct, subtypes do not reset bit alignment unless stream changes (substream).
-        let use_substream = (size_val.is_some() && size_val != Some(0)) || attr.size_eos;
+        let term_opt = Self::attr_terminator(attr);
+        let pad_opt = Self::attr_pad_right(attr);
+        let use_substream = size_val.is_some() || attr.size_eos || term_opt.is_some();
         let saved_stream_size = self.stream_size;
         let saved_active_io = self.active_io_prefixes.clone();
 
-        let res = (|| {
+        let res = (|| -> Option<(Vec<ParsedField>, bool)> {
+            if !endian_ok {
+                return None;
+            }
             if use_substream {
-                let sub_size = if attr.size_eos { self.remaining_bytes(stream) } else { size_val.unwrap_or(0) };
-                let processed_buf_opt = if let Some(ref process_val) = attr.process {
-                    let raw_bytes = stream.read_bytes(sub_size)?;
-                    Some(self.apply_process(process_val, &raw_bytes, stream)?)
+                let (outer_consumed, owned_buf_opt) = if size_val.is_some() || attr.size_eos {
+                    let sub_size = if attr.size_eos { self.remaining_bytes(stream) } else { size_val.unwrap_or(0) };
+                    if term_opt.is_some() || pad_opt.is_some() || attr.process.is_some() {
+                        let Some(raw_bytes) = stream.read_bytes(sub_size) else {
+                            self.record_eof_error(stream);
+                            return None;
+                        };
+                        let stripped = Self::process_fixed_bytes(&raw_bytes, term_opt, pad_opt, attr.include);
+                        let final_bytes = if let Some(ref process_val) = attr.process {
+                            self.apply_process(process_val, stripped, stream)?
+                        } else {
+                            stripped.to_vec()
+                        };
+                        (sub_size, Some(final_bytes))
+                    } else {
+                        (sub_size, None)
+                    }
                 } else {
-                    None
+                    let term = term_opt.expect("term_opt must be Some when size/size-eos are absent");
+                    let pos_before = stream.pos() as usize;
+                    let Some(raw_bytes) = stream.read_bytes_term(term, attr.include, attr.consume, attr.eos_error) else {
+                        self.record_eof_error(stream);
+                        return None;
+                    };
+                    let consumed = (stream.pos() as usize).saturating_sub(pos_before);
+                    let stripped = Self::process_fixed_bytes(&raw_bytes, None, pad_opt, attr.include);
+                    let final_bytes = if let Some(ref process_val) = attr.process {
+                        self.apply_process(process_val, stripped, stream)?
+                    } else {
+                        stripped.to_vec()
+                    };
+                    (consumed, Some(final_bytes))
                 };
 
-                let mut sub_stream = if let Some(ref processed_buf) = processed_buf_opt {
+                let mut sub_stream = if let Some(ref processed_buf) = owned_buf_opt {
                     KaitaiStream::new_with_root(processed_buf, stream.root_data())
                 } else {
-                    stream.take_substream(sub_size)?
+                    match stream.take_substream(outer_consumed) {
+                        Some(s) => s,
+                        None => {
+                            self.record_eof_error(stream);
+                            return None;
+                        }
+                    }
                 };
 
                 let effective_sub_size = sub_stream.size() as usize;
+                let sub_buf_arc: std::sync::Arc<[u8]> = std::sync::Arc::from(sub_stream.raw_bytes());
+                let sub_base_offset = if owned_buf_opt.is_some() {
+                    0
+                } else {
+                    progress_origin.abs_base.saturating_add(start_offset)
+                };
+                self.io_buffers.insert(stack_prefix.clone(), sub_buf_arc);
+                self.io_base_offsets.insert(stack_prefix.clone(), sub_base_offset);
                 self.sync_active_io_states(stream);
                 self.active_io_prefixes = vec![stack_prefix.clone()];
                 self.stream_size = effective_sub_size;
                 self.record_io_state(&stack_prefix, &sub_stream);
 
                 let child_base = progress_origin.abs_base.saturating_add(start_offset);
-                let child_limit = if processed_buf_opt.is_some() {
-                    let proc_cap = child_base.saturating_add(sub_size);
+                let child_limit = if owned_buf_opt.is_some() {
+                    let proc_cap = child_base.saturating_add(outer_consumed);
                     Some(progress_origin.abs_limit.map_or(proc_cap, |lim| lim.min(proc_cap)))
                 } else {
                     progress_origin.abs_limit
@@ -1561,31 +3095,12 @@ impl KaitaiInterpreter {
                     abs_limit: child_limit,
                     emit_root_fields: false,
                 };
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.origin = child_origin;
+                }
 
                 let mut fields = Vec::new();
-
-                // Pre-evaluate pos-based instances before seq (e.g. byte0 at pos: ofs)
-                let errors_before_sub = self.errors.borrow().len();
-                let saved_sub_pos = sub_stream.pos();
-                let sub_blocked = compute_preeval_blocked_ids(&type_def.seq, &type_def.instances, nested_scope, false);
-                for (id, inst_attr) in &type_def.instances {
-                    if is_cancelled(cancel_token) {
-                        break;
-                    }
-                    if can_preeval_pos_instance_with_blocked(inst_attr, &sub_blocked, nested_scope, false) {
-                        let mut inst_copy = inst_attr.clone();
-                        inst_copy.id = Some(id.clone());
-                        self.parse_attr_repeated_cancellable(&inst_copy, &mut sub_stream, nested_scope, true, child_origin, cancel_token, None);
-                    }
-                }
-                sub_stream.set_pos(saved_sub_pos);
-                self.errors.borrow_mut().truncate(errors_before_sub);
-
-                // Pre-evaluate value instances without recording errors (in case seq sizes depend on them)
-                if !is_cancelled(cancel_token) {
-                    self.evaluate_value_instances_silent(&type_def.instances, &sub_stream);
-                }
-
+                let mut aborted = false;
                 for nested_attr in &type_def.seq {
                     if is_cancelled(cancel_token) {
                         break;
@@ -1602,17 +3117,27 @@ impl KaitaiInterpreter {
                     if parsed.fields.is_empty() && is_cancelled(cancel_token) {
                         break;
                     }
-                    if !parsed.skipped_by_condition && parsed.fields.is_empty() && nested_attr.repeat.is_none() {
-                        return None;
-                    }
+                    let had_fields = !parsed.fields.is_empty();
                     fields.extend(parsed.fields);
+                    if parsed.aborted || (!parsed.skipped_by_condition && !had_fields && nested_attr.repeat.is_none()) {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
+                    }
                     if is_cancelled(cancel_token) {
                         break;
                     }
-                    if let Some(ref sub_meta) = type_def.meta {
-                        self.update_endian_from_meta(sub_meta, &sub_stream);
+                    if let Some(ref sub_meta) = type_def.meta
+                        && !self.update_endian_from_meta(sub_meta, &mut sub_stream, nested_scope, child_origin, cancel_token, true)
+                    {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
                     }
-                    self.evaluate_value_instances_silent(&type_def.instances, &sub_stream);
                 }
 
                 // Adjust seq offsets from substream-relative to absolute file offsets
@@ -1624,86 +3149,73 @@ impl KaitaiInterpreter {
                     }
                 }
 
-                // Evaluate instances after seq: first pos instances, then refresh value instances, then emit value instances
-                if !is_cancelled(cancel_token) {
-                    for is_pos_pass in [true, false] {
-                        if is_cancelled(cancel_token) {
-                            break;
-                        }
-                        if !is_pos_pass {
-                            self.evaluate_value_instances_silent(&type_def.instances, &sub_stream);
-                        }
-                        for (id, inst_attr) in &type_def.instances {
-                            if is_cancelled(cancel_token) {
-                                break;
-                            }
-                            let is_pos_inst = inst_attr.pos.is_some();
-                            if is_pos_inst != is_pos_pass {
-                                continue;
-                            }
-                            if inst_attr.pos.is_some() || inst_attr.value.is_some() {
-                                let mut inst_copy = inst_attr.clone();
-                                inst_copy.id = Some(id.clone());
-                                let mut inst_fields = self
-                                    .parse_attr_repeated_cancellable(
-                                        &inst_copy,
-                                        &mut sub_stream,
-                                        nested_scope,
-                                        true,
-                                        child_origin,
-                                        cancel_token,
-                                        tracker.as_deref_mut(),
-                                    )
-                                    .fields;
-                                if inst_attr.io.as_deref() != Some("_root._io") {
-                                    let mut inst_pending = inst_fields.iter_mut().map(|field| (field, start_offset)).collect::<Vec<_>>();
-                                    while let Some((field, base)) = inst_pending.pop() {
-                                        field.offset = field.offset.saturating_add(base);
-                                        for child in &mut field.children {
-                                            inst_pending.push((child, base));
-                                        }
-                                    }
-                                }
-                                fields.extend(inst_fields);
-                            }
-                        }
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.seq_finished = true;
+                }
+
+                // Evaluate instances after seq lazily with memoization
+                if !aborted && !is_cancelled(cancel_token) {
+                    let inst_fields =
+                        self.evaluate_current_frame_instances(&mut sub_stream, nested_scope, child_origin, start_offset, cancel_token, tracker.as_deref_mut());
+                    fields.extend(inst_fields);
+                    self.resolve_deferred_children(&mut fields, &mut sub_stream, nested_scope, progress_origin.abs_base, cancel_token);
+                }
+
+                if !aborted
+                    && !is_cancelled(cancel_token)
+                    && let Some(frame) = self.instance_frames.last_mut()
+                    && !frame.deferred_targets.is_empty()
+                {
+                    let targets = std::mem::take(&mut frame.deferred_targets);
+                    let mut grouped: HashMap<usize, Vec<String>> = HashMap::new();
+                    for (id, anc_idx) in targets {
+                        grouped.entry(anc_idx).or_default().push(id);
+                    }
+                    let substream_bytes = Some(sub_stream.raw_bytes().to_vec());
+                    let saved_pos = sub_stream.pos();
+                    let active_io = self.active_io_prefixes.clone();
+                    let stream_sz = self.stream_size;
+                    for (anc_idx, ids) in grouped {
+                        let rel_path = self.id_stack[self.instance_frames[anc_idx].stack_len..].to_vec();
+                        self.instance_frames[anc_idx].deferred_children.push(DeferredChildInstance {
+                            rel_path,
+                            child_full_stack: self.id_stack.clone(),
+                            child_types: type_def.types.clone(),
+                            child_enums: type_def.enums.clone(),
+                            instances: type_def.instances.clone(),
+                            deferred_ids: ids,
+                            child_meta: type_def.meta.clone(),
+                            evaluated_params: evaluated_params_for_defer.clone(),
+                            child_stream_size: stream_sz,
+                            saved_active_io: active_io.clone(),
+                            substream_bytes: substream_bytes.clone(),
+                            stream_abs_base: child_origin.abs_base,
+                            saved_stream_pos: saved_pos,
+                            saved_child_endian: self.global_endian.clone(),
+                            saved_child_bit_endian: self.global_bit_endian.clone(),
+                            saved_child_encoding: self.global_encoding.clone(),
+                            saved_unit_root: self.current_unit_root.clone(),
+                            saved_unit_module_key: self.current_unit_module_key.clone(),
+                        });
                     }
                 }
 
                 self.record_io_state(&stack_prefix, &sub_stream);
-                let new_pos = u64::try_from(start_offset.saturating_add(sub_size)).unwrap_or(u64::MAX);
+                let new_pos = u64::try_from(start_offset.saturating_add(outer_consumed)).unwrap_or(u64::MAX);
                 stream.set_pos(new_pos);
-                Some(fields)
+                Some((fields, aborted))
             } else {
                 self.active_io_prefixes.push(stack_prefix.clone());
                 let child_origin = ProgressOrigin {
                     emit_root_fields: false,
                     ..progress_origin
                 };
-
-                // Pre-evaluate pos-based instances before seq
-                let errors_before = self.errors.borrow().len();
-                let saved_pos = stream.pos();
-                let sub_blocked = compute_preeval_blocked_ids(&type_def.seq, &type_def.instances, nested_scope, false);
-                for (id, inst_attr) in &type_def.instances {
-                    if is_cancelled(cancel_token) {
-                        break;
-                    }
-                    if can_preeval_pos_instance_with_blocked(inst_attr, &sub_blocked, nested_scope, false) {
-                        let mut inst_copy = inst_attr.clone();
-                        inst_copy.id = Some(id.clone());
-                        self.parse_attr_repeated_cancellable(&inst_copy, stream, nested_scope, true, child_origin, cancel_token, None);
-                    }
-                }
-                stream.set_pos(saved_pos);
-                self.errors.borrow_mut().truncate(errors_before);
-
-                // Pre-evaluate value instances without recording errors (in case seq sizes depend on them)
-                if !is_cancelled(cancel_token) {
-                    self.evaluate_value_instances_silent(&type_def.instances, stream);
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.origin = child_origin;
                 }
 
                 let mut fields = Vec::new();
+                let mut aborted = false;
                 for nested_attr in &type_def.seq {
                     if is_cancelled(cancel_token) {
                         break;
@@ -1713,74 +3225,102 @@ impl KaitaiInterpreter {
                     if parsed.fields.is_empty() && is_cancelled(cancel_token) {
                         break;
                     }
-                    if !parsed.skipped_by_condition && parsed.fields.is_empty() && nested_attr.repeat.is_none() {
-                        return None;
-                    }
+                    let had_fields = !parsed.fields.is_empty();
                     fields.extend(parsed.fields);
+                    if parsed.aborted || (!parsed.skipped_by_condition && !had_fields && nested_attr.repeat.is_none()) {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
+                    }
                     if is_cancelled(cancel_token) {
                         break;
                     }
-                    if let Some(ref sub_meta) = type_def.meta {
-                        self.update_endian_from_meta(sub_meta, stream);
+                    if let Some(ref sub_meta) = type_def.meta
+                        && !self.update_endian_from_meta(sub_meta, stream, nested_scope, child_origin, cancel_token, true)
+                    {
+                        if fields.is_empty() {
+                            return None;
+                        }
+                        aborted = true;
+                        break;
                     }
-                    self.evaluate_value_instances_silent(&type_def.instances, stream);
                 }
 
-                // Evaluate instances after seq: first pos instances, then refresh value instances, then emit value instances
-                if !is_cancelled(cancel_token) {
-                    for is_pos_pass in [true, false] {
-                        if is_cancelled(cancel_token) {
-                            break;
-                        }
-                        if !is_pos_pass {
-                            self.evaluate_value_instances_silent(&type_def.instances, stream);
-                        }
-                        for (id, inst_attr) in &type_def.instances {
-                            if is_cancelled(cancel_token) {
-                                break;
-                            }
-                            let is_pos_inst = inst_attr.pos.is_some();
-                            if is_pos_inst != is_pos_pass {
-                                continue;
-                            }
-                            if inst_attr.pos.is_some() || inst_attr.value.is_some() {
-                                let mut inst_copy = inst_attr.clone();
-                                inst_copy.id = Some(id.clone());
-                                fields.extend(
-                                    self.parse_attr_repeated_cancellable(
-                                        &inst_copy,
-                                        stream,
-                                        nested_scope,
-                                        true,
-                                        child_origin,
-                                        cancel_token,
-                                        tracker.as_deref_mut(),
-                                    )
-                                    .fields,
-                                );
-                            }
-                        }
+                if let Some(frame) = self.instance_frames.last_mut() {
+                    frame.seq_finished = true;
+                }
+
+                // Evaluate instances after seq lazily with memoization
+                if !aborted && !is_cancelled(cancel_token) {
+                    let inst_fields = self.evaluate_current_frame_instances(stream, nested_scope, child_origin, 0, cancel_token, tracker.as_deref_mut());
+                    fields.extend(inst_fields);
+                    self.resolve_deferred_children(&mut fields, stream, nested_scope, progress_origin.abs_base, cancel_token);
+                }
+
+                if !aborted
+                    && !is_cancelled(cancel_token)
+                    && let Some(frame) = self.instance_frames.last_mut()
+                    && !frame.deferred_targets.is_empty()
+                {
+                    let targets = std::mem::take(&mut frame.deferred_targets);
+                    let mut grouped: HashMap<usize, Vec<String>> = HashMap::new();
+                    for (id, anc_idx) in targets {
+                        grouped.entry(anc_idx).or_default().push(id);
+                    }
+                    let saved_pos = stream.pos();
+                    let active_io = self.active_io_prefixes.clone();
+                    let stream_sz = self.stream_size;
+                    for (anc_idx, ids) in grouped {
+                        let rel_path = self.id_stack[self.instance_frames[anc_idx].stack_len..].to_vec();
+                        self.instance_frames[anc_idx].deferred_children.push(DeferredChildInstance {
+                            rel_path,
+                            child_full_stack: self.id_stack.clone(),
+                            child_types: type_def.types.clone(),
+                            child_enums: type_def.enums.clone(),
+                            instances: type_def.instances.clone(),
+                            deferred_ids: ids,
+                            child_meta: type_def.meta.clone(),
+                            evaluated_params: evaluated_params_for_defer.clone(),
+                            child_stream_size: stream_sz,
+                            saved_active_io: active_io.clone(),
+                            substream_bytes: None,
+                            stream_abs_base: progress_origin.abs_base,
+                            saved_stream_pos: saved_pos,
+                            saved_child_endian: self.global_endian.clone(),
+                            saved_child_bit_endian: self.global_bit_endian.clone(),
+                            saved_child_encoding: self.global_encoding.clone(),
+                            saved_unit_root: self.current_unit_root.clone(),
+                            saved_unit_module_key: self.current_unit_module_key.clone(),
+                        });
                     }
                 }
+
+                let parent_io = saved_active_io.last().cloned().unwrap_or_else(|| "_root".to_string());
+                self.io_aliases.insert(stack_prefix.clone(), parent_io);
                 self.record_io_state(&stack_prefix, stream);
-                Some(fields)
+                Some((fields, aborted))
             }
         })();
 
+        self.instance_frames.pop();
         self.stream_size = saved_stream_size;
         self.active_io_prefixes = saved_active_io;
         self.restore_scope_bindings(scope_undo);
         self.set_endian(saved_endian);
         self.global_bit_endian = saved_bit_endian;
         self.global_encoding = saved_encoding;
+        self.current_unit_root = saved_unit_root;
+        self.current_unit_module_key = saved_unit_module_key;
         self.recursion_depth -= 1;
         self.id_stack.pop();
 
-        let nested_fields = res?;
+        let (nested_fields, aborted) = res?;
         let current_pos = stream.pos() as usize;
         let total_size = current_pos.saturating_sub(start_offset);
         self.context.insert(format!("{stack_prefix}._sizeof"), total_size as i64);
 
-        Some((FieldValue::Struct, total_size, nested_fields))
+        Some((FieldValue::Struct, total_size, nested_fields, aborted))
     }
 }

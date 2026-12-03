@@ -91,6 +91,7 @@ fn test_unresolved_extra_and_io_identifiers_report_errors() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &byte_arrays,
+        array_values: &eval::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &active_io,
         stream_eof: true,
@@ -99,6 +100,7 @@ fn test_unresolved_extra_and_io_identifiers_report_errors() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_i64("extra", &ctx), 0);
@@ -131,6 +133,7 @@ fn test_scoped_enum_path_lookup_and_error_reporting() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &byte_arrays,
+        array_values: &eval::G_EMPTY_ARRAY_MAP,
         base_path: &[],
         active_io_prefixes: &[],
         stream_eof: false,
@@ -139,6 +142,7 @@ fn test_scoped_enum_path_lookup_and_error_reporting() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_i64("pkg::inner::animal::horse", &ctx), 7);

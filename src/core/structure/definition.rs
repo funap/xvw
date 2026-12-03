@@ -1,6 +1,7 @@
 use crate::core::structure::expression::ExprAST;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 fn default_true() -> bool {
     true
@@ -19,6 +20,8 @@ pub struct KsyDefinition {
     pub enums: HashMap<String, HashMap<String, serde_yaml::Value>>,
     #[serde(default)]
     pub instances: HashMap<String, KsyAttr>,
+    #[serde(skip)]
+    pub(crate) import_registry: Option<Arc<ImportRegistry>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -37,6 +40,8 @@ pub struct KsyMeta {
     #[serde(rename = "bit-endian")]
     pub bit_endian: Option<String>,
     pub encoding: Option<String>,
+    #[serde(default)]
+    pub imports: Vec<String>,
 }
 
 impl KsyMeta {
@@ -209,6 +214,17 @@ impl KsyAttr {
 }
 
 impl KsyDefinition {
+    pub fn to_root_type(&self) -> KsyType {
+        KsyType {
+            meta: Some(self.meta.clone()),
+            params: self.params.clone(),
+            seq: self.seq.clone(),
+            types: self.types.clone(),
+            instances: self.instances.clone(),
+            enums: self.enums.clone(),
+        }
+    }
+
     pub fn compile_expressions(&mut self) {
         for attr in &mut self.seq {
             attr.compile_expressions();
@@ -218,6 +234,127 @@ impl KsyDefinition {
         }
         compile_type_expressions(&mut self.types);
     }
+
+    /// Resolve declared `meta.imports` entries transitively using an arbitrary module loader.
+    ///
+    /// Circular imports are handled cleanly without infinite recursion, and imported modules keep
+    /// their own non-transitive import scopes and meta defaults.
+    pub fn resolve_imports_with<F>(&mut self, mut loader: F) -> Result<(), String>
+    where
+        F: FnMut(&str) -> Result<KsyDefinition, String>,
+    {
+        if self.meta.imports.is_empty() {
+            self.import_registry = None;
+            return Ok(());
+        }
+
+        let mut modules = HashMap::new();
+        let mut loaded_keys = HashSet::new();
+        let mut key_to_id = HashMap::new();
+        let mut root_imports = HashMap::new();
+
+        let root_import_list = self.meta.imports.clone();
+        for raw_imp in root_import_list {
+            let norm_key = normalize_import_path(None, &raw_imp);
+            let mod_id = load_import_unit(&norm_key, &mut loader, &mut modules, &mut loaded_keys, &mut key_to_id)?;
+            root_imports.insert(mod_id, norm_key);
+        }
+
+        self.import_registry = Some(Arc::new(ImportRegistry { modules, root_imports }));
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportModule {
+    pub key: String,
+    pub def: KsyDefinition,
+    pub as_type: KsyType,
+    pub imports: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportRegistry {
+    pub modules: HashMap<String, ImportModule>,
+    pub root_imports: HashMap<String, String>,
+}
+
+/// Normalizes a Kaitai `.ksy` import path relative to `current_module` (if relative)
+/// or from import root (if leading `/`), stripping optional `.ksy` extension.
+pub fn normalize_import_path(current_module: Option<&str>, raw_import: &str) -> String {
+    let trimmed = raw_import.trim().replace('\\', "/");
+    let stripped = trimmed.strip_suffix(".ksy").unwrap_or(&trimmed);
+
+    let (is_abs, mut stack): (bool, Vec<String>) = if stripped.starts_with('/') {
+        (true, Vec::new())
+    } else if let Some(cur) = current_module {
+        let cur_clean = cur.trim().replace('\\', "/");
+        let cur_abs = cur_clean.starts_with('/');
+        let mut parts: Vec<String> = cur_clean.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        if !parts.is_empty() {
+            parts.pop();
+        }
+        (cur_abs, parts)
+    } else {
+        (false, Vec::new())
+    };
+
+    for seg in stripped.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            other => stack.push(other.to_string()),
+        }
+    }
+
+    if is_abs { format!("/{}", stack.join("/")) } else { stack.join("/") }
+}
+
+fn load_import_unit(
+    import_key: &str,
+    loader: &mut dyn FnMut(&str) -> Result<KsyDefinition, String>,
+    modules: &mut HashMap<String, ImportModule>,
+    loaded_keys: &mut HashSet<String>,
+    key_to_id: &mut HashMap<String, String>,
+) -> Result<String, String> {
+    if loaded_keys.contains(import_key) {
+        return Ok(key_to_id
+            .get(import_key)
+            .cloned()
+            .unwrap_or_else(|| import_key.rsplit('/').next().unwrap_or(import_key).to_string()));
+    }
+    loaded_keys.insert(import_key.to_string());
+
+    let mut def = loader(import_key)?;
+    def.compile_expressions();
+    let mod_id = if def.meta.id.is_empty() {
+        import_key.rsplit('/').next().unwrap_or(import_key).to_string()
+    } else {
+        def.meta.id.clone()
+    };
+    key_to_id.insert(import_key.to_string(), mod_id.clone());
+
+    let mut child_imports = HashMap::new();
+    let imp_list = def.meta.imports.clone();
+    for child_raw in imp_list {
+        let child_key = normalize_import_path(Some(import_key), &child_raw);
+        let child_id = load_import_unit(&child_key, loader, modules, loaded_keys, key_to_id)?;
+        child_imports.insert(child_id, child_key);
+    }
+
+    let as_type = def.to_root_type();
+    modules.insert(
+        import_key.to_string(),
+        ImportModule {
+            key: import_key.to_string(),
+            def,
+            as_type,
+            imports: child_imports,
+        },
+    );
+    Ok(mod_id)
 }
 
 fn compile_type_expressions(types: &mut HashMap<String, KsyType>) {

@@ -24,81 +24,85 @@ const CP437_HIGH: [char; 128] = [
 /// including Unicode (UTF-8, UTF-16LE/BE, UTF-32LE/BE), ASCII, ISO-8859-(1..16),
 /// Windows-1250..1258, IBM437 (DOS), IBM866, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, GB18030, Big5, EUC-KR, etc.
 pub fn decode_bytes(bytes: &[u8], encoding: &str) -> String {
+    try_decode_bytes(bytes, encoding).unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned())
+}
+
+pub fn try_decode_bytes(bytes: &[u8], encoding: &str) -> Result<String, String> {
     let raw = encoding.trim();
     let norm = raw.to_ascii_uppercase().replace('_', "-");
 
     match norm.as_str() {
         "ISO-8859-1" | "ISO8859-1" | "LATIN1" | "LATIN-1" | "L1" | "CSISOLATIN1" | "ISO-IR-100" | "IBM819" | "CP819" | "WINDOWS-28591" => {
             // ISO-8859-1: direct byte value to unicode code point mapping (0x00..=0xFF)
-            bytes.iter().map(|&b| b as char).collect()
+            Ok(bytes.iter().map(|&b| b as char).collect())
         }
         "IBM437" | "CP437" | "437" | "CSPC8CODEPAGE437" => {
             // IBM PC OEM Code Page 437
-            bytes
+            Ok(bytes
                 .iter()
                 .map(|&b| if b < 0x80 { b as char } else { CP437_HIGH[(b - 0x80) as usize] })
-                .collect()
+                .collect())
         }
         "UTF-16LE" | "UTF16LE" | "UTF16-LE" | "UTF-16-LE" | "CSUTF16LE" | "UCS-2LE" | "UCS2LE" => {
             let (chunks, _) = bytes.as_chunks::<2>();
             let u16s: Vec<u16> = chunks.iter().map(|&c| u16::from_le_bytes(c)).collect();
-            String::from_utf16_lossy(&u16s)
+            Ok(String::from_utf16_lossy(&u16s))
         }
         "UTF-16BE" | "UTF16BE" | "UTF16-BE" | "UTF-16-BE" | "CSUTF16BE" | "UCS-2BE" | "UCS2BE" => {
             let (chunks, _) = bytes.as_chunks::<2>();
             let u16s: Vec<u16> = chunks.iter().map(|&c| u16::from_be_bytes(c)).collect();
-            String::from_utf16_lossy(&u16s)
+            Ok(String::from_utf16_lossy(&u16s))
         }
         "UTF-32LE" | "UTF32LE" | "UTF32-LE" | "UTF-32-LE" | "CSUTF32LE" => {
             let (chunks, _) = bytes.as_chunks::<4>();
-            chunks
+            Ok(chunks
                 .iter()
                 .map(|&c| {
                     let code = u32::from_le_bytes(c);
                     char::from_u32(code).unwrap_or('\u{FFFD}')
                 })
-                .collect()
+                .collect())
         }
         "UTF-32BE" | "UTF32BE" | "UTF32-BE" | "UTF-32-BE" | "CSUTF32BE" => {
             let (chunks, _) = bytes.as_chunks::<4>();
-            chunks
+            Ok(chunks
                 .iter()
                 .map(|&c| {
                     let code = u32::from_be_bytes(c);
                     char::from_u32(code).unwrap_or('\u{FFFD}')
                 })
-                .collect()
+                .collect())
         }
         "ASCII" | "US-ASCII" | "IBM367" | "CP367" | "CSASCII" | "ISO-IR-6" | "RAW" => {
-            bytes.iter().map(|&b| if b < 128 { b as char } else { '\u{FFFD}' }).collect()
+            Ok(bytes.iter().map(|&b| if b < 128 { b as char } else { '\u{FFFD}' }).collect())
         }
         "UTF-8" | "UTF8" | "ISO-10646/UTF-8" | "ISO-10646/UTF8" | "CP65001" | "CSUTF8" | "UNICODE-1-1-UTF-8" | "UNICODE-2-0-UTF-8" => {
-            String::from_utf8_lossy(bytes).into_owned()
+            Ok(String::from_utf8_lossy(bytes).into_owned())
         }
         "SHIFT-JIS" | "SHIFTJIS" | "S-JIS" | "SJIS" | "PCK" | "CSSHIFTJIS" | "CP932" | "WINDOWS-31J" | "MS932" | "X-SJIS" => {
-            encoding_rs::SHIFT_JIS.decode(bytes).0.into_owned()
+            Ok(encoding_rs::SHIFT_JIS.decode(bytes).0.into_owned())
         }
-        "EUC-JP" | "EUCJP" | "UJIS" | "CSEUCJP" => encoding_rs::EUC_JP.decode(bytes).0.into_owned(),
-        "ISO-2022-JP" | "ISO2022JP" | "CSISO2022JP" => encoding_rs::ISO_2022_JP.decode(bytes).0.into_owned(),
-        "GBK" | "CP936" | "GB2312" | "CHINESE" | "CSGB2312" => encoding_rs::GBK.decode(bytes).0.into_owned(),
-        "GB18030" => encoding_rs::GB18030.decode(bytes).0.into_owned(),
-        "BIG5" | "CSBIG5" | "CP950" | "BIG5-HKSCS" => encoding_rs::BIG5.decode(bytes).0.into_owned(),
-        "EUC-KR" | "EUCKR" | "CSEUCKR" | "KOREAN" | "ISO-IR-149" | "CP949" => encoding_rs::EUC_KR.decode(bytes).0.into_owned(),
-        "IBM866" | "CP866" | "866" | "CSIBM866" => encoding_rs::IBM866.decode(bytes).0.into_owned(),
-        "KOI8-R" | "KOI8R" | "CSKOI8R" => encoding_rs::KOI8_R.decode(bytes).0.into_owned(),
-        "KOI8-U" | "KOI8U" => encoding_rs::KOI8_U.decode(bytes).0.into_owned(),
-        "MACINTOSH" | "MAC-ROMAN" | "MACROMAN" | "MAC" | "CSMACINTOSH" => encoding_rs::MACINTOSH.decode(bytes).0.into_owned(),
+        "EUC-JP" | "EUCJP" | "UJIS" | "CSEUCJP" => Ok(encoding_rs::EUC_JP.decode(bytes).0.into_owned()),
+        "ISO-2022-JP" | "ISO2022JP" | "CSISO2022JP" => Ok(encoding_rs::ISO_2022_JP.decode(bytes).0.into_owned()),
+        "GBK" | "CP936" | "GB2312" | "CHINESE" | "CSGB2312" => Ok(encoding_rs::GBK.decode(bytes).0.into_owned()),
+        "GB18030" => Ok(encoding_rs::GB18030.decode(bytes).0.into_owned()),
+        "BIG5" | "CSBIG5" | "CP950" | "BIG5-HKSCS" => Ok(encoding_rs::BIG5.decode(bytes).0.into_owned()),
+        "EUC-KR" | "EUCKR" | "CSEUCKR" | "KOREAN" | "ISO-IR-149" | "CP949" => Ok(encoding_rs::EUC_KR.decode(bytes).0.into_owned()),
+        "IBM866" | "CP866" | "866" | "CSIBM866" => Ok(encoding_rs::IBM866.decode(bytes).0.into_owned()),
+        "KOI8-R" | "KOI8R" | "CSKOI8R" => Ok(encoding_rs::KOI8_R.decode(bytes).0.into_owned()),
+        "KOI8-U" | "KOI8U" => Ok(encoding_rs::KOI8_U.decode(bytes).0.into_owned()),
+        "MACINTOSH" | "MAC-ROMAN" | "MACROMAN" | "MAC" | "CSMACINTOSH" => Ok(encoding_rs::MACINTOSH.decode(bytes).0.into_owned()),
         _ => {
             if let Some(enc) = encoding_rs::Encoding::for_label(raw.as_bytes()).or_else(|| encoding_rs::Encoding::for_label(norm.as_bytes())) {
-                enc.decode(bytes).0.into_owned()
+                Ok(enc.decode(bytes).0.into_owned())
             } else if let Some(xenc) = crate::core::encoding::Encoding::from_name(raw) {
                 if let Some(enc) = xenc.encoding_rs_ref() {
-                    enc.decode(bytes).0.into_owned()
+                    Ok(enc.decode(bytes).0.into_owned())
                 } else {
-                    String::from_utf8_lossy(bytes).into_owned()
+                    Ok(String::from_utf8_lossy(bytes).into_owned())
                 }
             } else {
-                String::from_utf8_lossy(bytes).into_owned()
+                Err(format!("Unknown encoding: {raw}"))
             }
         }
     }

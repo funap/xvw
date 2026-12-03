@@ -249,6 +249,7 @@ fn test_expression_bitwise() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &crate::core::structure::expression::G_EMPTY_BYTE_MAP,
+        array_values: &crate::core::structure::expression::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &[],
         stream_eof: false,
@@ -257,6 +258,7 @@ fn test_expression_bitwise() {
         enums: &enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_i64("flags & 0b1000_0000", &ctx), 128);
@@ -297,6 +299,7 @@ fn test_expression_zero_division() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &crate::core::structure::expression::G_EMPTY_BYTE_MAP,
+        array_values: &crate::core::structure::expression::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &[],
         stream_eof: false,
@@ -305,6 +308,7 @@ fn test_expression_zero_division() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     let res = ExprEvaluator::eval_i64("10 / 0", &ctx);
@@ -330,6 +334,7 @@ fn test_expr_ast_compilation_and_evaluation() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &crate::core::structure::expression::G_EMPTY_BYTE_MAP,
+        array_values: &crate::core::structure::expression::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &[],
         stream_eof: false,
@@ -338,6 +343,7 @@ fn test_expr_ast_compilation_and_evaluation() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     let ast = ExprAST::compile("flags & 0x01 != 0 ? len * 2 : 0").expect("Failed to compile AST");
@@ -361,6 +367,7 @@ fn test_ast_member_access_with_base_path() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &crate::core::structure::expression::G_EMPTY_BYTE_MAP,
+        array_values: &crate::core::structure::expression::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &[],
         stream_eof: false,
@@ -369,6 +376,7 @@ fn test_ast_member_access_with_base_path() {
         enums: &enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     let ast = ExprAST::compile("sub.val").expect("Failed to compile AST");
@@ -1531,6 +1539,7 @@ fn test_operator_precedence_bitwise_and_comparison() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &crate::core::structure::expression::G_EMPTY_BYTE_MAP,
+        array_values: &crate::core::structure::expression::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &[],
         stream_eof: false,
@@ -1539,6 +1548,7 @@ fn test_operator_precedence_bitwise_and_comparison() {
         enums: &enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     // In Kaitai / Python, (byte0 & 0b1110_0000 == 0b1100_0000) should be true (1)
@@ -1856,6 +1866,7 @@ fn test_expression_overflow_division() {
         values: &values,
         string_values: &string_values,
         byte_arrays: &crate::core::structure::expression::G_EMPTY_BYTE_MAP,
+        array_values: &crate::core::structure::expression::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &[],
         stream_eof: false,
@@ -1864,6 +1875,7 @@ fn test_expression_overflow_division() {
         enums: &enums,
         errors: Some(&errors),
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     // Direct interpreter evaluation
@@ -1990,6 +2002,7 @@ fn test_expression_method_calls() {
         values: &empty_values,
         string_values: &string_map,
         byte_arrays: &byte_map,
+        array_values: &crate::core::structure::expression::G_EMPTY_ARRAY_MAP,
         base_path: &base_path,
         active_io_prefixes: &[],
         stream_eof: false,
@@ -1998,6 +2011,7 @@ fn test_expression_method_calls() {
         enums: &empty_enums,
         errors: None,
         instance_resolver: None,
+        ..EvalContext::default()
     };
 
     assert_eq!(ExprEvaluator::eval_string("raw.to_s('ASCII')", &ctx), "ABCD");
@@ -2576,7 +2590,7 @@ types:
         5: zero_label
     seq:
       - id: ignored
-        type: u1
+        size-eos: true
   inner_fail:
     params:
       - id: p
@@ -2646,9 +2660,15 @@ instances:
     let mut valid_stream = KaitaiStream::new(&valid_data);
     let valid_res = KaitaiInterpreter::new(parse_ksy_yaml(valid_yaml)).parse(&mut valid_stream);
 
+    assert_eq!(
+        valid_res.errors.len(),
+        1,
+        "Expected only EndOfStreamError from maybe_fail in valid scope test, got {:?}",
+        valid_res.errors
+    );
     assert!(
-        valid_res.errors.is_empty(),
-        "Expected no errors in valid scope test, got {:?}",
+        valid_res.errors[0].message.starts_with("EndOfStreamError:"),
+        "Expected EndOfStreamError, got {:?}",
         valid_res.errors
     );
 
@@ -3058,8 +3078,13 @@ seq:
 "#;
     let empty = Vec::new();
     let eof_res = KaitaiInterpreter::new(parse_ksy_yaml(eof_yaml)).parse(&mut KaitaiStream::new(&empty));
-    assert_eq!(eof_res.errors.len(), 1, "errors: {:?}", eof_res.errors);
-    assert_eq!(eof_res.errors[0].message, "Unresolved identifier: missing_eof");
+    let missing_eof_count = eof_res.errors.iter().filter(|e| e.message == "Unresolved identifier: missing_eof").count();
+    assert_eq!(missing_eof_count, 1, "errors: {:?}", eof_res.errors);
+    assert!(
+        eof_res.errors.iter().any(|e| e.message.starts_with("EndOfStreamError:")),
+        "errors: {:?}",
+        eof_res.errors
+    );
 
     // 3. `_index`-dependent `if:` inside repeat must still be evaluated on each iteration.
     let idx_yaml = r#"

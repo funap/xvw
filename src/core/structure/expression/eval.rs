@@ -1,5 +1,5 @@
-use super::ast::{BinaryOp, ExprAST, UnaryOp};
-use super::encoding::decode_bytes;
+use super::ast::{BinaryOp, ExprAST, FStringPart, UnaryOp};
+use super::encoding::try_decode_bytes;
 use std::collections::HashMap;
 
 pub struct ExprEvaluator;
@@ -12,6 +12,7 @@ pub struct EvalContext<'a> {
     pub values: &'a HashMap<String, i64>,
     pub string_values: &'a HashMap<String, String>,
     pub byte_arrays: &'a HashMap<String, Vec<u8>>,
+    pub array_values: &'a HashMap<String, Vec<ExprValue>>,
     pub base_path: &'a [String],
     pub active_io_prefixes: &'a [String],
     pub stream_eof: bool,
@@ -20,40 +21,57 @@ pub struct EvalContext<'a> {
     pub enums: &'a HashMap<String, HashMap<String, String>>,
     pub errors: Option<&'a std::cell::RefCell<Vec<crate::core::structure::types::ParseError>>>,
     pub instance_resolver: Option<&'a InstanceResolver<'a>>,
+    pub current_unit_root: Option<&'a str>,
+    pub struct_parents: &'a HashMap<String, Option<String>>,
+    pub struct_roots: &'a HashMap<String, Option<String>>,
 }
 
 impl<'a> EvalContext<'a> {
     pub fn simple(values: &'a HashMap<String, i64>, base_path: &'a [String]) -> Self {
-        let empty_strings = &G_EMPTY_STRING_MAP;
-        let empty_enums = &G_EMPTY_ENUM_MAP;
-        let empty_bytes = &G_EMPTY_BYTE_MAP;
         Self {
             values,
-            string_values: empty_strings,
-            byte_arrays: empty_bytes,
+            string_values: &G_EMPTY_STRING_MAP,
+            byte_arrays: &G_EMPTY_BYTE_MAP,
+            array_values: &G_EMPTY_ARRAY_MAP,
             base_path,
             active_io_prefixes: &[],
             stream_eof: false,
             stream_size: 0,
             stream_pos: 0,
-            enums: empty_enums,
+            enums: &G_EMPTY_ENUM_MAP,
             errors: None,
             instance_resolver: None,
+            current_unit_root: Some(""),
+            struct_parents: &G_EMPTY_BOUNDARY_MAP,
+            struct_roots: &G_EMPTY_BOUNDARY_MAP,
         }
     }
 }
 
+impl Default for EvalContext<'_> {
+    fn default() -> Self {
+        Self::simple(&G_EMPTY_INT_MAP, &[])
+    }
+}
+
+pub static G_EMPTY_INT_MAP: std::sync::LazyLock<HashMap<String, i64>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_STRING_MAP: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_ENUM_MAP: std::sync::LazyLock<HashMap<String, HashMap<String, String>>> = std::sync::LazyLock::new(HashMap::new);
 pub static G_EMPTY_BYTE_MAP: std::sync::LazyLock<HashMap<String, Vec<u8>>> = std::sync::LazyLock::new(HashMap::new);
+pub static G_EMPTY_ARRAY_MAP: std::sync::LazyLock<HashMap<String, Vec<ExprValue>>> = std::sync::LazyLock::new(HashMap::new);
+pub static G_EMPTY_BOUNDARY_MAP: std::sync::LazyLock<HashMap<String, Option<String>>> = std::sync::LazyLock::new(HashMap::new);
 
 /// Expression value - can be integer, float, string, bool, byte array, or general array
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprValue {
     Int(i64),
+    UInt(u64),
     Float(f64),
     Str(String),
     Bool(bool),
+    Null,
+    StructRef(String),
+    IoRef(String),
     Bytes(Vec<u8>),
     Array(Vec<ExprValue>),
 }
@@ -62,6 +80,7 @@ impl ExprValue {
     pub fn to_i64(&self) -> i64 {
         match self {
             ExprValue::Int(v) => *v,
+            ExprValue::UInt(v) => *v as i64,
             ExprValue::Float(v) => *v as i64,
             ExprValue::Str(_) => 0,
             ExprValue::Bool(v) => {
@@ -71,15 +90,37 @@ impl ExprValue {
                     0
                 }
             }
-            ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+            ExprValue::Null | ExprValue::StructRef(_) | ExprValue::IoRef(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+        }
+    }
+    pub fn to_i128(&self) -> i128 {
+        match self {
+            ExprValue::Int(v) => *v as i128,
+            ExprValue::UInt(v) => *v as i128,
+            ExprValue::Float(v) => *v as i128,
+            ExprValue::Bool(v) => i128::from(*v),
+            ExprValue::Str(_) | ExprValue::Null | ExprValue::StructRef(_) | ExprValue::IoRef(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+        }
+    }
+    pub fn is_uint(&self) -> bool {
+        matches!(self, ExprValue::UInt(_))
+    }
+    pub fn int_or_uint(val: i128, prefer_unsigned: bool) -> Self {
+        if prefer_unsigned && val > i64::MAX as i128 && val <= u64::MAX as i128 {
+            ExprValue::UInt(val as u64)
+        } else {
+            ExprValue::Int(val as i64)
         }
     }
     pub fn to_bool(&self) -> bool {
         match self {
             ExprValue::Int(v) => *v != 0,
+            ExprValue::UInt(v) => *v != 0,
             ExprValue::Float(v) => *v != 0.0,
             ExprValue::Str(s) => !s.is_empty(),
             ExprValue::Bool(v) => *v,
+            ExprValue::Null => false,
+            ExprValue::StructRef(_) | ExprValue::IoRef(_) => true,
             ExprValue::Bytes(b) => !b.is_empty(),
             ExprValue::Array(a) => !a.is_empty(),
         }
@@ -87,9 +128,12 @@ impl ExprValue {
     pub fn to_string_val(&self) -> String {
         match self {
             ExprValue::Int(v) => v.to_string(),
+            ExprValue::UInt(v) => v.to_string(),
             ExprValue::Float(v) => v.to_string(),
             ExprValue::Str(s) => s.clone(),
             ExprValue::Bool(v) => v.to_string(),
+            ExprValue::Null => "null".to_string(),
+            ExprValue::StructRef(p) | ExprValue::IoRef(p) => p.clone(),
             ExprValue::Bytes(b) => String::from_utf8_lossy(b).to_string(),
             ExprValue::Array(a) => {
                 let parts: Vec<String> = a.iter().map(|v| v.to_string_val()).collect();
@@ -103,6 +147,7 @@ impl ExprValue {
     pub fn to_f64(&self) -> f64 {
         match self {
             ExprValue::Int(v) => *v as f64,
+            ExprValue::UInt(v) => *v as f64,
             ExprValue::Float(v) => *v,
             ExprValue::Str(_) => 0.0,
             ExprValue::Bool(v) => {
@@ -112,7 +157,7 @@ impl ExprValue {
                     0.0
                 }
             }
-            ExprValue::Bytes(_) | ExprValue::Array(_) => 0.0,
+            ExprValue::Null | ExprValue::StructRef(_) | ExprValue::IoRef(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0.0,
         }
     }
     /// Coerces a byte array or an array of byte integers `[0x41, 0x42]` to a `Vec<u8>`.
@@ -123,7 +168,8 @@ impl ExprValue {
                 let mut bytes = Vec::with_capacity(items.len());
                 for item in items {
                     match item {
-                        ExprValue::Int(n) => bytes.push(*n as u8),
+                        ExprValue::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                        ExprValue::UInt(u) if *u <= 255 => bytes.push(*u as u8),
                         _ => return None,
                     }
                 }
@@ -204,6 +250,46 @@ enum PathSegment {
     Index(i64),
 }
 
+pub(super) fn parse_str_to_int_checked(s: &str, radix: u32) -> Result<ExprValue, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.ends_with('_') || trimmed.contains("__") {
+        return Err(format!("Cannot parse string as base-{radix} integer: {s:?}"));
+    }
+    let cleaned: String = trimmed.chars().filter(|&c| c != '_').collect();
+    let (is_neg, rest) = if let Some(r) = cleaned.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = cleaned.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, cleaned.as_str())
+    };
+    let parsed = if (rest.starts_with("0x") || rest.starts_with("0X")) && (radix == 16 || radix == 10) {
+        u64::from_str_radix(&rest[2..], 16)
+    } else if (rest.starts_with("0b") || rest.starts_with("0B")) && (radix == 2 || radix == 10) {
+        u64::from_str_radix(&rest[2..], 2)
+    } else if (rest.starts_with("0o") || rest.starts_with("0O")) && (radix == 8 || radix == 10) {
+        u64::from_str_radix(&rest[2..], 8)
+    } else {
+        u64::from_str_radix(rest, radix.clamp(2, 36))
+    };
+    match parsed {
+        Ok(v) => {
+            if is_neg {
+                if v == (i64::MAX as u64) + 1 {
+                    Ok(ExprValue::Int(i64::MIN))
+                } else {
+                    Ok(ExprValue::Int((v as i64).wrapping_neg()))
+                }
+            } else if v > i64::MAX as u64 {
+                Ok(ExprValue::UInt(v))
+            } else {
+                Ok(ExprValue::Int(v as i64))
+            }
+        }
+        Err(_) => Err(format!("ConversionError: invalid base-{radix} integer: {s:?}")),
+    }
+}
+
 pub(super) fn parse_str_to_int(s: &str, radix: u32) -> i64 {
     let cleaned: String = s.trim().chars().filter(|&c| c != '_').collect();
     if cleaned.is_empty() {
@@ -236,19 +322,29 @@ pub(super) fn parse_str_to_int(s: &str, radix: u32) -> i64 {
 
 fn eval_array_min(items: &[ExprValue]) -> Option<ExprValue> {
     let first = items.first()?;
+    if items.iter().any(|v| v.is_float()) {
+        return items.iter().map(|v| v.to_f64()).reduce(f64::min).map(ExprValue::Float);
+    }
     match first {
         ExprValue::Str(_) => items.iter().map(|v| v.to_string_val()).min().map(ExprValue::Str),
-        ExprValue::Float(_) => items.iter().map(|v| v.to_f64()).reduce(f64::min).map(ExprValue::Float),
-        _ => items.iter().map(|v| v.to_i64()).min().map(ExprValue::Int),
+        _ => {
+            let prefer_u = items.iter().any(|v| v.is_uint());
+            items.iter().map(|v| v.to_i128()).min().map(|m| ExprValue::int_or_uint(m, prefer_u))
+        }
     }
 }
 
 fn eval_array_max(items: &[ExprValue]) -> Option<ExprValue> {
     let first = items.first()?;
+    if items.iter().any(|v| v.is_float()) {
+        return items.iter().map(|v| v.to_f64()).reduce(f64::max).map(ExprValue::Float);
+    }
     match first {
         ExprValue::Str(_) => items.iter().map(|v| v.to_string_val()).max().map(ExprValue::Str),
-        ExprValue::Float(_) => items.iter().map(|v| v.to_f64()).reduce(f64::max).map(ExprValue::Float),
-        _ => items.iter().map(|v| v.to_i64()).max().map(ExprValue::Int),
+        _ => {
+            let prefer_u = items.iter().any(|v| v.is_uint());
+            items.iter().map(|v| v.to_i128()).max().map(|m| ExprValue::int_or_uint(m, prefer_u))
+        }
     }
 }
 
@@ -257,11 +353,23 @@ impl ExprAST {
         if path.is_empty() {
             return None;
         }
+        if ctx.values.get(&format!("__null__:{path}")).copied().unwrap_or(0) != 0 {
+            return Some(ExprValue::Null);
+        }
         if let Some(&bits) = ctx.values.get(&format!("__float__:{path}")) {
             return Some(ExprValue::Float(f64::from_bits(bits as u64)));
         }
         if let Some(&b) = ctx.values.get(&format!("__bool__:{path}")) {
             return Some(ExprValue::Bool(b != 0));
+        }
+        if let Some(arr) = ctx.array_values.get(path) {
+            return Some(ExprValue::Array(arr.clone()));
+        }
+        if let Some(io_target) = ctx.string_values.get(&format!("__io__:{path}")) {
+            return Some(ExprValue::IoRef(io_target.clone()));
+        }
+        if let Some(struct_target) = ctx.string_values.get(&format!("__struct__:{path}")) {
+            return Some(ExprValue::StructRef(struct_target.clone()));
         }
         if let Some(val) = ctx.string_values.get(path) {
             return Some(ExprValue::Str(val.clone()));
@@ -270,12 +378,15 @@ impl ExprAST {
             return Some(ExprValue::Bytes(val.clone()));
         }
         if let Some(&val) = ctx.values.get(path) {
+            if ctx.values.get(&format!("__uint__:{path}")).copied().unwrap_or(0) != 0 {
+                return Some(ExprValue::UInt(val as u64));
+            }
             return Some(ExprValue::Int(val));
         }
         None
     }
 
-    fn eval_builtin_property(base_val: ExprValue, member: &str) -> Option<ExprValue> {
+    fn eval_builtin_property(base_val: ExprValue, member: &str, ctx: &EvalContext) -> Option<ExprValue> {
         match member {
             "to_s" => match base_val {
                 ExprValue::Array(_) => {
@@ -288,7 +399,19 @@ impl ExprAST {
                 other => Some(ExprValue::Str(other.to_string_val())),
             },
             "to_i" => match base_val {
-                ExprValue::Str(ref s) => Some(ExprValue::Int(parse_str_to_int(s, 10))),
+                ExprValue::Str(ref s) => match parse_str_to_int_checked(s, 10) {
+                    Ok(v) => Some(v),
+                    Err(msg) => {
+                        if let Some(err_cell) = ctx.errors {
+                            err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                                message: msg,
+                                offset: ctx.stream_pos,
+                            });
+                        }
+                        Some(ExprValue::Int(0))
+                    }
+                },
+                ExprValue::UInt(u) => Some(ExprValue::UInt(u)),
                 other => Some(ExprValue::Int(other.to_i64())),
             },
             "length" | "size" => match base_val {
@@ -348,6 +471,9 @@ impl ExprAST {
                     segments.push(PathSegment::Index(idx));
                     curr = base;
                 }
+                ExprAST::Cast { base, .. } => {
+                    curr = base;
+                }
                 _ => return None,
             }
         }
@@ -367,9 +493,22 @@ impl ExprAST {
             match seg {
                 PathSegment::Ident(name) => {
                     if name == "_root" {
-                        stack.clear();
+                        let cur = stack.join(".");
+                        let root_target = ctx.struct_roots.get(&cur).map(|o| o.as_deref()).unwrap_or(ctx.current_unit_root);
+                        match root_target {
+                            Some("") => stack.clear(),
+                            Some(r) => stack = r.split('.').map(String::from).collect(),
+                            None => return None,
+                        }
                     } else if name == "_parent" {
-                        if stack.pop().is_none() && reject_parent_underflow {
+                        let cur = stack.join(".");
+                        if let Some(parent_opt) = ctx.struct_parents.get(&cur) {
+                            match parent_opt.as_deref() {
+                                Some("") => stack.clear(),
+                                Some(p) => stack = p.split('.').map(String::from).collect(),
+                                None => return None,
+                            }
+                        } else if stack.pop().is_none() && reject_parent_underflow {
                             return None;
                         }
                     } else if name == "_" && idx == 0 {
@@ -536,6 +675,7 @@ impl ExprAST {
     fn format_expr_path(&self) -> Option<String> {
         match self {
             ExprAST::Identifier(id) => Some(id.clone()),
+            ExprAST::Cast { base, .. } => base.format_expr_path(),
             ExprAST::MemberAccess { base, member, is_enum: false } => Some(format!("{}.{}", base.format_expr_path()?, member)),
             ExprAST::IndexAccess { base, index } => {
                 if let ExprAST::Number(idx) = &**index {
@@ -551,11 +691,54 @@ impl ExprAST {
     pub fn eval(&self, ctx: &EvalContext) -> ExprValue {
         match self {
             ExprAST::Number(n) => ExprValue::Int(*n),
+            ExprAST::UnsignedNumber(u) => ExprValue::UInt(*u),
             ExprAST::Float(f) => ExprValue::Float(*f),
             ExprAST::Str(s) => ExprValue::Str(s.clone()),
+            ExprAST::FString(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    match part {
+                        FStringPart::Literal(s) => out.push_str(s),
+                        FStringPart::Expr(expr) => out.push_str(&expr.eval(ctx).to_string_val()),
+                    }
+                }
+                ExprValue::Str(out)
+            }
             ExprAST::Bool(b) => ExprValue::Bool(*b),
+            ExprAST::Null => ExprValue::Null,
             ExprAST::Array(items) => ExprValue::Array(items.iter().map(|item| item.eval(ctx)).collect()),
             ExprAST::Identifier(id) => self.eval_identifier(id, ctx),
+            ExprAST::SizeofType(type_name) => {
+                if let Some(&sz) = ctx.values.get(&format!("__sizeof__:{type_name}")) {
+                    return ExprValue::Int(sz);
+                }
+                if let Some(err_cell) = ctx.errors {
+                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                        message: format!("Unknown type for sizeof: {type_name}"),
+                        offset: ctx.stream_pos,
+                    });
+                }
+                ExprValue::Int(0)
+            }
+            ExprAST::Cast { base, target_type } => {
+                let val = base.eval(ctx);
+                match target_type.as_str() {
+                    "bytes" => val.as_bytes().map(ExprValue::Bytes).unwrap_or(val),
+                    "str" => ExprValue::Str(val.to_string_val()),
+                    "bool" => ExprValue::Bool(val.to_bool()),
+                    "u1" => ExprValue::Int((val.to_i64() as u8) as i64),
+                    "u2" | "u2le" | "u2be" => ExprValue::Int((val.to_i64() as u16) as i64),
+                    "u4" | "u4le" | "u4be" => ExprValue::Int((val.to_i64() as u32) as i64),
+                    "u8" | "u8le" | "u8be" => ExprValue::UInt(val.to_i64() as u64),
+                    "s1" => ExprValue::Int((val.to_i64() as i8) as i64),
+                    "s2" | "s2le" | "s2be" => ExprValue::Int((val.to_i64() as i16) as i64),
+                    "s4" | "s4le" | "s4be" => ExprValue::Int((val.to_i64() as i32) as i64),
+                    "s8" | "s8le" | "s8be" => ExprValue::Int(val.to_i64()),
+                    "f4" | "f4le" | "f4be" => ExprValue::Float((val.to_f64() as f32) as f64),
+                    "f8" | "f8le" | "f8be" => ExprValue::Float(val.to_f64()),
+                    _ => val,
+                }
+            }
             ExprAST::MemberAccess { base, member, is_enum } => self.eval_member_access(base, member, *is_enum, ctx),
             ExprAST::IndexAccess { base, index } => {
                 let idx_i64 = index.eval(ctx).to_i64();
@@ -586,25 +769,52 @@ impl ExprAST {
                 match method.as_str() {
                     "to_s" => {
                         let encoding = args.first().map(|a| a.eval(ctx).to_string_val()).unwrap_or_else(|| "UTF-8".to_string());
+                        let decode_checked = |b: &[u8]| match try_decode_bytes(b, &encoding) {
+                            Ok(s) => s,
+                            Err(msg) => {
+                                if let Some(err_cell) = ctx.errors {
+                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                                        message: msg,
+                                        offset: ctx.stream_pos,
+                                    });
+                                }
+                                String::from_utf8_lossy(b).into_owned()
+                            }
+                        };
                         match base_val {
-                            ExprValue::Bytes(ref b) => ExprValue::Str(decode_bytes(b, &encoding)),
+                            ExprValue::Bytes(ref b) => ExprValue::Str(decode_checked(b)),
                             ExprValue::Array(_) => {
                                 if let Some(b) = base_val.as_bytes() {
-                                    ExprValue::Str(decode_bytes(&b, &encoding))
+                                    ExprValue::Str(decode_checked(&b))
                                 } else {
                                     ExprValue::Str(base_val.to_string_val())
                                 }
                             }
                             ExprValue::Int(v) => ExprValue::Str(v.to_string()),
+                            ExprValue::UInt(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Float(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Bool(v) => ExprValue::Str(v.to_string()),
+                            ExprValue::Null => ExprValue::Str("null".to_string()),
+                            ExprValue::StructRef(p) | ExprValue::IoRef(p) => ExprValue::Str(p),
                             ExprValue::Str(s) => ExprValue::Str(s),
                         }
                     }
                     "to_i" => {
                         let radix = args.first().map(|a| a.eval(ctx).to_i64() as u32).unwrap_or(10);
                         match base_val {
-                            ExprValue::Str(ref s) => ExprValue::Int(parse_str_to_int(s, radix)),
+                            ExprValue::Str(ref s) => match parse_str_to_int_checked(s, radix) {
+                                Ok(v) => v,
+                                Err(msg) => {
+                                    if let Some(err_cell) = ctx.errors {
+                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                                            message: msg,
+                                            offset: ctx.stream_pos,
+                                        });
+                                    }
+                                    ExprValue::Int(0)
+                                }
+                            },
+                            ExprValue::UInt(u) => ExprValue::UInt(u),
                             _ => ExprValue::Int(base_val.to_i64()),
                         }
                     }
@@ -618,7 +828,7 @@ impl ExprAST {
                         let sub: String = chars[start..end].iter().collect();
                         ExprValue::Str(sub)
                     }
-                    other => Self::eval_builtin_property(base_val, other).unwrap_or(ExprValue::Int(0)),
+                    other => Self::eval_builtin_property(base_val, other, ctx).unwrap_or(ExprValue::Int(0)),
                 }
             }
             ExprAST::Unary { op, operand } => {
@@ -628,11 +838,23 @@ impl ExprAST {
                     UnaryOp::Neg => {
                         if val.is_float() {
                             ExprValue::Float(-val.to_f64())
+                        } else if let ExprValue::UInt(u) = val {
+                            if u == (i64::MAX as u64) + 1 {
+                                ExprValue::Int(i64::MIN)
+                            } else {
+                                ExprValue::Int((u as i64).wrapping_neg())
+                            }
                         } else {
                             ExprValue::Int(val.to_i64().wrapping_neg())
                         }
                     }
-                    UnaryOp::BitNot => ExprValue::Int(!val.to_i64()),
+                    UnaryOp::BitNot => {
+                        if let ExprValue::UInt(u) = val {
+                            ExprValue::UInt(!u)
+                        } else {
+                            ExprValue::Int(!val.to_i64())
+                        }
+                    }
                 }
             }
             ExprAST::Ternary {
@@ -666,12 +888,15 @@ impl ExprAST {
                 _ => {
                     let l = left.eval(ctx);
                     let r = right.eval(ctx);
+                    let prefer_u = l.is_uint() || r.is_uint();
                     match op {
                         BinaryOp::Add => {
                             if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
                                 ExprValue::Str(format!("{}{}", l.to_string_val(), r.to_string_val()))
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Float(l.to_f64() + r.to_f64())
+                            } else if prefer_u {
+                                ExprValue::int_or_uint(l.to_i128() + r.to_i128(), true)
                             } else {
                                 ExprValue::Int(l.to_i64().wrapping_add(r.to_i64()))
                             }
@@ -679,6 +904,8 @@ impl ExprAST {
                         BinaryOp::Sub => {
                             if l.is_float() || r.is_float() {
                                 ExprValue::Float(l.to_f64() - r.to_f64())
+                            } else if prefer_u {
+                                ExprValue::int_or_uint(l.to_i128() - r.to_i128(), true)
                             } else {
                                 ExprValue::Int(l.to_i64().wrapping_sub(r.to_i64()))
                             }
@@ -686,6 +913,8 @@ impl ExprAST {
                         BinaryOp::Mul => {
                             if l.is_float() || r.is_float() {
                                 ExprValue::Float(l.to_f64() * r.to_f64())
+                            } else if prefer_u {
+                                ExprValue::int_or_uint(l.to_i128().wrapping_mul(r.to_i128()), true)
                             } else {
                                 ExprValue::Int(l.to_i64().wrapping_mul(r.to_i64()))
                             }
@@ -705,10 +934,10 @@ impl ExprAST {
                                     ExprValue::Float(l.to_f64() / r_val)
                                 }
                             } else {
-                                let r_val = r.to_i64();
-                                if let Some(res) = l.to_i64().checked_div(r_val) {
-                                    ExprValue::Int(res)
-                                } else {
+                                let l_val = l.to_i128();
+                                let r_val = r.to_i128();
+                                let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
+                                if r_val == 0 || is_i64_min_overflow {
                                     if let Some(err_cell) = ctx.errors {
                                         err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
                                             message: if r_val == 0 {
@@ -720,16 +949,19 @@ impl ExprAST {
                                         });
                                     }
                                     ExprValue::Int(0)
+                                } else {
+                                    let q = l_val / r_val;
+                                    let rem = l_val % r_val;
+                                    let res = if rem != 0 && (l_val ^ r_val) < 0 { q - 1 } else { q };
+                                    ExprValue::int_or_uint(res, prefer_u)
                                 }
                             }
                         }
                         BinaryOp::Mod => {
-                            let l_val = l.to_i64();
-                            let r_val = r.to_i64();
-                            if let Some(rem) = l_val.checked_rem(r_val) {
-                                let res = if r_val > 0 && rem < 0 { rem + r_val } else { rem };
-                                ExprValue::Int(res)
-                            } else {
+                            let l_val = l.to_i128();
+                            let r_val = r.to_i128();
+                            let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
+                            if r_val == 0 || is_i64_min_overflow {
                                 if let Some(err_cell) = ctx.errors {
                                     err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
                                         message: if r_val == 0 {
@@ -741,15 +973,35 @@ impl ExprAST {
                                     });
                                 }
                                 ExprValue::Int(0)
+                            } else {
+                                let rem = l_val % r_val;
+                                let res = if r_val > 0 && rem < 0 { rem + r_val } else { rem };
+                                ExprValue::int_or_uint(res, prefer_u)
                             }
                         }
-                        BinaryOp::Shl => ExprValue::Int(l.to_i64().wrapping_shl(r.to_i64() as u32)),
-                        BinaryOp::Shr => ExprValue::Int(l.to_i64().wrapping_shr(r.to_i64() as u32)),
-                        BinaryOp::BitAnd => ExprValue::Int(l.to_i64() & r.to_i64()),
-                        BinaryOp::BitOr => ExprValue::Int(l.to_i64() | r.to_i64()),
-                        BinaryOp::BitXor => ExprValue::Int(l.to_i64() ^ r.to_i64()),
+                        BinaryOp::Shl => {
+                            if prefer_u {
+                                let res = (l.to_i64() as u64).wrapping_shl(r.to_i64() as u32);
+                                ExprValue::int_or_uint(res as i128, true)
+                            } else {
+                                ExprValue::Int(l.to_i64().wrapping_shl(r.to_i64() as u32))
+                            }
+                        }
+                        BinaryOp::Shr => {
+                            if let ExprValue::UInt(u) = l {
+                                let res = u.wrapping_shr(r.to_i64() as u32);
+                                ExprValue::int_or_uint(res as i128, true)
+                            } else {
+                                ExprValue::Int(l.to_i64().wrapping_shr(r.to_i64() as u32))
+                            }
+                        }
+                        BinaryOp::BitAnd => ExprValue::int_or_uint((l.to_i128() & r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
+                        BinaryOp::BitOr => ExprValue::int_or_uint((l.to_i128() | r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
+                        BinaryOp::BitXor => ExprValue::int_or_uint((l.to_i128() ^ r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
                         BinaryOp::Equal => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
+                            if matches!(l, ExprValue::Null) || matches!(r, ExprValue::Null) {
+                                ExprValue::Bool(matches!((&l, &r), (ExprValue::Null, ExprValue::Null)))
+                            } else if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
                                 && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
                             {
                                 ExprValue::Bool(b1 == b2)
@@ -762,11 +1014,13 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() == r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() == r.to_i64())
+                                ExprValue::Bool(l.to_i128() == r.to_i128())
                             }
                         }
                         BinaryOp::NotEqual => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
+                            if matches!(l, ExprValue::Null) || matches!(r, ExprValue::Null) {
+                                ExprValue::Bool(!matches!((&l, &r), (ExprValue::Null, ExprValue::Null)))
+                            } else if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
                                 && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
                             {
                                 ExprValue::Bool(b1 != b2)
@@ -779,7 +1033,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() != r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() != r.to_i64())
+                                ExprValue::Bool(l.to_i128() != r.to_i128())
                             }
                         }
                         BinaryOp::Greater => {
@@ -792,7 +1046,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() > r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() > r.to_i64())
+                                ExprValue::Bool(l.to_i128() > r.to_i128())
                             }
                         }
                         BinaryOp::GreaterEqual => {
@@ -805,7 +1059,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() >= r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() >= r.to_i64())
+                                ExprValue::Bool(l.to_i128() >= r.to_i128())
                             }
                         }
                         BinaryOp::Less => {
@@ -818,7 +1072,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() < r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() < r.to_i64())
+                                ExprValue::Bool(l.to_i128() < r.to_i128())
                             }
                         }
                         BinaryOp::LessEqual => {
@@ -831,7 +1085,7 @@ impl ExprAST {
                             } else if l.is_float() || r.is_float() {
                                 ExprValue::Bool(l.to_f64() <= r.to_f64())
                             } else {
-                                ExprValue::Bool(l.to_i64() <= r.to_i64())
+                                ExprValue::Bool(l.to_i128() <= r.to_i128())
                             }
                         }
                         BinaryOp::LogicalAnd | BinaryOp::LogicalOr => unreachable!(),
@@ -845,7 +1099,23 @@ impl ExprAST {
         match id {
             "true" => return ExprValue::Bool(true),
             "false" => return ExprValue::Bool(false),
-            "_io" => return ExprValue::Int(0),
+            "_io" => {
+                let active = ctx.active_io_prefixes.last().cloned().unwrap_or_else(|| "_root".to_string());
+                return ExprValue::IoRef(active);
+            }
+            "_root" => {
+                return ctx.current_unit_root.map(|r| ExprValue::StructRef(r.to_string())).unwrap_or(ExprValue::Null);
+            }
+            "_parent" => {
+                let cur = ctx.base_path.join(".");
+                if let Some(opt) = ctx.struct_parents.get(&cur) {
+                    return opt.as_ref().map(|p| ExprValue::StructRef(p.clone())).unwrap_or(ExprValue::Null);
+                }
+                if !ctx.base_path.is_empty() {
+                    return ExprValue::StructRef(ctx.base_path[..ctx.base_path.len() - 1].join("."));
+                }
+                return ExprValue::Null;
+            }
             _ => {}
         }
 
@@ -925,13 +1195,55 @@ impl ExprAST {
         ExprValue::Int(0)
     }
 
+    pub fn infer_enum_ref(&self, ctx: &EvalContext) -> Option<String> {
+        match self {
+            ExprAST::MemberAccess { base, is_enum: true, .. } => Self::extract_enum_path(base),
+            ExprAST::Ternary { then_branch, else_branch, .. } => match (then_branch.infer_enum_ref(ctx), else_branch.infer_enum_ref(ctx)) {
+                (Some(a), Some(b)) if a == b => Some(a),
+                (Some(a), _) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            },
+            ExprAST::Cast { base, target_type } => {
+                if ctx.enums.contains_key(target_type) {
+                    Some(target_type.clone())
+                } else {
+                    base.infer_enum_ref(ctx)
+                }
+            }
+            ExprAST::Identifier(_) | ExprAST::MemberAccess { is_enum: false, .. } | ExprAST::IndexAccess { .. } => {
+                if let Some(candidates) = self.collect_candidate_paths(ctx) {
+                    for path in candidates {
+                        if let Some(ename) = ctx.string_values.get(&format!("__enum_type__:{path}")) {
+                            return Some(ename.clone());
+                        }
+                    }
+                }
+                if let ExprAST::MemberAccess { base, member, is_enum: false } = self {
+                    let silent_ctx = EvalContext { errors: None, ..*ctx };
+                    if let ExprValue::StructRef(target_path) = base.eval(&silent_ctx) {
+                        let key = if target_path.is_empty() {
+                            format!("__enum_type__:{member}")
+                        } else {
+                            format!("__enum_type__:{target_path}.{member}")
+                        };
+                        if let Some(ename) = ctx.string_values.get(&key) {
+                            return Some(ename.clone());
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     fn eval_member_access(&self, base: &ExprAST, member: &str, is_enum: bool, ctx: &EvalContext) -> ExprValue {
         if is_enum && let Some(enum_path) = Self::extract_enum_path(base) {
             if let Some(enum_def) = ctx.enums.get(&enum_path) {
                 for (key, label) in enum_def {
                     if label == member {
-                        let v = parse_str_to_int(key, 10);
-                        return ExprValue::Int(v);
+                        return parse_str_to_int_checked(key, 10).unwrap_or_else(|_| ExprValue::Int(parse_str_to_int(key, 10)));
                     }
                 }
                 return ExprValue::Int(0);
@@ -993,6 +1305,25 @@ impl ExprAST {
                     }
                 }
             }
+            let silent_ctx = EvalContext { errors: None, ..*ctx };
+            match io_owner.eval(&silent_ctx) {
+                ExprValue::StructRef(owner_path) | ExprValue::IoRef(owner_path) => {
+                    if (owner_path.is_empty() && (ctx.active_io_prefixes.iter().any(|p| p == "_root") || ctx.active_io_prefixes.is_empty()))
+                        || ctx.active_io_prefixes.iter().any(|p| p == &owner_path)
+                    {
+                        return live_io_val();
+                    }
+                    let io_key = if owner_path.is_empty() {
+                        format!("_root._io.{member}")
+                    } else {
+                        format!("{owner_path}._io.{member}")
+                    };
+                    if let Some(val) = Self::lookup_ctx_path(&io_key, ctx) {
+                        return val;
+                    }
+                }
+                _ => {}
+            }
             let unresolved_path = io_owner
                 .collect_candidate_paths(ctx)
                 .and_then(|p| p.into_iter().next())
@@ -1022,10 +1353,63 @@ impl ExprAST {
             }
         }
 
-        // Try built-in property evaluation on `base` (using silent context if `base` is an identifier/path)
+        // Try built-in property evaluation or StructRef/IoRef resolution on `base`
         let silent_ctx = EvalContext { errors: None, ..*ctx };
         let base_val = base.eval(if candidate_paths.is_some() { &silent_ctx } else { ctx });
-        if let Some(prop_val) = Self::eval_builtin_property(base_val, member) {
+        if let ExprValue::StructRef(ref target_path) = base_val {
+            if member == "_io" {
+                return ExprValue::IoRef(target_path.clone());
+            }
+            if member == "_parent" {
+                if let Some(p_opt) = ctx.struct_parents.get(target_path) {
+                    return p_opt.as_ref().map(|p| ExprValue::StructRef(p.clone())).unwrap_or(ExprValue::Null);
+                }
+                if target_path.is_empty() {
+                    return ExprValue::Null;
+                }
+                return match target_path.rsplit_once('.') {
+                    Some((parent_p, _)) => ExprValue::StructRef(parent_p.to_string()),
+                    None => ExprValue::StructRef(String::new()),
+                };
+            }
+            if member == "_root" {
+                if let Some(r_opt) = ctx.struct_roots.get(target_path) {
+                    return r_opt.as_ref().map(|r| ExprValue::StructRef(r.clone())).unwrap_or(ExprValue::Null);
+                }
+                return ctx.current_unit_root.map(|r| ExprValue::StructRef(r.to_string())).unwrap_or(ExprValue::Null);
+            }
+            let field_key = if target_path.is_empty() {
+                member.to_string()
+            } else {
+                format!("{target_path}.{member}")
+            };
+            if let Some(val) = Self::lookup_ctx_path(&field_key, ctx) {
+                return val;
+            }
+        } else if let ExprValue::IoRef(ref owner_path) = base_val
+            && matches!(member, "eof" | "size" | "pos")
+        {
+            let live_io_val = || match member {
+                "eof" => ExprValue::Bool(ctx.stream_eof),
+                "size" => ExprValue::Int(ctx.stream_size as i64),
+                "pos" => ExprValue::Int(ctx.stream_pos as i64),
+                _ => ExprValue::Int(0),
+            };
+            if (owner_path.is_empty() && (ctx.active_io_prefixes.iter().any(|p| p == "_root") || ctx.active_io_prefixes.is_empty()))
+                || ctx.active_io_prefixes.iter().any(|p| p == owner_path)
+            {
+                return live_io_val();
+            }
+            let io_key = if owner_path.is_empty() {
+                format!("_root._io.{member}")
+            } else {
+                format!("{owner_path}._io.{member}")
+            };
+            if let Some(val) = Self::lookup_ctx_path(&io_key, ctx) {
+                return val;
+            }
+        }
+        if let Some(prop_val) = Self::eval_builtin_property(base_val, member, ctx) {
             return prop_val;
         }
 

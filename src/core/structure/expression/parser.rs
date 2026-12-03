@@ -1,4 +1,4 @@
-use super::ast::{BinaryOp, ExprAST, UnaryOp};
+use super::ast::{BinaryOp, ExprAST, FStringPart, UnaryOp};
 use super::lexer::{Lexer, Token};
 
 pub struct ASTParser<'a> {
@@ -242,16 +242,66 @@ impl<'a> ASTParser<'a> {
         }
     }
 
+    fn parse_type_name(&mut self) -> String {
+        let mut type_name = String::new();
+        let mut angle_depth = 1usize;
+        while self.current_token != Token::EOF && angle_depth > 0 {
+            match self.take_token() {
+                Token::Identifier(id) => type_name.push_str(&id),
+                Token::ColonColon => type_name.push_str("::"),
+                Token::LBracket => type_name.push('['),
+                Token::RBracket => type_name.push(']'),
+                Token::Less => {
+                    angle_depth += 1;
+                    type_name.push('<');
+                }
+                Token::Greater => {
+                    angle_depth -= 1;
+                    if angle_depth > 0 {
+                        type_name.push('>');
+                    }
+                }
+                Token::Shr => {
+                    if angle_depth <= 2 {
+                        break;
+                    }
+                    angle_depth -= 2;
+                    type_name.push_str(">>");
+                }
+                _ => {}
+            }
+        }
+        type_name
+    }
+
     fn parse_primary(&mut self) -> ExprAST {
         let mut node = match self.take_token() {
             Token::Number(n) => ExprAST::Number(n),
+            Token::UnsignedNumber(u) => ExprAST::UnsignedNumber(u),
             Token::Float(f) => ExprAST::Float(f),
             Token::String(s) => ExprAST::Str(s),
+            Token::FString(parts) => ExprAST::FString(
+                parts
+                    .into_iter()
+                    .map(|(is_expr, s)| {
+                        if is_expr {
+                            FStringPart::Expr(ASTParser::new(&s).parse_expression())
+                        } else {
+                            FStringPart::Literal(s)
+                        }
+                    })
+                    .collect(),
+            ),
             Token::Identifier(id) => {
                 if id == "true" {
                     ExprAST::Bool(true)
                 } else if id == "false" {
                     ExprAST::Bool(false)
+                } else if id == "null" {
+                    ExprAST::Null
+                } else if id == "sizeof" && self.current_token == Token::Less {
+                    self.advance();
+                    ExprAST::SizeofType(self.parse_type_name())
                 } else {
                     ExprAST::Identifier(id)
                 }
@@ -290,7 +340,14 @@ impl<'a> ASTParser<'a> {
                 if let Token::Identifier(member) = &self.current_token {
                     let member = member.clone();
                     self.advance();
-                    if self.current_token == Token::LParen {
+                    if !is_enum && member == "as" && self.current_token == Token::Less {
+                        self.advance();
+                        let target_type = self.parse_type_name();
+                        node = ExprAST::Cast {
+                            base: Box::new(node),
+                            target_type,
+                        };
+                    } else if self.current_token == Token::LParen {
                         self.advance();
                         let mut args = Vec::new();
                         if self.current_token != Token::RParen {

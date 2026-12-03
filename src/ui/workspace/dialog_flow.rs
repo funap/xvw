@@ -665,12 +665,10 @@ impl Workspace {
                 .update(|_, cx| {
                     cx.background_executor().spawn(async move {
                         let canonical_path = path.canonicalize().unwrap_or(path);
-                        match std::fs::read_to_string(&canonical_path) {
-                            Ok(contents) => match serde_yaml::from_str::<crate::core::structure::KsyDefinition>(&contents) {
-                                Ok(ksy) => LoadKsyResult::Ok(canonical_path, Box::new(ksy)),
-                                Err(err) => LoadKsyResult::ParseErr(err),
-                            },
-                            Err(err) => LoadKsyResult::ReadErr(canonical_path, err),
+                        match crate::service::structure_service::load_ksy_for_ui(&canonical_path) {
+                            Ok(ksy) => LoadKsyResult::Ok(canonical_path, Box::new(ksy)),
+                            Err(crate::service::structure_service::KsyLoadError::Parse(err)) => LoadKsyResult::ParseErr(err),
+                            Err(crate::service::structure_service::KsyLoadError::Read(err)) => LoadKsyResult::ReadErr(canonical_path, err),
                         }
                     })
                 })

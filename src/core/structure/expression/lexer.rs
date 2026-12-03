@@ -1,9 +1,11 @@
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Token {
     Number(i64),
+    UnsignedNumber(u64),
     Float(f64),
     Identifier(String),
     String(String),
+    FString(Vec<(bool, String)>),
     Plus,
     Minus,
     Star,
@@ -56,6 +58,9 @@ impl<'a> Lexer<'a> {
         let ch = self.current_char();
         if ch.is_ascii_digit() {
             return self.lex_number();
+        }
+        if ch == 'f' && self.pos + 1 < self.input.len() && self.input[self.pos + 1..].starts_with('"') {
+            return self.lex_fstring();
         }
         if ch.is_alphabetic() || ch == '_' {
             return self.lex_identifier();
@@ -163,6 +168,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn u64_to_token(val: u64) -> Token {
+        if let Ok(i) = i64::try_from(val) {
+            Token::Number(i)
+        } else {
+            Token::UnsignedNumber(val)
+        }
+    }
+
     fn lex_number(&mut self) -> Token {
         let start = self.pos;
         if self.current_char() == '0' {
@@ -176,8 +189,8 @@ impl<'a> Lexer<'a> {
                         self.pos += 1;
                     }
                     let hex_str: String = self.input[hex_start..self.pos].chars().filter(|c| *c != '_').collect();
-                    let val = u64::from_str_radix(&hex_str, 16).map(|v| v as i64).unwrap_or(0);
-                    return Token::Number(val);
+                    let val = u64::from_str_radix(&hex_str, 16).unwrap_or(0);
+                    return Self::u64_to_token(val);
                 }
                 if next == 'b' || next == 'B' {
                     self.pos += 1;
@@ -186,8 +199,8 @@ impl<'a> Lexer<'a> {
                         self.pos += 1;
                     }
                     let bin_str: String = self.input[bin_start..self.pos].chars().filter(|c| *c != '_').collect();
-                    let val = u64::from_str_radix(&bin_str, 2).map(|v| v as i64).unwrap_or(0);
-                    return Token::Number(val);
+                    let val = u64::from_str_radix(&bin_str, 2).unwrap_or(0);
+                    return Self::u64_to_token(val);
                 }
                 if next == 'o' || next == 'O' {
                     self.pos += 1;
@@ -196,8 +209,8 @@ impl<'a> Lexer<'a> {
                         self.pos += 1;
                     }
                     let oct_str: String = self.input[oct_start..self.pos].chars().filter(|c| *c != '_').collect();
-                    let val = u64::from_str_radix(&oct_str, 8).map(|v| v as i64).unwrap_or(0);
-                    return Token::Number(val);
+                    let val = u64::from_str_radix(&oct_str, 8).unwrap_or(0);
+                    return Self::u64_to_token(val);
                 }
             }
         }
@@ -238,8 +251,13 @@ impl<'a> Lexer<'a> {
             let val: f64 = clean_str.parse().unwrap_or(0.0);
             return Token::Float(val);
         }
-        let val = clean_str.parse::<i64>().or_else(|_| clean_str.parse::<u64>().map(|v| v as i64)).unwrap_or(0);
-        Token::Number(val)
+        if let Ok(i) = clean_str.parse::<i64>() {
+            Token::Number(i)
+        } else if let Ok(u) = clean_str.parse::<u64>() {
+            Token::UnsignedNumber(u)
+        } else {
+            Token::Number(0)
+        }
     }
 
     fn lex_identifier(&mut self) -> Token {
@@ -248,6 +266,56 @@ impl<'a> Lexer<'a> {
             self.pos += self.current_char().len_utf8();
         }
         Token::Identifier(self.input[start..self.pos].to_string())
+    }
+
+    fn decode_escape(&mut self) -> Option<char> {
+        if self.pos >= self.input.len() {
+            return None;
+        }
+        let esc = self.current_char();
+        self.pos += esc.len_utf8();
+        match esc {
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            '\\' => Some('\\'),
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            'a' => Some('\x07'),
+            'b' => Some('\x08'),
+            'v' => Some('\x0b'),
+            'f' => Some('\x0c'),
+            'e' => Some('\x1b'),
+            'x' => {
+                let hex_start = self.pos;
+                let mut count = 0;
+                while count < 2 && self.pos < self.input.len() && self.current_char().is_ascii_hexdigit() {
+                    self.pos += 1;
+                    count += 1;
+                }
+                u32::from_str_radix(&self.input[hex_start..self.pos], 16).ok().and_then(char::from_u32)
+            }
+            'u' => {
+                let hex_start = self.pos;
+                let mut count = 0;
+                while count < 4 && self.pos < self.input.len() && self.current_char().is_ascii_hexdigit() {
+                    self.pos += 1;
+                    count += 1;
+                }
+                u32::from_str_radix(&self.input[hex_start..self.pos], 16).ok().and_then(char::from_u32)
+            }
+            '0'..='7' => {
+                let mut oct_str = String::from(esc);
+                let mut count = 1;
+                while count < 3 && self.pos < self.input.len() && matches!(self.current_char(), '0'..='7') {
+                    oct_str.push(self.current_char());
+                    self.pos += 1;
+                    count += 1;
+                }
+                u32::from_str_radix(&oct_str, 8).ok().and_then(char::from_u32)
+            }
+            other => Some(other),
+        }
     }
 
     fn lex_string(&mut self) -> Token {
@@ -274,64 +342,8 @@ impl<'a> Lexer<'a> {
             }
             if ch == '\\' {
                 self.pos += 1;
-                if self.pos >= self.input.len() {
-                    break;
-                }
-                let esc = self.current_char();
-                self.pos += esc.len_utf8();
-                match esc {
-                    'n' => s.push('\n'),
-                    'r' => s.push('\r'),
-                    't' => s.push('\t'),
-                    '\\' => s.push('\\'),
-                    '"' => s.push('"'),
-                    '\'' => s.push('\''),
-                    'a' => s.push('\x07'),
-                    'b' => s.push('\x08'),
-                    'v' => s.push('\x0b'),
-                    'f' => s.push('\x0c'),
-                    'e' => s.push('\x1b'),
-                    'x' => {
-                        let hex_start = self.pos;
-                        let mut count = 0;
-                        while count < 2 && self.pos < self.input.len() && self.current_char().is_ascii_hexdigit() {
-                            self.pos += 1;
-                            count += 1;
-                        }
-                        if let Ok(code) = u32::from_str_radix(&self.input[hex_start..self.pos], 16)
-                            && let Some(c) = char::from_u32(code)
-                        {
-                            s.push(c);
-                        }
-                    }
-                    'u' => {
-                        let hex_start = self.pos;
-                        let mut count = 0;
-                        while count < 4 && self.pos < self.input.len() && self.current_char().is_ascii_hexdigit() {
-                            self.pos += 1;
-                            count += 1;
-                        }
-                        if let Ok(code) = u32::from_str_radix(&self.input[hex_start..self.pos], 16)
-                            && let Some(c) = char::from_u32(code)
-                        {
-                            s.push(c);
-                        }
-                    }
-                    '0'..='7' => {
-                        let mut oct_str = String::from(esc);
-                        let mut count = 1;
-                        while count < 3 && self.pos < self.input.len() && matches!(self.current_char(), '0'..='7') {
-                            oct_str.push(self.current_char());
-                            self.pos += 1;
-                            count += 1;
-                        }
-                        if let Ok(code) = u32::from_str_radix(&oct_str, 8)
-                            && let Some(c) = char::from_u32(code)
-                        {
-                            s.push(c);
-                        }
-                    }
-                    other => s.push(other),
+                if let Some(decoded) = self.decode_escape() {
+                    s.push(decoded);
                 }
             } else {
                 s.push(ch);
@@ -339,5 +351,75 @@ impl<'a> Lexer<'a> {
             }
         }
         Token::String(s)
+    }
+
+    fn lex_fstring(&mut self) -> Token {
+        self.pos += 2; // skip `f"`
+        let mut parts: Vec<(bool, String)> = Vec::new();
+        let mut lit = String::new();
+        while self.pos < self.input.len() {
+            let ch = self.current_char();
+            if ch == '"' {
+                self.pos += 1;
+                break;
+            }
+            if ch == '{' {
+                self.pos += 1;
+                if self.pos < self.input.len() && self.current_char() == '{' {
+                    self.pos += 1;
+                    lit.push('{');
+                    continue;
+                }
+                if !lit.is_empty() {
+                    parts.push((false, std::mem::take(&mut lit)));
+                }
+                let expr_start = self.pos;
+                let mut depth = 1usize;
+                let mut inner_quote: Option<char> = None;
+                let mut escaped = false;
+                while self.pos < self.input.len() && depth > 0 {
+                    let c = self.current_char();
+                    self.pos += c.len_utf8();
+                    if let Some(q) = inner_quote {
+                        if escaped {
+                            escaped = false;
+                        } else if c == '\\' && q == '"' {
+                            escaped = true;
+                        } else if c == q {
+                            inner_quote = None;
+                        }
+                    } else if c == '\'' || c == '"' {
+                        inner_quote = Some(c);
+                    } else if c == '{' {
+                        depth += 1;
+                    } else if c == '}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            let expr_end = self.pos - 1;
+                            parts.push((true, self.input[expr_start..expr_end].to_string()));
+                            break;
+                        }
+                    }
+                }
+            } else if ch == '}' {
+                self.pos += 1;
+                if self.pos < self.input.len() && self.current_char() == '}' {
+                    self.pos += 1;
+                }
+                lit.push('}');
+            } else if ch == '\\' {
+                self.pos += 1;
+                if let Some(decoded) = self.decode_escape() {
+                    lit.push(decoded);
+                }
+            } else {
+                lit.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        if !lit.is_empty() {
+            parts.push((false, lit));
+        }
+        Token::FString(parts)
     }
 }
