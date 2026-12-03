@@ -3858,3 +3858,383 @@ types:
         flags1.children
     );
 }
+
+#[test]
+fn test_spec_8_custom_io_expressions_and_processed_substreams() {
+    // 1. instance_io_user: `io: _root.strings._io`
+    let io_user_ksy = parse_ksy(
+        r#"
+meta:
+  id: instance_io_user
+  endian: le
+seq:
+  - id: qty_entries
+    type: u4
+  - id: entries
+    type: entry
+    repeat: expr
+    repeat-expr: qty_entries
+  - id: strings
+    type: strings_obj
+    size-eos: true
+types:
+  entry:
+    seq:
+      - id: name_ofs
+        type: u4
+      - id: value
+        type: u4
+    instances:
+      name:
+        io: _root.strings._io
+        pos: name_ofs
+        type: strz
+        encoding: UTF-8
+  strings_obj:
+    seq:
+      - id: str
+        type: strz
+        encoding: UTF-8
+        repeat: eos
+"#,
+    );
+    let io_user_data: &[u8] = &[
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x04, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xfe, 0x0a, 0x00, 0x00, 0x00, 0xff,
+        0xff, 0xff, 0xfd, 0x74, 0x68, 0x65, 0x00, 0x72, 0x61, 0x69, 0x6e, 0x79, 0x00, 0x64, 0x61, 0x79, 0x20, 0x69, 0x74, 0x20, 0x69, 0x73, 0x00,
+    ];
+    let mut s1 = KaitaiStream::new(io_user_data);
+    let r1 = KaitaiInterpreter::new(io_user_ksy).parse(&mut s1);
+    assert!(r1.errors.is_empty(), "instance_io_user errors: {:?}", r1.errors);
+    assert_eq!(r1.fields.iter().find(|f| f.id == "qty_entries").unwrap().value, FieldValue::U32(3));
+    let entry_name = |idx: usize| -> String {
+        let entry = r1.fields.iter().find(|f| f.id == format!("entries[{idx}]")).unwrap();
+        entry.children.iter().find(|c| c.id == "name").unwrap().value.to_string_value()
+    };
+    assert_eq!(entry_name(0), "the");
+    assert_eq!(entry_name(1), "rainy");
+    assert_eq!(entry_name(2), "day it is");
+
+    // 2. instance_io_user_earlier: ternary io expression, earlier-deferred io reuse, empty sized substream
+    let earlier_ksy = parse_ksy(
+        r#"
+meta:
+  id: instance_io_user_earlier
+  endian: le
+seq:
+  - id: sized_a
+    size: 6
+    type: slot
+  - id: sized_b
+    size: 6
+    type: slot
+  - id: into_b
+    type: foo
+  - id: into_a_skipped
+    type: foo
+  - id: into_a
+    type: foo
+  - id: last_accessor
+    type: baz
+instances:
+  a_mid:
+    io: into_a.inst._io
+    pos: 1
+    type: u2
+  b_mid:
+    io: into_b.inst._io
+    pos: 1
+    type: u2
+types:
+  foo:
+    seq:
+      - id: indicator
+        type: u1
+      - id: bar
+        type: u1
+        if: inst._io.size != 0 and inst.content == 0x66
+    instances:
+      inst:
+        io: 'indicator == 0xca ? _parent.sized_b._io : _parent.sized_a._io'
+        pos: 1
+        size: '_io.pos != 0x0e ? 4 : 0'
+        type: slot
+  slot:
+    seq:
+      - id: content
+        type: u1
+        if: _io.size != 0
+    instances:
+      last:
+        pos: _io.size - 1
+        type: u1
+        if: _io.size != 0
+  baz:
+    seq:
+      - id: v
+        type: u1
+        if: _parent.into_b.inst.last == 0x59
+"#,
+    );
+    let earlier_data: &[u8] = &[
+        0x53, 0x66, 0x6f, 0x6f, 0x00, 0x58, 0x42, 0x00, 0x00, 0x00, 0x59, 0xfe, 0xca, 0x00, 0x00, 0x49, 0x07,
+    ];
+    let mut s2 = KaitaiStream::new(earlier_data);
+    let r2 = KaitaiInterpreter::new(earlier_ksy).parse(&mut s2);
+    assert!(r2.errors.is_empty(), "instance_io_user_earlier errors: {:?}", r2.errors);
+    let child_val = |parent_id: &str, child_id: &str| -> FieldValue {
+        r2.fields
+            .iter()
+            .find(|f| f.id == parent_id)
+            .unwrap()
+            .children
+            .iter()
+            .find(|c| c.id == child_id)
+            .unwrap()
+            .value
+            .clone()
+    };
+    let grand_val = |p: &str, c: &str, gc: &str| -> FieldValue {
+        r2.fields
+            .iter()
+            .find(|f| f.id == p)
+            .unwrap()
+            .children
+            .iter()
+            .find(|f| f.id == c)
+            .unwrap()
+            .children
+            .iter()
+            .find(|f| f.id == gc)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(child_val("sized_a", "content"), FieldValue::U8(0x53));
+    assert_eq!(child_val("sized_a", "last"), FieldValue::U8(0x58));
+    assert_eq!(child_val("sized_b", "content"), FieldValue::U8(0x42));
+    assert_eq!(child_val("sized_b", "last"), FieldValue::U8(0xfe));
+    assert_eq!(grand_val("into_a", "inst", "content"), FieldValue::U8(0x66));
+    assert_eq!(grand_val("into_a", "inst", "last"), FieldValue::U8(0x00));
+    assert_eq!(r2.fields.iter().find(|f| f.id == "a_mid").unwrap().value, FieldValue::U16(0x6f6f));
+    assert_eq!(grand_val("into_b", "inst", "content"), FieldValue::U8(0x00));
+    assert_eq!(grand_val("into_b", "inst", "last"), FieldValue::U8(0x59));
+    assert_eq!(r2.fields.iter().find(|f| f.id == "b_mid").unwrap().value, FieldValue::U16(0x0000));
+    assert_eq!(child_val("into_b", "indicator"), FieldValue::U8(0xca));
+    assert_eq!(child_val("into_a_skipped", "indicator"), FieldValue::U8(0x00));
+    assert_eq!(child_val("into_a", "indicator"), FieldValue::U8(0x00));
+    assert_eq!(child_val("into_a", "bar"), FieldValue::U8(0x49));
+    assert_eq!(child_val("last_accessor", "v"), FieldValue::U8(0x07));
+
+    // 3. process_repeat_usertype_dynarg_xor & rotate: instances reading processed child substream via _parent.blocks[i]._io
+    let xor_ksy = parse_ksy(
+        r#"
+meta:
+  id: process_repeat_usertype_dynarg_xor
+  endian: le
+seq:
+  - id: blocks
+    size: 5
+    process: xor(0x9b ^ (_index << 4 | _io.pos))
+    type: block
+    repeat: expr
+    repeat-expr: 2
+  - id: blocks_b
+    type: blocks_b_wrapper
+types:
+  block:
+    seq:
+      - id: a
+        type: u4
+  blocks_b_wrapper:
+    seq:
+      - id: dummy
+        type: u1
+    instances:
+      blocks_0_b:
+        io: _parent.blocks[0]._io
+        pos: 4
+        type: u1
+      blocks_1_b:
+        io: _parent.blocks[1]._io
+        pos: 4
+        type: u1
+"#,
+    );
+    let xor_data: &[u8] = &[0xec, 0xbb, 0xa3, 0x14, 0x8a, 0xd4, 0xcc, 0x34, 0x8e, 0xda, 0xd1];
+    let mut s3 = KaitaiStream::new(xor_data);
+    let r3 = KaitaiInterpreter::new(xor_ksy).parse(&mut s3);
+    assert!(r3.errors.is_empty(), "dynarg xor errors: {:?}", r3.errors);
+    assert_eq!(
+        r3.fields
+            .iter()
+            .find(|f| f.id == "blocks[0]")
+            .unwrap()
+            .children
+            .iter()
+            .find(|c| c.id == "a")
+            .unwrap()
+            .value,
+        FieldValue::U32(0x8a3d_2572)
+    );
+    assert_eq!(
+        r3.fields
+            .iter()
+            .find(|f| f.id == "blocks[1]")
+            .unwrap()
+            .children
+            .iter()
+            .find(|c| c.id == "a")
+            .unwrap()
+            .value,
+        FieldValue::U32(0x0fb5_4d55)
+    );
+    let blocks_b = r3.fields.iter().find(|f| f.id == "blocks_b").unwrap();
+    assert_eq!(blocks_b.children.iter().find(|c| c.id == "dummy").unwrap().value, FieldValue::U8(0xd1));
+    assert_eq!(blocks_b.children.iter().find(|c| c.id == "blocks_0_b").unwrap().value, FieldValue::U8(0x14));
+    assert_eq!(blocks_b.children.iter().find(|c| c.id == "blocks_1_b").unwrap().value, FieldValue::U8(0x5b));
+
+    let rot_ksy = parse_ksy(
+        r#"
+meta:
+  id: process_repeat_usertype_dynarg_rotate
+  endian: le
+seq:
+  - id: blocks_rol
+    size: 3
+    process: rol(_io.pos - 4 * _index)
+    type: block
+    repeat: expr
+    repeat-expr: 2
+  - id: blocks_ror
+    size: 3
+    process: ror((_io.pos - 6) - 4 * _index)
+    type: block
+    repeat: expr
+    repeat-expr: 3
+  - id: blocks_b
+    type: blocks_b_wrapper
+types:
+  block:
+    seq:
+      - id: a
+        type: u2
+  blocks_b_wrapper:
+    seq:
+      - id: dummy
+        type: u1
+    instances:
+      blocks_rol_0_b:
+        io: _parent.blocks_rol[0]._io
+        pos: 2
+        type: u1
+      blocks_rol_1_b:
+        io: _parent.blocks_rol[1]._io
+        pos: 2
+        type: u1
+      blocks_ror_0_b:
+        io: _parent.blocks_ror[0]._io
+        pos: 2
+        type: u1
+      blocks_ror_1_b:
+        io: _parent.blocks_ror[1]._io
+        pos: 2
+        type: u1
+      blocks_ror_2_b:
+        io: _parent.blocks_ror[2]._io
+        pos: 2
+        type: u1
+"#,
+    );
+    let rot_data: &[u8] = &[0x09, 0xac, 0x8d, 0x8d, 0xed, 0xba, 0x7b, 0x93, 0x63, 0x23, 0x01, 0x2a, 0x34, 0xb2, 0x39, 0xb2];
+    let mut s4 = KaitaiStream::new(rot_data);
+    let r4 = KaitaiInterpreter::new(rot_ksy).parse(&mut s4);
+    assert!(r4.errors.is_empty(), "dynarg rotate errors: {:?}", r4.errors);
+    let rot_b = r4.fields.iter().find(|f| f.id == "blocks_b").unwrap();
+    assert_eq!(rot_b.children.iter().find(|c| c.id == "dummy").unwrap().value, FieldValue::U8(0xb2));
+    assert_eq!(rot_b.children.iter().find(|c| c.id == "blocks_rol_0_b").unwrap().value, FieldValue::U8(0x6c));
+    assert_eq!(rot_b.children.iter().find(|c| c.id == "blocks_rol_1_b").unwrap().value, FieldValue::U8(0xea));
+    assert_eq!(rot_b.children.iter().find(|c| c.id == "blocks_ror_0_b").unwrap().value, FieldValue::U8(0x6c));
+    assert_eq!(rot_b.children.iter().find(|c| c.id == "blocks_ror_1_b").unwrap().value, FieldValue::U8(0x8a));
+    assert_eq!(rot_b.children.iter().find(|c| c.id == "blocks_ror_2_b").unwrap().value, FieldValue::U8(0x9c));
+
+    // 4. params_pass_io & params_pass_array_io
+    let params_io_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_io
+seq:
+  - id: first
+    size: 1
+    type: block
+  - id: one
+    type: 'param_type(first.foo == 0xff ? first._io : _root._io)'
+types:
+  block:
+    seq:
+      - id: foo
+        type: u1
+  param_type:
+    params:
+      - id: arg_stream
+        type: io
+    seq:
+      - id: buf
+        size: arg_stream.size
+"#,
+    );
+    let mut s5 = KaitaiStream::new(&[0xff, 0x01]);
+    let r5 = KaitaiInterpreter::new(params_io_ksy).parse(&mut s5);
+    assert!(r5.errors.is_empty(), "params_pass_io errors: {:?}", r5.errors);
+    assert_eq!(
+        r5.fields
+            .iter()
+            .find(|f| f.id == "one")
+            .unwrap()
+            .children
+            .iter()
+            .find(|c| c.id == "buf")
+            .unwrap()
+            .value,
+        FieldValue::Bytes(vec![0x01])
+    );
+
+    let params_arr_io_ksy = parse_ksy(
+        r#"
+meta:
+  id: params_pass_array_io
+seq:
+  - id: first
+    size: 1
+    type: block
+  - id: one
+    type: 'param_type([first._io, _root._io])'
+types:
+  block:
+    seq:
+      - id: foo
+        type: u1
+  param_type:
+    params:
+      - id: arg_streams
+        type: io[]
+    seq:
+      - id: buf
+        size: arg_streams[0].size
+"#,
+    );
+    let mut s6 = KaitaiStream::new(&[0xff, 0x01]);
+    let r6 = KaitaiInterpreter::new(params_arr_io_ksy).parse(&mut s6);
+    assert!(r6.errors.is_empty(), "params_pass_array_io errors: {:?}", r6.errors);
+    assert_eq!(
+        r6.fields
+            .iter()
+            .find(|f| f.id == "one")
+            .unwrap()
+            .children
+            .iter()
+            .find(|c| c.id == "buf")
+            .unwrap()
+            .value,
+        FieldValue::Bytes(vec![0x01])
+    );
+}
