@@ -1,4 +1,4 @@
-use super::ast::{BinaryOp, ExprAST, UnaryOp};
+use super::ast::{BinaryOp, ExprAST, FStringPart, UnaryOp};
 use super::encoding::try_decode_bytes;
 use std::collections::HashMap;
 
@@ -59,6 +59,7 @@ pub enum ExprValue {
     Float(f64),
     Str(String),
     Bool(bool),
+    Null,
     Bytes(Vec<u8>),
     Array(Vec<ExprValue>),
 }
@@ -77,7 +78,7 @@ impl ExprValue {
                     0
                 }
             }
-            ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+            ExprValue::Null | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
         }
     }
     pub fn to_i128(&self) -> i128 {
@@ -86,7 +87,7 @@ impl ExprValue {
             ExprValue::UInt(v) => *v as i128,
             ExprValue::Float(v) => *v as i128,
             ExprValue::Bool(v) => i128::from(*v),
-            ExprValue::Str(_) | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
+            ExprValue::Str(_) | ExprValue::Null | ExprValue::Bytes(_) | ExprValue::Array(_) => 0,
         }
     }
     pub fn is_uint(&self) -> bool {
@@ -106,6 +107,7 @@ impl ExprValue {
             ExprValue::Float(v) => *v != 0.0,
             ExprValue::Str(s) => !s.is_empty(),
             ExprValue::Bool(v) => *v,
+            ExprValue::Null => false,
             ExprValue::Bytes(b) => !b.is_empty(),
             ExprValue::Array(a) => !a.is_empty(),
         }
@@ -117,6 +119,7 @@ impl ExprValue {
             ExprValue::Float(v) => v.to_string(),
             ExprValue::Str(s) => s.clone(),
             ExprValue::Bool(v) => v.to_string(),
+            ExprValue::Null => "null".to_string(),
             ExprValue::Bytes(b) => String::from_utf8_lossy(b).to_string(),
             ExprValue::Array(a) => {
                 let parts: Vec<String> = a.iter().map(|v| v.to_string_val()).collect();
@@ -140,7 +143,7 @@ impl ExprValue {
                     0.0
                 }
             }
-            ExprValue::Bytes(_) | ExprValue::Array(_) => 0.0,
+            ExprValue::Null | ExprValue::Bytes(_) | ExprValue::Array(_) => 0.0,
         }
     }
     /// Coerces a byte array or an array of byte integers `[0x41, 0x42]` to a `Vec<u8>`.
@@ -336,6 +339,9 @@ impl ExprAST {
         if path.is_empty() {
             return None;
         }
+        if ctx.values.get(&format!("__null__:{path}")).copied().unwrap_or(0) != 0 {
+            return Some(ExprValue::Null);
+        }
         if let Some(&bits) = ctx.values.get(&format!("__float__:{path}")) {
             return Some(ExprValue::Float(f64::from_bits(bits as u64)));
         }
@@ -443,6 +449,9 @@ impl ExprAST {
                 ExprAST::IndexAccess { base, index } => {
                     let idx = index.eval(ctx).to_i64();
                     segments.push(PathSegment::Index(idx));
+                    curr = base;
+                }
+                ExprAST::Cast { base, .. } => {
                     curr = base;
                 }
                 _ => return None,
@@ -633,6 +642,7 @@ impl ExprAST {
     fn format_expr_path(&self) -> Option<String> {
         match self {
             ExprAST::Identifier(id) => Some(id.clone()),
+            ExprAST::Cast { base, .. } => base.format_expr_path(),
             ExprAST::MemberAccess { base, member, is_enum: false } => Some(format!("{}.{}", base.format_expr_path()?, member)),
             ExprAST::IndexAccess { base, index } => {
                 if let ExprAST::Number(idx) = &**index {
@@ -651,9 +661,51 @@ impl ExprAST {
             ExprAST::UnsignedNumber(u) => ExprValue::UInt(*u),
             ExprAST::Float(f) => ExprValue::Float(*f),
             ExprAST::Str(s) => ExprValue::Str(s.clone()),
+            ExprAST::FString(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    match part {
+                        FStringPart::Literal(s) => out.push_str(s),
+                        FStringPart::Expr(expr) => out.push_str(&expr.eval(ctx).to_string_val()),
+                    }
+                }
+                ExprValue::Str(out)
+            }
             ExprAST::Bool(b) => ExprValue::Bool(*b),
+            ExprAST::Null => ExprValue::Null,
             ExprAST::Array(items) => ExprValue::Array(items.iter().map(|item| item.eval(ctx)).collect()),
             ExprAST::Identifier(id) => self.eval_identifier(id, ctx),
+            ExprAST::SizeofType(type_name) => {
+                if let Some(&sz) = ctx.values.get(&format!("__sizeof__:{type_name}")) {
+                    return ExprValue::Int(sz);
+                }
+                if let Some(err_cell) = ctx.errors {
+                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
+                        message: format!("Unknown type for sizeof: {type_name}"),
+                        offset: ctx.stream_pos,
+                    });
+                }
+                ExprValue::Int(0)
+            }
+            ExprAST::Cast { base, target_type } => {
+                let val = base.eval(ctx);
+                match target_type.as_str() {
+                    "bytes" => val.as_bytes().map(ExprValue::Bytes).unwrap_or(val),
+                    "str" => ExprValue::Str(val.to_string_val()),
+                    "bool" => ExprValue::Bool(val.to_bool()),
+                    "u1" => ExprValue::Int((val.to_i64() as u8) as i64),
+                    "u2" | "u2le" | "u2be" => ExprValue::Int((val.to_i64() as u16) as i64),
+                    "u4" | "u4le" | "u4be" => ExprValue::Int((val.to_i64() as u32) as i64),
+                    "u8" | "u8le" | "u8be" => ExprValue::UInt(val.to_i64() as u64),
+                    "s1" => ExprValue::Int((val.to_i64() as i8) as i64),
+                    "s2" | "s2le" | "s2be" => ExprValue::Int((val.to_i64() as i16) as i64),
+                    "s4" | "s4le" | "s4be" => ExprValue::Int((val.to_i64() as i32) as i64),
+                    "s8" | "s8le" | "s8be" => ExprValue::Int(val.to_i64()),
+                    "f4" | "f4le" | "f4be" => ExprValue::Float((val.to_f64() as f32) as f64),
+                    "f8" | "f8le" | "f8be" => ExprValue::Float(val.to_f64()),
+                    _ => val,
+                }
+            }
             ExprAST::MemberAccess { base, member, is_enum } => self.eval_member_access(base, member, *is_enum, ctx),
             ExprAST::IndexAccess { base, index } => {
                 let idx_i64 = index.eval(ctx).to_i64();
@@ -684,7 +736,7 @@ impl ExprAST {
                 match method.as_str() {
                     "to_s" => {
                         let encoding = args.first().map(|a| a.eval(ctx).to_string_val()).unwrap_or_else(|| "UTF-8".to_string());
-                        let mut decode_checked = |b: &[u8]| match try_decode_bytes(b, &encoding) {
+                        let decode_checked = |b: &[u8]| match try_decode_bytes(b, &encoding) {
                             Ok(s) => s,
                             Err(msg) => {
                                 if let Some(err_cell) = ctx.errors {
@@ -709,6 +761,7 @@ impl ExprAST {
                             ExprValue::UInt(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Float(v) => ExprValue::Str(v.to_string()),
                             ExprValue::Bool(v) => ExprValue::Str(v.to_string()),
+                            ExprValue::Null => ExprValue::Str("null".to_string()),
                             ExprValue::Str(s) => ExprValue::Str(s),
                         }
                     }
@@ -912,7 +965,9 @@ impl ExprAST {
                         BinaryOp::BitOr => ExprValue::int_or_uint((l.to_i128() | r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
                         BinaryOp::BitXor => ExprValue::int_or_uint((l.to_i128() ^ r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
                         BinaryOp::Equal => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
+                            if matches!(l, ExprValue::Null) || matches!(r, ExprValue::Null) {
+                                ExprValue::Bool(matches!((&l, &r), (ExprValue::Null, ExprValue::Null)))
+                            } else if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
                                 && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
                             {
                                 ExprValue::Bool(b1 == b2)
@@ -929,7 +984,9 @@ impl ExprAST {
                             }
                         }
                         BinaryOp::NotEqual => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
+                            if matches!(l, ExprValue::Null) || matches!(r, ExprValue::Null) {
+                                ExprValue::Bool(!matches!((&l, &r), (ExprValue::Null, ExprValue::Null)))
+                            } else if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
                                 && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
                             {
                                 ExprValue::Bool(b1 != b2)

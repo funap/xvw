@@ -7,7 +7,7 @@ mod validation;
 mod tests;
 
 use crate::core::structure::definition::*;
-use crate::core::structure::expression::ExprEvaluator;
+use crate::core::structure::expression::{EvalContext, ExprAST, ExprEvaluator};
 use crate::core::structure::palette;
 use crate::core::structure::stream::*;
 use crate::core::structure::types::{FieldCollection, FieldValue, ParseError, ParseProgress, ParseResult, ParsedField, StructureIndexBuilder};
@@ -164,6 +164,117 @@ fn collect_enums(ksy: &KsyDefinition) -> HashMap<String, HashMap<String, String>
     all
 }
 
+fn eval_const_non_negative_int(ast: Option<&ExprAST>, raw: Option<&str>) -> Option<usize> {
+    let empty_values = HashMap::new();
+    let ctx = EvalContext::simple(&empty_values, &[]);
+    let val = if let Some(ast) = ast {
+        ExprEvaluator::eval_ast_i64(ast, &ctx)
+    } else if let Some(raw) = raw {
+        ExprEvaluator::eval_i64(raw, &ctx)
+    } else {
+        return None;
+    };
+    usize::try_from(val).ok()
+}
+
+fn compute_type_sizeof(type_def: &KsyType, scope: TypeScope<'_>, visited: &mut Vec<*const KsyType>) -> Option<usize> {
+    let ptr = type_def as *const KsyType;
+    if visited.contains(&ptr) {
+        return None;
+    }
+    visited.push(ptr);
+    let mut total_bytes = 0usize;
+    let mut bit_accum = 0usize;
+    for attr in &type_def.seq {
+        if attr.condition.is_some() || attr.size_eos {
+            visited.pop();
+            return None;
+        }
+        let repeat_count = match attr.repeat.as_deref() {
+            None => 1usize,
+            Some("expr") => match eval_const_non_negative_int(attr.compiled_repeat_expr.as_ref(), attr.repeat_expr.as_deref()) {
+                Some(n) => n,
+                None => {
+                    visited.pop();
+                    return None;
+                }
+            },
+            _ => {
+                visited.pop();
+                return None;
+            }
+        };
+        let raw_type = attr.attr_type.as_ref().and_then(type_as_str);
+        if let Some(ref t) = raw_type
+            && is_bitfield_type(t)
+        {
+            let bits_str = t[1..].trim_end_matches("le").trim_end_matches("be");
+            let Ok(bits) = bits_str.parse::<usize>() else {
+                visited.pop();
+                return None;
+            };
+            bit_accum += bits * repeat_count;
+            continue;
+        }
+        total_bytes += bit_accum.div_ceil(8);
+        bit_accum = 0;
+
+        let item_bytes = if let Some(ref sz) = attr.size {
+            match sz {
+                KsyValue::Int(n) => *n,
+                KsyValue::Expr(raw) => match eval_const_non_negative_int(attr.compiled_size.as_ref(), Some(raw.as_str())) {
+                    Some(n) => n,
+                    None => {
+                        visited.pop();
+                        return None;
+                    }
+                },
+            }
+        } else if let Some(ref t) = raw_type {
+            let (tname, _) = parse_type_with_args(t);
+            match tname.as_str() {
+                "u1" | "s1" => 1,
+                "u2" | "u2le" | "u2be" | "s2" | "s2le" | "s2be" => 2,
+                "u4" | "u4le" | "u4be" | "s4" | "s4le" | "s4be" | "f4" | "f4le" | "f4be" => 4,
+                "u8" | "u8le" | "u8be" | "s8" | "s8le" | "s8be" | "f8" | "f8le" | "f8be" => 8,
+                _ => {
+                    let Some(sub_def) = scope.get_type(&tname) else {
+                        visited.pop();
+                        return None;
+                    };
+                    let sub_scope = scope.child(&sub_def.types, &sub_def.enums);
+                    match compute_type_sizeof(sub_def, sub_scope, visited) {
+                        Some(n) => n,
+                        None => {
+                            visited.pop();
+                            return None;
+                        }
+                    }
+                }
+            }
+        } else {
+            visited.pop();
+            return None;
+        };
+        total_bytes += item_bytes * repeat_count;
+    }
+    visited.pop();
+    total_bytes += bit_accum.div_ceil(8);
+    Some(total_bytes)
+}
+
+fn collect_type_sizeofs(prefix: &str, types: &HashMap<String, KsyType>, parent_scope: TypeScope<'_>, out: &mut HashMap<String, i64>) {
+    let mut visited = Vec::new();
+    for (tname, type_def) in types {
+        let scoped_tname = if prefix.is_empty() { tname.clone() } else { format!("{prefix}::{tname}") };
+        let sub_scope = parent_scope.child(&type_def.types, &type_def.enums);
+        if let Some(sz) = compute_type_sizeof(type_def, sub_scope, &mut visited) {
+            out.insert(format!("__sizeof__:{scoped_tname}"), sz as i64);
+        }
+        collect_type_sizeofs(&scoped_tname, &type_def.types, sub_scope, out);
+    }
+}
+
 impl KaitaiInterpreter {
     pub fn new(ksy: KsyDefinition) -> Self {
         let global_endian = ksy.meta.fixed_endian().unwrap_or("le").to_string();
@@ -176,6 +287,8 @@ impl KaitaiInterpreter {
         let is_le_int = if global_endian == "le" { 1 } else { 0 };
         context.insert("_is_le".to_string(), is_le_int);
         context.insert("__bool__:_is_le".to_string(), is_le_int);
+        let root_scope = TypeScope::root(&ksy.types, &ksy.enums);
+        collect_type_sizeofs("", &ksy.types, root_scope, &mut context);
         Self {
             ksy: std::sync::Arc::new(ksy),
             stream_size: 0,
@@ -340,6 +453,10 @@ impl KaitaiInterpreter {
             self.update_endian_from_meta(&ksy_arc.meta, stream);
             self.evaluate_value_instances_silent(&ksy_arc.instances, stream);
         }
+
+        let root_sizeof = stream.pos() as i64;
+        self.context.insert("_sizeof".to_string(), root_sizeof);
+        self.context.insert("_root._sizeof".to_string(), root_sizeof);
 
         // First evaluate pos-based instances, then refresh value instances, then emit value instances
         if !is_cancelled(cancel_token) {
@@ -515,6 +632,7 @@ impl KaitaiInterpreter {
                     crate::core::structure::expression::ExprValue::Float(v) => FieldValue::F64(v),
                     crate::core::structure::expression::ExprValue::Str(s) => FieldValue::String(s),
                     crate::core::structure::expression::ExprValue::Bool(b) => FieldValue::Bool(b),
+                    crate::core::structure::expression::ExprValue::Null => FieldValue::Bytes(Vec::new()),
                     crate::core::structure::expression::ExprValue::Bytes(b) => FieldValue::Bytes(b),
                     crate::core::structure::expression::ExprValue::Array(ref arr) => {
                         if let Some(b) = rich_val.as_bytes() {
@@ -934,6 +1052,7 @@ impl KaitaiInterpreter {
             None
         };
         let mut start_offset = stream.pos() as usize;
+        let mut switch_null = false;
 
         let parsed = (|| -> Option<ParsedField> {
             let is_little = self.global_endian == "le";
@@ -966,6 +1085,7 @@ impl KaitaiInterpreter {
             let computed_size = size.unwrap_or(0);
 
             // Resolve type and type arguments
+            let mut is_switch = false;
             let (raw_type_str, type_args) = attr
                 .attr_type
                 .as_ref()
@@ -974,11 +1094,13 @@ impl KaitaiInterpreter {
                         let (tname, args) = parse_type_with_args(&s);
                         Some((tname, args))
                     } else if let Some((ref switch_on, ref cases)) = attr.compiled_switch {
+                        is_switch = true;
                         let ctx = self.make_eval_ctx(stream);
                         let switch_val = ExprEvaluator::evaluate_rich(switch_on, &ctx);
                         let chosen = self.match_switch_case(&switch_val, cases, stream);
                         chosen.map(|s| parse_type_with_args(&s))
                     } else if let Some((switch_on, cases)) = type_as_switch(v) {
+                        is_switch = true;
                         let ctx = self.make_eval_ctx(stream);
                         let switch_val = ExprEvaluator::evaluate_rich(&switch_on, &ctx);
                         let chosen = self.match_switch_case(&switch_val, &cases, stream);
@@ -993,6 +1115,30 @@ impl KaitaiInterpreter {
             let type_args = type_args.unwrap_or_default();
             if resolved_type.as_deref().is_some_and(is_bitfield_type) {
                 start_offset = stream.current_bit_byte_offset();
+            }
+
+            if resolved_type.is_none() && is_switch && attr.size.is_none() && !attr.size_eos && attr.contents.is_none() && Self::attr_terminator(attr).is_none()
+            {
+                if let Some(p) = old_pos {
+                    stream.set_pos(p);
+                }
+                if let Some(ref raw_id) = attr.id {
+                    let fid = if let Some(i) = index { format!("{raw_id}[{i}]") } else { raw_id.clone() };
+                    if self.id_stack.is_empty() {
+                        self.context.insert(format!("__null__:{fid}"), 1);
+                        if index.is_some() {
+                            self.context.insert(format!("__null__:{raw_id}"), 1);
+                        }
+                    } else {
+                        let stack_prefix = self.id_stack.join(".");
+                        self.context.insert(format!("__null__:{stack_prefix}.{fid}"), 1);
+                        self.context.insert(format!("__null__:{stack_prefix}.{raw_id}"), 1);
+                        self.context.insert(format!("__null__:{fid}"), 1);
+                        self.context.insert(format!("__null__:{raw_id}"), 1);
+                    }
+                }
+                switch_null = true;
+                return None;
             }
 
             let typed_result = if let Some(type_str) = &resolved_type {
@@ -1120,6 +1266,7 @@ impl KaitaiInterpreter {
 
         match parsed {
             Some(field) => AttrOnceOutcome::Parsed(field),
+            None if switch_null => AttrOnceOutcome::SkippedByCondition,
             None => AttrOnceOutcome::Failed,
         }
     }

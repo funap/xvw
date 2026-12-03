@@ -2946,8 +2946,8 @@ types:
     let mut sw_stream = KaitaiStream::new(&[0xff, 0x01]);
     let sw_res = KaitaiInterpreter::new(switch_ksy).parse(&mut sw_stream);
     assert!(sw_res.errors.is_empty(), "switch errors: {:?}", sw_res.errors);
-    assert_eq!(sw_res.fields.iter().filter(|f| f.id == "opcodes").count(), 2);
-    let opcodes: Vec<_> = sw_res.fields.iter().filter(|f| f.id == "opcodes").collect();
+    let opcodes: Vec<_> = sw_res.fields.iter().filter(|f| f.id.starts_with("opcodes[")).collect();
+    assert_eq!(opcodes.len(), 2);
     assert!(!opcodes[0].children.iter().any(|c| c.id == "body"));
     assert!(!opcodes[1].children.iter().any(|c| c.id == "body"));
     assert_eq!(sw_res.fields.iter().find(|f| f.id == "body0_is_null").unwrap().value, FieldValue::Bool(true));
@@ -3035,23 +3035,15 @@ seq:
     type: foo
   - id: always_null
     type: u1
-    if: mess_up.as<dummy>._io.pos < 0
+    if: main.as<foo>._io.pos < 0
   - id: followup
     type: u1
 instances:
-  mess_up:
-    io: _root._io
-    pos: 0
-    size: 2
-    type:
-      switch-on: 2
-      cases:
-        1: dummy
-        2: dummy
   main_flag:
     value: main.buf.as<nav_parent_switch_cast::foo::one>.branch.flag
+  main_io_size:
+    value: main.as<foo>._io.size
 types:
-  dummy: {}
   foo:
     seq:
       - id: buf_type
@@ -3084,6 +3076,7 @@ types:
     let nav_res = KaitaiInterpreter::new(nav_cast_ksy).parse(&mut nav_stream);
     assert!(nav_res.errors.is_empty(), "nav cast errors: {:?}", nav_res.errors);
     assert_eq!(nav_res.fields.iter().find(|f| f.id == "main_flag").unwrap().value, FieldValue::U64(7));
+    assert_eq!(nav_res.fields.iter().find(|f| f.id == "main_io_size").unwrap().value, FieldValue::U64(7));
     assert_eq!(nav_res.fields.iter().find(|f| f.id == "followup").unwrap().value, FieldValue::U8(20));
 
     // 3. `sizeof<T>` and root `_sizeof` (both unsized and sized child)

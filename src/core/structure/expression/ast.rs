@@ -1,5 +1,11 @@
 use super::parser::ASTParser;
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum FStringPart {
+    Literal(String),
+    Expr(ExprAST),
+}
+
 /// Abstract Syntax Tree (AST) for pre-compiled Kaitai Struct expressions
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprAST {
@@ -7,9 +13,16 @@ pub enum ExprAST {
     UnsignedNumber(u64),
     Float(f64),
     Str(String),
+    FString(Vec<FStringPart>),
     Bool(bool),
+    Null,
     Array(Vec<ExprAST>),
     Identifier(String),
+    SizeofType(String),
+    Cast {
+        base: Box<ExprAST>,
+        target_type: String,
+    },
     MemberAccess {
         base: Box<ExprAST>,
         member: String,

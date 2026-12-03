@@ -259,6 +259,9 @@ impl KaitaiInterpreter {
                 }
             }
             crate::core::structure::expression::ExprValue::Int(_) => {}
+            crate::core::structure::expression::ExprValue::Null => {
+                self.set_context_int_with_undo(format!("__null__:{key}"), 1, undo);
+            }
             crate::core::structure::expression::ExprValue::UInt(_) => {
                 self.set_context_int_with_undo(format!("__uint__:{key}"), 1, undo);
             }
@@ -353,6 +356,9 @@ impl KaitaiInterpreter {
                 }
             }
             crate::core::structure::expression::ExprValue::Int(_) => {}
+            crate::core::structure::expression::ExprValue::Null => {
+                self.context.insert(format!("__null__:{key}"), 1);
+            }
             crate::core::structure::expression::ExprValue::UInt(_) => {
                 self.context.insert(format!("__uint__:{key}"), 1);
             }
