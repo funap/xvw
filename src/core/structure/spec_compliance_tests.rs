@@ -4808,3 +4808,568 @@ seq:
         r_eos.errors
     );
 }
+
+#[test]
+fn test_spec_9_imports_and_dos_datetime() {
+    let hello_world_yaml = "meta:\n  id: hello_world\nseq:\n  - id: one\n    type: u1\n";
+    let vlq_yaml = r#"
+meta:
+  id: vlq_base128_le
+  bit-endian: be
+seq:
+  - id: groups
+    type: |
+      group(
+        _index,
+        _index != 0 ? groups[_index - 1].interm_value : 0,
+        _index != 0 ? (_index == 9 ? 0x8000_0000_0000_0000 : groups[_index - 1].multiplier * 128) : 1
+      )
+    repeat: until
+    repeat-until: not _.has_next
+types:
+  group:
+    params:
+      - id: idx
+        type: s4
+      - id: prev_interm_value
+        type: u8
+      - id: multiplier
+        type: u8
+    seq:
+      - id: has_next
+        type: b1
+      - id: value
+        type: b7
+    instances:
+      interm_value:
+        value: (prev_interm_value + value * multiplier).as<u8>
+instances:
+  len:
+    value: groups.size
+  value:
+    value: groups.last.interm_value
+"#;
+    let imported_root_yaml = "meta:\n  id: imported_root\nseq:\n  - id: one\n    type: u1\n";
+    let imported_and_abs_yaml =
+        "meta:\n  id: imported_and_abs\n  imports:\n    - /imported_root\nseq:\n  - id: one\n    type: u1\n  - id: two\n    type: imported_root\n";
+    let imported_and_rel_yaml =
+        "meta:\n  id: imported_and_rel\n  imports:\n    - ../imported_root\nseq:\n  - id: one\n    type: u1\n  - id: two\n    type: imported_root\n";
+    let imported_1_yaml = "meta:\n  id: imported_1\n  imports:\n    - imported_2\nseq:\n  - id: one\n    type: u1\n  - id: two\n    type: imported_2\n";
+    let imported_2_yaml = "meta:\n  id: imported_2\nseq:\n  - id: one\n    type: u1\n";
+    let circular_a_yaml =
+        "meta:\n  id: imports_circular_a\n  imports:\n    - imports_circular_b\nseq:\n  - id: code\n    type: u1\n  - id: two\n    type: imports_circular_b\n";
+    let circular_b_yaml = "meta:\n  id: imports_circular_b\n  imports:\n    - imports_circular_a\nseq:\n  - id: initial\n    type: u1\n  - id: back_ref\n    type: imports_circular_a\n    if: initial == 0x41\n";
+    let enum_0_yaml = r#"
+meta:
+  id: enum_0
+  endian: le
+seq:
+  - id: pet_1
+    type: u4
+    enum: animal
+  - id: pet_2
+    type: u4
+    enum: animal
+enums:
+  animal:
+    4: dog
+    7: cat
+    12: chicken
+"#;
+    let enum_deep_yaml = r#"
+meta:
+  id: enum_deep
+  endian: le
+seq:
+  - id: pet_1
+    type: u4
+    enum: container1::animal
+  - id: pet_2
+    type: u4
+    enum: container1::container2::animal
+types:
+  container1:
+    enums:
+      animal:
+        4: dog
+        7: cat
+        12: chicken
+    types:
+      container2:
+        enums:
+          animal:
+            4: canary
+            7: turtle
+            12: hare
+"#;
+    let nested_types3_yaml = r#"
+meta:
+  id: nested_types3
+seq:
+  - id: a_cc
+    type: subtype_a::subtype_cc
+  - id: a_c_d
+    type: subtype_a::subtype_c::subtype_d
+  - id: b
+    type: subtype_b
+types:
+  subtype_a:
+    types:
+      subtype_c:
+        types:
+          subtype_d:
+            seq:
+              - id: value_d
+                type: s1
+      subtype_cc:
+        seq:
+          - id: value_cc
+            type: s1
+  subtype_b:
+    seq:
+      - id: value_b
+        type: s1
+      - id: a_cc
+        type: subtype_a::subtype_cc
+      - id: a_c_d
+        type: subtype_a::subtype_c::subtype_d
+"#;
+    let integers_yaml = r#"
+meta:
+  id: integers
+  endian: le
+seq:
+  - id: magic1
+    contents: 'PACK-1'
+  - id: uint8
+    type: u1
+"#;
+    let cast_to_imported_yaml = r#"
+meta:
+  id: cast_to_imported
+  imports:
+    - hello_world
+params:
+  - id: hw_param
+    type: struct
+instances:
+  hw_one:
+    value: hw_param.as<hello_world>.one
+"#;
+    let cast_to_imported2_yaml = r#"
+meta:
+  id: cast_to_imported2
+  imports:
+    - hello_world
+params:
+  - id: hw_param
+    type: struct
+instances:
+  hw:
+    value: hw_param.as<hello_world>
+"#;
+    let enum_import_seq_yaml = r#"
+meta:
+  id: enum_import_seq
+  endian: le
+  imports:
+    - enum_0
+    - enum_deep
+seq:
+  - id: pet_1
+    type: u4
+    enum: enum_0::animal
+  - id: pet_2
+    type: u4
+    enum: enum_deep::container1::container2::animal
+"#;
+    let params_def_usertype_imported_yaml = r#"
+meta:
+  id: params_def_usertype_imported
+  imports:
+    - hello_world
+params:
+  - id: hw_param
+    type: hello_world
+instances:
+  hw_one:
+    value: hw_param.one
+"#;
+    let params_def_enum_imported_yaml = r#"
+meta:
+  id: params_def_enum_imported
+  imports:
+    - enum_0
+    - enum_deep
+params:
+  - id: pet_1_param
+    type: u4
+    enum: enum_0::animal
+  - id: pet_2_param
+    type: u4
+    enum: enum_deep::container1::container2::animal
+"#;
+    let params_def_array_usertype_imported_yaml = r#"
+meta:
+  id: params_def_array_usertype_imported
+  imports:
+    - hello_world
+params:
+  - id: hws_param
+    type: hello_world[]
+instances:
+  hw0_one:
+    value: hws_param[0].one
+  hw1_one:
+    value: hws_param[1].one
+"#;
+    let dos_datetime_yaml = r#"
+meta:
+  id: dos_datetime
+  bit-endian: le
+seq:
+  - id: time
+    type: time
+  - id: date
+    type: date
+types:
+  time:
+    seq:
+      - id: second_div_2
+        type: b5
+        valid:
+          max: 29
+      - id: minute
+        type: b6
+        valid:
+          max: 59
+      - id: hour
+        type: b5
+        valid:
+          max: 23
+    instances:
+      second:
+        value: 2 * second_div_2
+  date:
+    seq:
+      - id: day
+        type: b5
+        valid:
+          min: 1
+      - id: month
+        type: b4
+        valid:
+          min: 1
+          max: 12
+      - id: year_minus_1980
+        type: b7
+    instances:
+      year:
+        value: 1980 + year_minus_1980
+"#;
+
+    let loader = |path: &str| -> Result<KsyDefinition, String> {
+        let yaml = match path {
+            "hello_world" => hello_world_yaml,
+            "/common/vlq_base128_le" => vlq_yaml,
+            "/imported_root" => imported_root_yaml,
+            "/for_abs_imports/imported_and_abs" => imported_and_abs_yaml,
+            "/for_abs_imports/imported_and_rel" => imported_and_rel_yaml,
+            "for_rel_imports/imported_1" => imported_1_yaml,
+            "for_rel_imports/imported_2" => imported_2_yaml,
+            "imports_circular_a" => circular_a_yaml,
+            "imports_circular_b" => circular_b_yaml,
+            "enum_0" => enum_0_yaml,
+            "enum_deep" => enum_deep_yaml,
+            "nested_types3" => nested_types3_yaml,
+            "integers" => integers_yaml,
+            "cast_to_imported" => cast_to_imported_yaml,
+            "cast_to_imported2" => cast_to_imported2_yaml,
+            "enum_import_seq" => enum_import_seq_yaml,
+            "params_def_usertype_imported" => params_def_usertype_imported_yaml,
+            "params_def_enum_imported" => params_def_enum_imported_yaml,
+            "params_def_array_usertype_imported" => params_def_array_usertype_imported_yaml,
+            "/common/dos_datetime" => dos_datetime_yaml,
+            other => return Err(format!("Unknown import path: {other}")),
+        };
+        Ok(parse_ksy(yaml))
+    };
+
+    let fixed_struct_bin: &[u8] = &[
+        0x50, 0x41, 0x43, 0x4b, 0x2d, 0x31, 0xff, 0xff, 0x50, 0x41, 0x43, 0x4b, 0x2d, 0x55, 0x2d, 0x44, 0x45, 0x46,
+    ];
+
+    // 1. imports0
+    let mut k0 = parse_ksy(
+        "meta:\n  id: imports0\n  imports:\n    - hello_world\nseq:\n  - id: two\n    type: u1\n  - id: hw\n    type: hello_world\ninstances:\n  hw_one:\n    value: hw.one\n",
+    );
+    k0.resolve_imports_with(loader).unwrap();
+    let r0 = KaitaiInterpreter::new(k0).parse(&mut KaitaiStream::new(fixed_struct_bin));
+    assert!(r0.errors.is_empty(), "imports0 errors: {:?}", r0.errors);
+    assert_eq!(r0.fields.iter().find(|f| f.id == "two").unwrap().value.to_i64(), 0x50);
+    let hw = r0.fields.iter().find(|f| f.id == "hw").unwrap();
+    assert_eq!(hw.children.iter().find(|f| f.id == "one").unwrap().value.to_i64(), 0x41);
+    assert_eq!(r0.fields.iter().find(|f| f.id == "hw_one").unwrap().value.to_i64(), 0x41);
+
+    // 2. imports_abs (/common/vlq_base128_le)
+    let mut ka = parse_ksy(
+        "meta:\n  id: imports_abs\n  imports:\n    - /common/vlq_base128_le\nseq:\n  - id: len\n    type: vlq_base128_le\n  - id: body\n    size: len.value\n",
+    );
+    ka.resolve_imports_with(loader).unwrap();
+    let mut abs_buf = vec![0x50u8];
+    abs_buf.resize(81, 0xAA);
+    let ra = KaitaiInterpreter::new(ka).parse(&mut KaitaiStream::new(&abs_buf));
+    assert!(ra.errors.is_empty(), "imports_abs errors: {:?}", ra.errors);
+    let len_field = ra.fields.iter().find(|f| f.id == "len").unwrap();
+    assert_eq!(len_field.children.iter().find(|f| f.id == "value").unwrap().value.to_i64(), 80);
+    assert_eq!(ra.fields.iter().find(|f| f.id == "body").unwrap().size, 80);
+
+    // 3. imports_abs_abs, imports_abs_rel, imports_rel_1
+    for yaml in [
+        "meta:\n  id: imports_abs_abs\n  imports:\n    - /for_abs_imports/imported_and_abs\nseq:\n  - id: one\n    type: u1\n  - id: two\n    type: imported_and_abs\n",
+        "meta:\n  id: imports_abs_rel\n  imports:\n    - /for_abs_imports/imported_and_rel\nseq:\n  - id: one\n    type: u1\n  - id: two\n    type: imported_and_rel\n",
+        "meta:\n  id: imports_rel_1\n  imports:\n    - for_rel_imports/imported_1\nseq:\n  - id: one\n    type: u1\n  - id: two\n    type: imported_1\n",
+    ] {
+        let mut k = parse_ksy(yaml);
+        k.resolve_imports_with(loader).unwrap();
+        let r = KaitaiInterpreter::new(k).parse(&mut KaitaiStream::new(fixed_struct_bin));
+        assert!(r.errors.is_empty(), "chain import errors: {:?}", r.errors);
+        assert_eq!(r.fields.iter().find(|f| f.id == "one").unwrap().value.to_i64(), 0x50);
+        let two = r.fields.iter().find(|f| f.id == "two").unwrap();
+        assert_eq!(two.children.iter().find(|f| f.id == "one").unwrap().value.to_i64(), 0x41);
+        let two_two = two.children.iter().find(|f| f.id == "two").unwrap();
+        assert_eq!(two_two.children.iter().find(|f| f.id == "one").unwrap().value.to_i64(), 0x43);
+    }
+
+    // 4. imports_circular_a <-> imports_circular_b
+    let mut kc = parse_ksy(circular_a_yaml);
+    kc.resolve_imports_with(loader).unwrap();
+    let rc = KaitaiInterpreter::new(kc).parse(&mut KaitaiStream::new(fixed_struct_bin));
+    assert!(rc.errors.is_empty(), "circular errors: {:?}", rc.errors);
+    assert_eq!(rc.fields.iter().find(|f| f.id == "code").unwrap().value.to_i64(), 0x50);
+    let c_two = rc.fields.iter().find(|f| f.id == "two").unwrap();
+    assert_eq!(c_two.children.iter().find(|f| f.id == "initial").unwrap().value.to_i64(), 0x41);
+    let back_ref = c_two.children.iter().find(|f| f.id == "back_ref").unwrap();
+    assert_eq!(back_ref.children.iter().find(|f| f.id == "code").unwrap().value.to_i64(), 0x43);
+    let inner_two = back_ref.children.iter().find(|f| f.id == "two").unwrap();
+    assert_eq!(inner_two.children.iter().find(|f| f.id == "initial").unwrap().value.to_i64(), 0x4b);
+    assert!(!inner_two.children.iter().any(|f| f.id == "back_ref"));
+
+    // 5. enum_import_seq and enum_import_literals
+    let enum_0_bin: &[u8] = &[0x07, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00];
+    let mut kes = parse_ksy(enum_import_seq_yaml);
+    kes.resolve_imports_with(loader).unwrap();
+    let res_es = KaitaiInterpreter::new(kes).parse(&mut KaitaiStream::new(enum_0_bin));
+    assert!(res_es.errors.is_empty(), "enum_import_seq errors: {:?}", res_es.errors);
+    assert_eq!(res_es.fields.iter().find(|f| f.id == "pet_1").unwrap().enum_label.as_deref(), Some("cat"));
+    assert_eq!(res_es.fields.iter().find(|f| f.id == "pet_2").unwrap().enum_label.as_deref(), Some("hare"));
+
+    let mut kel = parse_ksy(
+        r#"
+meta:
+  id: enum_import_literals
+  imports:
+    - enum_0
+    - enum_deep
+instances:
+  pet_1_to_i:
+    value: enum_0::animal::cat.to_i
+  pet_1_eq:
+    value: '(true ? enum_0::animal::chicken : enum_0::animal::dog) == enum_0::animal::chicken'
+  pet_2:
+    value: enum_deep::container1::container2::animal::hare
+"#,
+    );
+    kel.resolve_imports_with(loader).unwrap();
+    let res_el = KaitaiInterpreter::new(kel).parse(&mut KaitaiStream::new(enum_0_bin));
+    assert!(res_el.errors.is_empty(), "enum_import_literals errors: {:?}", res_el.errors);
+    assert_eq!(res_el.fields.iter().find(|f| f.id == "pet_1_to_i").unwrap().value.to_i64(), 7);
+    assert_eq!(res_el.fields.iter().find(|f| f.id == "pet_1_eq").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(res_el.fields.iter().find(|f| f.id == "pet_2").unwrap().value.to_i64(), 12);
+    assert_eq!(res_el.fields.iter().find(|f| f.id == "pet_2").unwrap().enum_label.as_deref(), Some("hare"));
+
+    // 6. nested_types_import & _parent/_root boundary isolation (plus local _parent within nested_types3)
+    let mut kn = parse_ksy(
+        r#"
+meta:
+  id: nested_types_import
+  imports:
+    - nested_types3
+seq:
+  - id: a_cc
+    type: nested_types3::subtype_a::subtype_cc
+  - id: a_c_d
+    type: nested_types3::subtype_a::subtype_c::subtype_d
+  - id: b
+    type: nested_types3::subtype_b
+instances:
+  a_cc_parent_is_null:
+    value: a_cc._parent == null
+  a_cc_root_is_null:
+    value: a_cc._root == null
+  b_parent_is_null:
+    value: b._parent == null
+  b_root_is_null:
+    value: b._root == null
+  b_child_parent_val:
+    value: b.a_cc._parent.value_b
+"#,
+    );
+    kn.resolve_imports_with(loader).unwrap();
+    let rn = KaitaiInterpreter::new(kn).parse(&mut KaitaiStream::new(fixed_struct_bin));
+    assert!(rn.errors.is_empty(), "nested_types_import errors: {:?}", rn.errors);
+    let a_cc = rn.fields.iter().find(|f| f.id == "a_cc").unwrap();
+    assert_eq!(a_cc.children.iter().find(|f| f.id == "value_cc").unwrap().value.to_i64(), 80);
+    let a_c_d = rn.fields.iter().find(|f| f.id == "a_c_d").unwrap();
+    assert_eq!(a_c_d.children.iter().find(|f| f.id == "value_d").unwrap().value.to_i64(), 65);
+    let b = rn.fields.iter().find(|f| f.id == "b").unwrap();
+    assert_eq!(b.children.iter().find(|f| f.id == "value_b").unwrap().value.to_i64(), 67);
+    assert_eq!(
+        b.children
+            .iter()
+            .find(|f| f.id == "a_cc")
+            .unwrap()
+            .children
+            .iter()
+            .find(|f| f.id == "value_cc")
+            .unwrap()
+            .value
+            .to_i64(),
+        75
+    );
+    assert_eq!(
+        b.children
+            .iter()
+            .find(|f| f.id == "a_c_d")
+            .unwrap()
+            .children
+            .iter()
+            .find(|f| f.id == "value_d")
+            .unwrap()
+            .value
+            .to_i64(),
+        45
+    );
+    assert_eq!(rn.fields.iter().find(|f| f.id == "a_cc_parent_is_null").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(rn.fields.iter().find(|f| f.id == "a_cc_root_is_null").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(rn.fields.iter().find(|f| f.id == "b_parent_is_null").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(rn.fields.iter().find(|f| f.id == "b_root_is_null").unwrap().value, FieldValue::Bool(true));
+    assert_eq!(rn.fields.iter().find(|f| f.id == "b_child_parent_val").unwrap().value.to_i64(), 67);
+
+    // 7. name_clash_import_vs_inst
+    let mut knc = parse_ksy(
+        r#"
+meta:
+  id: name_clash_import_vs_inst
+  imports:
+    - integers
+instances:
+  integers:
+    pos: 0
+    type: integers
+  std:
+    value: 1 + 2
+"#,
+    );
+    knc.resolve_imports_with(loader).unwrap();
+    let rnc = KaitaiInterpreter::new(knc).parse(&mut KaitaiStream::new(fixed_struct_bin));
+    assert!(rnc.errors.is_empty(), "name_clash errors: {:?}", rnc.errors);
+    let int_inst = rnc.fields.iter().find(|f| f.id == "integers").unwrap();
+    assert_eq!(int_inst.children.iter().find(|f| f.id == "uint8").unwrap().value.to_i64(), 255);
+    assert_eq!(rnc.fields.iter().find(|f| f.id == "std").unwrap().value.to_i64(), 3);
+
+    // 8. imports_cast_to_imported and imports_cast_to_imported2
+    let xor_bin: &[u8] = &[0xec, 0xbb, 0xa3, 0x14];
+    for (yaml, path_two) in [
+        (
+            "meta:\n  id: imports_cast_to_imported\n  imports:\n    - hello_world\n    - cast_to_imported\nseq:\n  - id: hw\n    type: hello_world\n  - id: two\n    type: cast_to_imported(hw)\ninstances:\n  res_val:\n    value: two.hw_one\n",
+            "hw_one",
+        ),
+        (
+            "meta:\n  id: imports_cast_to_imported2\n  imports:\n    - hello_world\n    - cast_to_imported2\nseq:\n  - id: hw\n    type: hello_world\n  - id: two\n    type: cast_to_imported2(hw)\ninstances:\n  res_val:\n    value: two.hw.one\n",
+            "hw",
+        ),
+    ] {
+        let mut k = parse_ksy(yaml);
+        k.resolve_imports_with(loader).unwrap();
+        let r = KaitaiInterpreter::new(k).parse(&mut KaitaiStream::new(xor_bin));
+        assert!(r.errors.is_empty(), "cast_to_imported ({path_two}) errors: {:?}", r.errors);
+        assert_eq!(r.fields.iter().find(|f| f.id == "res_val").unwrap().value.to_i64(), 0xEC);
+    }
+
+    // 9. imports_params_def_{usertype,enum,array_usertype}_imported
+    let mut kpu = parse_ksy(
+        "meta:\n  id: imports_params_def_usertype_imported\n  imports:\n    - hello_world\n    - params_def_usertype_imported\nseq:\n  - id: hw\n    type: hello_world\n  - id: two\n    type: params_def_usertype_imported(hw)\n",
+    );
+    kpu.resolve_imports_with(loader).unwrap();
+    let rpu = KaitaiInterpreter::new(kpu).parse(&mut KaitaiStream::new(xor_bin));
+    assert!(rpu.errors.is_empty(), "params_def_usertype_imported errors: {:?}", rpu.errors);
+    assert_eq!(
+        rpu.fields
+            .iter()
+            .find(|f| f.id == "two")
+            .unwrap()
+            .children
+            .iter()
+            .find(|f| f.id == "hw_one")
+            .unwrap()
+            .value
+            .to_i64(),
+        0xEC
+    );
+
+    let mut kpe = parse_ksy(
+        "meta:\n  id: imports_params_def_enum_imported\n  imports:\n    - enum_import_seq\n    - params_def_enum_imported\nseq:\n  - id: one\n    type: enum_import_seq\n  - id: two\n    type: params_def_enum_imported(one.pet_1, one.pet_2)\ninstances:\n  p1:\n    value: two.pet_1_param\n  p2:\n    value: two.pet_2_param\n",
+    );
+    kpe.resolve_imports_with(loader).unwrap();
+    let rpe = KaitaiInterpreter::new(kpe).parse(&mut KaitaiStream::new(enum_0_bin));
+    assert!(rpe.errors.is_empty(), "params_def_enum_imported errors: {:?}", rpe.errors);
+    assert_eq!(rpe.fields.iter().find(|f| f.id == "p1").unwrap().value.to_i64(), 7);
+    assert_eq!(rpe.fields.iter().find(|f| f.id == "p2").unwrap().value.to_i64(), 12);
+
+    let mut kpa = parse_ksy(
+        "meta:\n  id: imports_params_def_array_usertype_imported\n  imports:\n    - hello_world\n    - params_def_array_usertype_imported\nseq:\n  - id: hws\n    type: hello_world\n    repeat: expr\n    repeat-expr: 2\n  - id: two\n    type: params_def_array_usertype_imported(hws)\n",
+    );
+    kpa.resolve_imports_with(loader).unwrap();
+    let rpa = KaitaiInterpreter::new(kpa).parse(&mut KaitaiStream::new(xor_bin));
+    assert!(rpa.errors.is_empty(), "params_def_array_usertype_imported errors: {:?}", rpa.errors);
+    let rpa_two = rpa.fields.iter().find(|f| f.id == "two").unwrap();
+    assert_eq!(rpa_two.children.iter().find(|f| f.id == "hw0_one").unwrap().value.to_i64(), 0xEC);
+    assert_eq!(rpa_two.children.iter().find(|f| f.id == "hw1_one").unwrap().value.to_i64(), 0xBB);
+
+    // 10. testdata/structure/zip.ksy resolving /common/dos_datetime
+    let mut zip_ksy = parse_ksy(include_str!("../../../testdata/structure/zip.ksy"));
+    zip_ksy.resolve_imports_with(loader).unwrap();
+    // Minimal ZIP local file header (signature PK\x03\x04, version=20, flags=0, method=0,
+    // dos time = 12:34:10 -> second_div_2=5 | (34<<5) | (12<<11) = 0x6445,
+    // dos date = 2024-03-15 -> day=15 | (3<<5) | (44<<9) = 0x586F,
+    // crc=0, len_body=0, len_uncompressed=0, len_file_name=1, len_extra=0, file_name="a")
+    let mut zip_bytes = Vec::new();
+    zip_bytes.extend_from_slice(b"PK\x03\x04");
+    zip_bytes.extend_from_slice(&20u16.to_le_bytes()); // version_needed_to_extract
+    zip_bytes.extend_from_slice(&0u16.to_le_bytes()); // flags
+    zip_bytes.extend_from_slice(&0u16.to_le_bytes()); // compression_method
+    zip_bytes.extend_from_slice(&0x6445u16.to_le_bytes()); // file_mod_time time = 12:34:10
+    zip_bytes.extend_from_slice(&0x586Fu16.to_le_bytes()); // file_mod_time date = 2024-03-15
+    zip_bytes.extend_from_slice(&0u32.to_le_bytes()); // crc32
+    zip_bytes.extend_from_slice(&0u32.to_le_bytes()); // len_body_compressed
+    zip_bytes.extend_from_slice(&0u32.to_le_bytes()); // len_body_uncompressed
+    zip_bytes.extend_from_slice(&1u16.to_le_bytes()); // len_file_name
+    zip_bytes.extend_from_slice(&0u16.to_le_bytes()); // len_extra
+    zip_bytes.extend_from_slice(b"a"); // file_name
+
+    let zip_res = KaitaiInterpreter::new(zip_ksy).parse(&mut KaitaiStream::new(&zip_bytes));
+    assert!(zip_res.errors.is_empty(), "zip dos_datetime errors: {:?}", zip_res.errors);
+    let sec0 = zip_res.fields.iter().find(|f| f.id == "sections[0]").unwrap();
+    let body = sec0.children.iter().find(|f| f.id == "body").unwrap();
+    let header = body.children.iter().find(|f| f.id == "header").unwrap();
+    let mod_time = header.children.iter().find(|f| f.id == "file_mod_time").unwrap();
+    let dt_time = mod_time.children.iter().find(|f| f.id == "time").unwrap();
+    assert_eq!(dt_time.children.iter().find(|f| f.id == "hour").unwrap().value.to_i64(), 12);
+    assert_eq!(dt_time.children.iter().find(|f| f.id == "minute").unwrap().value.to_i64(), 34);
+    assert_eq!(dt_time.children.iter().find(|f| f.id == "second").unwrap().value.to_i64(), 10);
+    let dt_date = mod_time.children.iter().find(|f| f.id == "date").unwrap();
+    assert_eq!(dt_date.children.iter().find(|f| f.id == "year").unwrap().value.to_i64(), 2024);
+    assert_eq!(dt_date.children.iter().find(|f| f.id == "month").unwrap().value.to_i64(), 3);
+    assert_eq!(dt_date.children.iter().find(|f| f.id == "day").unwrap().value.to_i64(), 15);
+}
