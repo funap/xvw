@@ -3537,3 +3537,96 @@ instances:
         FieldValue::U64(0xff)
     );
 }
+
+#[test]
+fn test_spec_7_enum_u64_keys_and_value_instance_inference() {
+    // 1. u64 enum keys > i64::MAX (`enum_long_range_u`)
+    let long_enum_ksy = parse_ksy(
+        r#"
+meta:
+  id: enum_long_range_u
+  endian: be
+enums:
+  constants:
+    0: zero
+    4294967295: int_max
+    4294967296: int_over_max
+    18446744073709551615: long_max
+seq:
+  - id: f1
+    type: u8
+    enum: constants
+  - id: f2
+    type: u8
+    enum: constants
+  - id: f3
+    type: u8
+    enum: constants
+  - id: f4
+    type: u8
+    enum: constants
+instances:
+  is_long_max_expr:
+    value: f4 == enum_long_range_u::constants::long_max
+"#,
+    );
+    let mut long_data = Vec::new();
+    long_data.extend_from_slice(&0u64.to_be_bytes());
+    long_data.extend_from_slice(&4294967295u64.to_be_bytes());
+    long_data.extend_from_slice(&4294967296u64.to_be_bytes());
+    long_data.extend_from_slice(&u64::MAX.to_be_bytes());
+    let mut long_stream = KaitaiStream::new(&long_data);
+    let long_res = KaitaiInterpreter::new(long_enum_ksy).parse(&mut long_stream);
+    assert!(long_res.errors.is_empty(), "enum_long_range_u errors: {:?}", long_res.errors);
+    assert_eq!(long_res.fields[0].enum_label.as_deref(), Some("zero"));
+    assert_eq!(long_res.fields[1].enum_label.as_deref(), Some("int_max"));
+    assert_eq!(long_res.fields[2].enum_label.as_deref(), Some("int_over_max"));
+    assert_eq!(long_res.fields[3].enum_label.as_deref(), Some("long_max"));
+    assert_eq!(
+        long_res.fields.iter().find(|f| f.id == "is_long_max_expr").unwrap().value,
+        FieldValue::Bool(true)
+    );
+
+    // 2. Enum type inference on value instances (`enum_of_value_inst` & `combine_enum`)
+    let inst_enum_ksy = parse_ksy(
+        r#"
+meta:
+  id: enum_of_value_inst
+  endian: le
+seq:
+  - id: pet_1
+    type: u4
+    enum: animal
+  - id: pet_2
+    type: u2
+    enum: animal
+enums:
+  animal:
+    4: dog
+    7: cat
+    12: chicken
+instances:
+  pet_3:
+    value: "pet_1 == animal::cat ? 4 : 12"
+    enum: animal
+  pet_4:
+    value: "pet_1 == animal::cat ? animal::dog : animal::chicken"
+  enum_u4_u2:
+    value: "false ? pet_1 : pet_2"
+"#,
+    );
+    let mut inst_data = Vec::new();
+    inst_data.extend_from_slice(&7u32.to_le_bytes());
+    inst_data.extend_from_slice(&12u16.to_le_bytes());
+    let mut inst_stream = KaitaiStream::new(&inst_data);
+    let inst_res = KaitaiInterpreter::new(inst_enum_ksy).parse(&mut inst_stream);
+    assert!(inst_res.errors.is_empty(), "enum_of_value_inst errors: {:?}", inst_res.errors);
+    assert_eq!(inst_res.fields[0].enum_label.as_deref(), Some("cat"));
+    assert_eq!(inst_res.fields[1].enum_label.as_deref(), Some("chicken"));
+    assert_eq!(inst_res.fields.iter().find(|f| f.id == "pet_3").unwrap().enum_label.as_deref(), Some("dog"));
+    assert_eq!(inst_res.fields.iter().find(|f| f.id == "pet_4").unwrap().enum_label.as_deref(), Some("dog"));
+    assert_eq!(
+        inst_res.fields.iter().find(|f| f.id == "enum_u4_u2").unwrap().enum_label.as_deref(),
+        Some("chicken")
+    );
+}
