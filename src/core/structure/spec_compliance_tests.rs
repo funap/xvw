@@ -3630,3 +3630,231 @@ instances:
         Some("chicken")
     );
 }
+
+#[test]
+fn test_spec_8_lazy_memoized_instances_and_zip_gp_flags() {
+    // 1. Lazy & memoized pos instances in substreams (`instance_in_sized`)
+    let inst_sized_ksy = parse_ksy(
+        r#"
+meta:
+  id: instance_in_sized
+  endian: le
+seq:
+  - id: cont
+    size: 16
+    type: wrapper
+types:
+  wrapper:
+    seq:
+      - id: seq_sized
+        size: 4
+        type: qux
+      - id: seq_in_stream
+        type: bar
+    instances:
+      inst_in_stream:
+        pos: _io.pos + 3
+        type: baz
+      inst_sized:
+        pos: _io.pos + 7
+        size: 4
+        type: qux
+  bar:
+    seq:
+      - id: seq_f
+        type: u1
+    instances:
+      inst:
+        pos: 4 + 1
+        size: 3
+  baz:
+    seq:
+      - id: seq_f
+        type: u1
+    instances:
+      inst:
+        pos: 8 + 1
+        size: 3
+  qux:
+    seq:
+      - id: seq_f
+        type: u1
+        if: inst_invoked > 0
+    instances:
+      inst_invoked:
+        pos: _io.pos + 1
+        type: u1
+      inst_unused_by_seq:
+        pos: _io.pos + 1
+        size: 2
+"#,
+    );
+    // Construct 16 bytes matching instance_in_sized assertions:
+    // [0..4] = [0x09, 0xac, 0x8d, 0x8d] (seq_sized: seq_f=0x09, inst_invoked@1=0xac, inst_unused@2..4=[0x8d,0x8d])
+    // [4] = 0xed (seq_in_stream.seq_f=0xed)
+    // [5..8] = [0xba, 0x7b, 0x93] (seq_in_stream.inst)
+    // [8] = 0x63 (inst_in_stream.seq_f at 5+3=8)
+    // [9..12] = [0x23, 0x01, 0x2a] (inst_in_stream.inst)
+    // [12..16] = [0x34, 0xb2, 0x39, 0xb2] (inst_sized at 5+7=12: seq_f=0x34, inst_invoked@1=0xb2, inst_unused@2..4=[0x39,0xb2])
+    let data = vec![0x09, 0xac, 0x8d, 0x8d, 0xed, 0xba, 0x7b, 0x93, 0x63, 0x23, 0x01, 0x2a, 0x34, 0xb2, 0x39, 0xb2];
+    let mut stream = KaitaiStream::new(&data);
+    let res = KaitaiInterpreter::new(inst_sized_ksy).parse(&mut stream);
+    assert!(res.errors.is_empty(), "instance_in_sized errors: {:?}", res.errors);
+    let cont = &res.fields[0];
+    let seq_sized = cont.children.iter().find(|f| f.id == "seq_sized").unwrap();
+    assert_eq!(seq_sized.children.iter().find(|f| f.id == "seq_f").unwrap().value, FieldValue::U8(0x09));
+    assert_eq!(seq_sized.children.iter().find(|f| f.id == "inst_invoked").unwrap().value, FieldValue::U8(0xac));
+    assert_eq!(
+        seq_sized.children.iter().find(|f| f.id == "inst_unused_by_seq").unwrap().value,
+        FieldValue::Bytes(vec![0x8d, 0x8d])
+    );
+    let seq_in_stream = cont.children.iter().find(|f| f.id == "seq_in_stream").unwrap();
+    assert_eq!(seq_in_stream.children.iter().find(|f| f.id == "seq_f").unwrap().value, FieldValue::U8(0xed));
+    assert_eq!(
+        seq_in_stream.children.iter().find(|f| f.id == "inst").unwrap().value,
+        FieldValue::Bytes(vec![0xba, 0x7b, 0x93])
+    );
+    let inst_in_stream = cont.children.iter().find(|f| f.id == "inst_in_stream").unwrap();
+    assert_eq!(inst_in_stream.children.iter().find(|f| f.id == "seq_f").unwrap().value, FieldValue::U8(0x63));
+    assert_eq!(
+        inst_in_stream.children.iter().find(|f| f.id == "inst").unwrap().value,
+        FieldValue::Bytes(vec![0x23, 0x01, 0x2a])
+    );
+    let inst_sized = cont.children.iter().find(|f| f.id == "inst_sized").unwrap();
+    assert_eq!(inst_sized.children.iter().find(|f| f.id == "seq_f").unwrap().value, FieldValue::U8(0x34));
+    assert_eq!(inst_sized.children.iter().find(|f| f.id == "inst_invoked").unwrap().value, FieldValue::U8(0xb2));
+    assert_eq!(
+        inst_sized.children.iter().find(|f| f.id == "inst_unused_by_seq").unwrap().value,
+        FieldValue::Bytes(vec![0x39, 0xb2])
+    );
+
+    // 2. User-typed pos instance referenced from seq (`position_in_seq`)
+    let pos_seq_ksy = parse_ksy(
+        r#"
+meta:
+  id: position_in_seq
+  endian: le
+seq:
+  - id: numbers
+    type: u1
+    repeat: expr
+    repeat-expr: header.qty_numbers
+types:
+  header_obj:
+    seq:
+      - id: qty_numbers
+        type: u4
+instances:
+  header:
+    pos: 0x04
+    type: header_obj
+"#,
+    );
+    let mut pos_seq_data = vec![10, 20, 30, 99];
+    pos_seq_data.extend_from_slice(&3u32.to_le_bytes());
+    let mut pos_seq_stream = KaitaiStream::new(&pos_seq_data);
+    let pos_seq_res = KaitaiInterpreter::new(pos_seq_ksy).parse(&mut pos_seq_stream);
+    assert!(pos_seq_res.errors.is_empty(), "position_in_seq errors: {:?}", pos_seq_res.errors);
+    let nums: Vec<FieldValue> = pos_seq_res
+        .fields
+        .iter()
+        .filter(|f| f.id.starts_with("numbers["))
+        .map(|f| f.value.clone())
+        .collect();
+    assert_eq!(nums, vec![FieldValue::U8(10), FieldValue::U8(20), FieldValue::U8(30)]);
+
+    // 3. `io_local_var`: lazy user-typed pos instance on `_root._io` inside `if` does not clobber seq stream pos
+    let io_local_ksy = parse_ksy(
+        r#"
+meta:
+  id: io_local_var
+seq:
+  - id: skip
+    size: 4
+  - id: always_null
+    type: u1
+    if: mess_up.as<dummy>._io.pos < 0
+  - id: followup
+    type: u1
+instances:
+  mess_up:
+    io: _root._io
+    pos: 1
+    size: 2
+    type:
+      switch-on: 2
+      cases:
+        1: dummy
+        2: dummy
+types:
+  dummy: {}
+"#,
+    );
+    let mut io_local_stream = KaitaiStream::new(&[0, 1, 2, 3, 20]);
+    let io_local_res = KaitaiInterpreter::new(io_local_ksy).parse(&mut io_local_stream);
+    assert!(io_local_res.errors.is_empty(), "io_local_var errors: {:?}", io_local_res.errors);
+    assert_eq!(io_local_res.fields.iter().find(|f| f.id == "followup").unwrap().value, FieldValue::U8(20));
+
+    // 4. `zip.ksy` `gp_flags.deflated_mode` deferred until `_parent.compression_method` is known (no cross-entry leakage)
+    let zip_ksy_yaml = include_str!("../../../testdata/structure/zip.ksy");
+    let zip_ksy = parse_ksy(zip_ksy_yaml);
+    let mut zip_data = Vec::new();
+    // Entry 0: local_file with compression_method = 8 (deflated), flags = 0x0002 (comp_options_raw=1 -> maximum)
+    zip_data.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]); // PK\x03\x04
+    zip_data.extend_from_slice(&20u16.to_le_bytes()); // version
+    zip_data.extend_from_slice(&0x0002u16.to_le_bytes()); // flags (comp_options_raw = 1 in b1+b2 BE? flags bytes LE!)
+    zip_data.extend_from_slice(&8u16.to_le_bytes()); // compression_method = 8 (deflated)
+    zip_data.extend_from_slice(&[0u8; 16]); // mod_time(4) + crc32(4) + comp_sz(4) + uncomp_sz(4)
+    zip_data.extend_from_slice(&0u16.to_le_bytes()); // len_file_name = 0
+    zip_data.extend_from_slice(&0u16.to_le_bytes()); // len_extra = 0
+    // Entry 1: local_file with compression_method = 0 (store), flags = 0x0002 -> deflated_mode MUST NOT be emitted!
+    zip_data.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+    zip_data.extend_from_slice(&20u16.to_le_bytes());
+    zip_data.extend_from_slice(&0x0002u16.to_le_bytes());
+    zip_data.extend_from_slice(&0u16.to_le_bytes()); // compression_method = 0 (none)
+    zip_data.extend_from_slice(&[0u8; 16]);
+    zip_data.extend_from_slice(&0u16.to_le_bytes());
+    zip_data.extend_from_slice(&0u16.to_le_bytes());
+
+    let mut zip_stream = KaitaiStream::new(&zip_data);
+    let zip_res = KaitaiInterpreter::new(zip_ksy).parse(&mut zip_stream);
+    assert!(zip_res.errors.is_empty(), "zip.ksy errors: {:?}", zip_res.errors);
+    let sections: Vec<_> = zip_res.fields.iter().filter(|f| f.id.starts_with("sections[")).collect();
+    assert_eq!(sections.len(), 2);
+    let flags0 = sections[0]
+        .children
+        .iter()
+        .find(|f| f.id == "body")
+        .unwrap()
+        .children
+        .iter()
+        .find(|f| f.id == "header")
+        .unwrap()
+        .children
+        .iter()
+        .find(|f| f.id == "flags")
+        .unwrap();
+    let flags1 = sections[1]
+        .children
+        .iter()
+        .find(|f| f.id == "body")
+        .unwrap()
+        .children
+        .iter()
+        .find(|f| f.id == "header")
+        .unwrap()
+        .children
+        .iter()
+        .find(|f| f.id == "flags")
+        .unwrap();
+    assert!(
+        flags0.children.iter().any(|f| f.id == "deflated_mode"),
+        "entry 0 (deflated) should emit deflated_mode: {:?}",
+        flags0.children
+    );
+    assert!(
+        !flags1.children.iter().any(|f| f.id == "deflated_mode"),
+        "entry 1 (stored) must NOT emit deflated_mode: {:?}",
+        flags1.children
+    );
+}
