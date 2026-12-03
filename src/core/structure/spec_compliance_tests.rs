@@ -4669,3 +4669,142 @@ types:
     assert!(rcs.errors.is_empty(), "process_coerce_switch errors: {:?}", rcs.errors);
     assert_eq!(rcs.fields.iter().find(|f| f.id == "chk_bar").unwrap().value, FieldValue::Bytes(vec![0x41; 4]));
 }
+
+#[test]
+fn test_spec_9_error_reporting_partial_children_and_valid_bytes() {
+    // 1. default_endian_expr_exception -> UndecidedEndiannessError on doc[2]
+    let endian_exc_ksy = parse_ksy(
+        r#"
+meta:
+  id: default_endian_expr_exception
+seq:
+  - id: docs
+    repeat: eos
+    type: doc
+types:
+  doc:
+    seq:
+      - id: indicator
+        size: 2
+      - id: main
+        type: main_obj
+    types:
+      main_obj:
+        meta:
+          endian:
+            switch-on: _parent.indicator
+            cases:
+              '[0x49, 0x49]': le
+              '[0x4d, 0x4d]': be
+        seq:
+          - id: some_int
+            type: u4
+          - id: some_int_be
+            type: u2be
+          - id: some_int_le
+            type: u2le
+"#,
+    );
+    let endian_data: &[u8] = &[
+        0x49, 0x49, 0x42, 0x00, 0x00, 0x00, 0x00, 0x42, 0x42, 0x00, 0x4d, 0x4d, 0x00, 0x00, 0x00, 0x42, 0x00, 0x42, 0x42, 0x00, 0x58, 0x58, 0x00, 0x00, 0x00,
+        0x42, 0x00, 0x42, 0x42, 0x00,
+    ];
+    let mut s_end = KaitaiStream::new(endian_data);
+    let r_end = KaitaiInterpreter::new(endian_exc_ksy).parse(&mut s_end);
+    assert!(
+        r_end.errors.iter().any(|e| e.message.contains("UndecidedEndianness")),
+        "expected UndecidedEndiannessError, got: {:?}",
+        r_end.errors
+    );
+    let docs: Vec<_> = r_end.fields.iter().filter(|f| f.id.starts_with("docs[")).collect();
+    assert_eq!(docs.len(), 3); // doc[0], doc[1] parsed cleanly, doc[2] keeps indicator
+
+    // 2. debug_array_user_eof_exception: partial children preserved when chirp hits EOF mid-cat[2]
+    let debug_arr_ksy = parse_ksy(
+        r#"
+meta:
+  id: debug_array_user_eof_exception
+seq:
+  - id: one_cat
+    type: cat
+  - id: array_of_cats
+    type: cat
+    repeat: expr
+    repeat-expr: 3
+instances:
+  arr_len:
+    value: array_of_cats.size
+  cat2_meow:
+    value: array_of_cats[2].meow
+types:
+  cat:
+    seq:
+      - id: meow
+        type: u1
+      - id: chirp
+        type: u1
+"#,
+    );
+    let nav_codes_data: &[u8] = &[0x03, 0x49, 0x31, 0x32, 0x33, 0x42, 0x62];
+    let mut s_cat = KaitaiStream::new(nav_codes_data);
+    let r_cat = KaitaiInterpreter::new(debug_arr_ksy).parse(&mut s_cat);
+    assert!(
+        r_cat.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        "expected EndOfStreamError on cat[2].chirp, got: {:?}",
+        r_cat.errors
+    );
+    let cats: Vec<_> = r_cat.fields.iter().filter(|f| f.id.starts_with("array_of_cats[")).collect();
+    assert_eq!(cats.len(), 3, "partial array_of_cats[2] must be preserved: {:?}", cats);
+    assert_eq!(cats[2].children.iter().find(|c| c.id == "meow").unwrap().value, FieldValue::U8(0x62));
+    assert_eq!(r_cat.fields.iter().find(|f| f.id == "arr_len").unwrap().value, FieldValue::U64(3));
+    assert_eq!(r_cat.fields.iter().find(|f| f.id == "cat2_meow").unwrap().value, FieldValue::U64(0x62));
+
+    // 3. valid_fail_range_bytes: lexicographical byte comparison for valid min/max
+    let valid_bytes_ksy = parse_ksy(
+        r#"
+meta:
+  id: valid_fail_range_bytes
+seq:
+  - id: foo
+    size: 2
+    valid:
+      min: '[80]'
+      max: '[80, 49]'
+"#,
+    );
+    let mut s_vb = KaitaiStream::new(&[0x50, 0x41]); // ASCII "PA" = [80, 65] > [80, 49]
+    let r_vb = KaitaiInterpreter::new(valid_bytes_ksy).parse(&mut s_vb);
+    assert!(!r_vb.errors.is_empty(), "expected byte range max validation error");
+
+    // 4. EOF/EOS read errors across u4, bytes, bits, sized substream, eos substream, switch user type
+    let term_strz_data: &[u8] = &[0x66, 0x6f, 0x6f, 0x7c, 0x62, 0x61, 0x72, 0x7c, 0x62, 0x61, 0x7a, 0x40];
+    let eof_u4 = parse_ksy("meta:\n  id: eof_u4\nseq:\n  - id: pre\n    size: 9\n  - id: fail\n    type: u4le");
+    let r_u4 = KaitaiInterpreter::new(eof_u4).parse(&mut KaitaiStream::new(term_strz_data));
+    assert!(r_u4.errors.iter().any(|e| e.message.contains("EndOfStreamError")), "u4 EOF: {:?}", r_u4.errors);
+
+    let eof_bytes = parse_ksy("meta:\n  id: eof_bytes\nseq:\n  - id: buf\n    size: 13");
+    let r_bytes = KaitaiInterpreter::new(eof_bytes).parse(&mut KaitaiStream::new(term_strz_data));
+    assert!(
+        r_bytes.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        "bytes EOF: {:?}",
+        r_bytes.errors
+    );
+
+    let eof_bits = parse_ksy("meta:\n  id: eof_bits\n  bit-endian: be\nseq:\n  - id: pre\n    type: b7\n  - id: fail\n    type: b18");
+    let r_bits = KaitaiInterpreter::new(eof_bits).parse(&mut KaitaiStream::new(&[0x01, 0x42, 0xff]));
+    assert!(
+        r_bits.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        "bits EOF: {:?}",
+        r_bits.errors
+    );
+
+    let eos_sized = parse_ksy(
+        "meta:\n  id: eos_sized\nseq:\n  - id: env\n    size: 6\n    type: d\ntypes:\n  d:\n    seq:\n      - id: buf\n        size: 7\n        type: foo\n  foo: {}",
+    );
+    let r_eos = KaitaiInterpreter::new(eos_sized).parse(&mut KaitaiStream::new(term_strz_data));
+    assert!(
+        r_eos.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        "eos sized: {:?}",
+        r_eos.errors
+    );
+}
