@@ -3,22 +3,25 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-pub use table::ZlibTableDelegate;
+pub use table::CompressionTableDelegate;
 
-use self::model::{CachedZlibState, MAX_CACHED_EDITORS, ScanSignature, ZlibResultRow, ZlibStateCache, build_zlib_rows, sort_zlib_indices};
+use self::model::{
+    CachedCompressionState, CompressionResultRow, CompressionStateCache, MAX_CACHED_STATES, ScanSignature, build_compression_rows, sort_compression_indices,
+};
 use self::table::{CopyAddress, CopyPreview, DecompressEntry};
 use crate::app_state::AppState;
 use crate::core::buffer::Buffer;
+use crate::core::compression::{CompressionAlgorithm, CompressionError};
 use crate::core::dealloc::discard_in_background;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
-use crate::core::zlib::ZlibError;
 use crate::ui::icon::IconName;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{ColumnSort, DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, WindowExt as _, h_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::fmt;
@@ -26,37 +29,51 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-actions!(zlib_panel, [ClearResults, ConfirmSelect, DismissTable]);
+actions!(compression_panel, [ClearResults, ConfirmSelect, DismissTable]);
 
-const CONTEXT: &str = "ZlibPanel";
+const CONTEXT: &str = "CompressionPanel";
 
-/// Maximum number of zlib stream matches displayed per scan.
-pub const MAX_ZLIB_RESULTS: usize = 10_000;
+/// Maximum number of compressed stream matches displayed per scan.
+pub const MAX_COMPRESSION_RESULTS: usize = 10_000;
 
-/// Registers keybindings for the Zlib search panel.
+/// Registers keybindings for the Compression search panel.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("escape", DismissTable, Some("ZlibPanel")),
-        KeyBinding::new("escape", DismissTable, Some("ZlibPanel > DataTable")),
-        KeyBinding::new("enter", ConfirmSelect, Some("ZlibPanel > DataTable")),
+        KeyBinding::new("escape", DismissTable, Some("CompressionPanel")),
+        KeyBinding::new("escape", DismissTable, Some("CompressionPanel > DataTable")),
+        KeyBinding::new("enter", ConfirmSelect, Some("CompressionPanel > DataTable")),
     ]);
 }
 
-/// Events emitted by [`ZlibPanel`] to coordinate editor navigation and new decompressed tabs.
+/// Events emitted by [`CompressionPanel`] to coordinate editor navigation and new decompressed tabs.
 #[derive(Clone)]
-pub enum ZlibPanelEvent {
-    NavigateTo { offset: usize, len: usize },
+pub enum CompressionPanelEvent {
+    NavigateTo {
+        offset: usize,
+        len: usize,
+    },
     FocusEditor,
-    OpenDecompressedDocument { source_path: PathBuf, address: usize, buffer: Buffer },
+    OpenDecompressedDocument {
+        algorithm: CompressionAlgorithm,
+        source_path: PathBuf,
+        address: usize,
+        buffer: Buffer,
+    },
 }
 
-impl fmt::Debug for ZlibPanelEvent {
+impl fmt::Debug for CompressionPanelEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NavigateTo { offset, len } => f.debug_struct("NavigateTo").field("offset", offset).field("len", len).finish(),
             Self::FocusEditor => write!(f, "FocusEditor"),
-            Self::OpenDecompressedDocument { source_path, address, buffer } => f
+            Self::OpenDecompressedDocument {
+                algorithm,
+                source_path,
+                address,
+                buffer,
+            } => f
                 .debug_struct("OpenDecompressedDocument")
+                .field("algorithm", algorithm)
                 .field("source_path", source_path)
                 .field("address", address)
                 .field("byte_len", &buffer.len())
@@ -65,14 +82,15 @@ impl fmt::Debug for ZlibPanelEvent {
     }
 }
 
-/// Sidebar panel for finding embedded zlib streams and opening decompressed payloads in new tabs.
-pub struct ZlibPanel {
+/// Sidebar panel for finding embedded compressed streams (Zlib / Zstd) and opening decompressed payloads in new tabs.
+pub struct CompressionPanel {
     editor: Option<Entity<Editor>>,
     focus_handle: FocusHandle,
-    table_state: Entity<TableState<ZlibTableDelegate>>,
+    table_state: Entity<TableState<CompressionTableDelegate>>,
+    algorithm: CompressionAlgorithm,
     is_scanning: bool,
     is_decompressing: bool,
-    rows: Arc<[ZlibResultRow]>,
+    rows: Arc<[CompressionResultRow]>,
     results_id: u64,
     next_results_id: u64,
     is_truncated: bool,
@@ -86,13 +104,13 @@ pub struct ZlibPanel {
     scan_generation: usize,
     decompress_generation: usize,
     scan_signature: Option<ScanSignature>,
-    cached_states: ZlibStateCache,
+    cached_states: CompressionStateCache,
     _table_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
 }
 
-impl Drop for ZlibPanel {
+impl Drop for CompressionPanel {
     fn drop(&mut self) {
         if let Some(cancel) = self.scan_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
@@ -103,13 +121,13 @@ impl Drop for ZlibPanel {
     }
 }
 
-impl EventEmitter<ZlibPanelEvent> for ZlibPanel {}
+impl EventEmitter<CompressionPanelEvent> for CompressionPanel {}
 
-impl ZlibPanel {
-    /// Creates a new [`ZlibPanel`] optionally bound to an initial [`Editor`].
+impl CompressionPanel {
+    /// Creates a new [`CompressionPanel`] optionally bound to an initial [`Editor`].
     pub fn new(editor: Option<Entity<Editor>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        let delegate = ZlibTableDelegate::new(cx.entity().downgrade(), focus_handle.clone());
+        let delegate = CompressionTableDelegate::new(cx.entity().downgrade(), focus_handle.clone());
         let table_state = cx.new(|cx| {
             TableState::new(delegate, window, cx)
                 .row_selectable(true)
@@ -130,7 +148,7 @@ impl ZlibPanel {
             TableEvent::DoubleClickedRow(row_ix) => {
                 if let Some(index) = this.resolve_visible_row_index(*row_ix, cx) {
                     this.select_item_at_row(index, Some(*row_ix), false, cx);
-                    cx.emit(ZlibPanelEvent::FocusEditor);
+                    cx.emit(CompressionPanelEvent::FocusEditor);
                 }
             }
             _ => {}
@@ -147,6 +165,7 @@ impl ZlibPanel {
             editor: None,
             focus_handle,
             table_state,
+            algorithm: CompressionAlgorithm::default(),
             is_scanning: false,
             is_decompressing: false,
             rows: Arc::default(),
@@ -163,7 +182,7 @@ impl ZlibPanel {
             scan_generation: 0,
             decompress_generation: 0,
             scan_signature: None,
-            cached_states: ZlibStateCache::new(MAX_CACHED_EDITORS),
+            cached_states: CompressionStateCache::new(MAX_CACHED_STATES),
             _table_subscription: Some(table_subscription),
             _editor_subscription: None,
             _hex_case_subscription: hex_case_subscription,
@@ -173,7 +192,27 @@ impl ZlibPanel {
         this
     }
 
-    /// Rebinds the panel to `editor`, caching previous scanned results per editor instance.
+    /// Selects the active compression algorithm before scanning, preserving per-(editor, algorithm) cached results.
+    pub fn set_algorithm(&mut self, algorithm: CompressionAlgorithm, cx: &mut Context<Self>) {
+        if self.algorithm == algorithm || self.is_scanning || self.is_decompressing {
+            return;
+        }
+        self.cache_current_state();
+        self.algorithm = algorithm;
+        self.invalidate_scan();
+
+        let restored = self
+            .editor
+            .as_ref()
+            .map(Entity::entity_id)
+            .is_some_and(|editor_id| self.restore_cached_state(editor_id, algorithm, cx));
+        if !restored {
+            self.sync_table_state(cx);
+        }
+        cx.notify();
+    }
+
+    /// Rebinds the panel to `editor`, caching previous scanned results per `(editor, algorithm)` pair.
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
         let current_editor_id = self.editor.as_ref().map(Entity::entity_id);
         let next_editor_id = editor.as_ref().map(Entity::entity_id);
@@ -194,7 +233,8 @@ impl ZlibPanel {
             }));
         }
 
-        let restored = next_editor_id.is_some_and(|editor_id| self.restore_cached_state(editor_id, cx));
+        let algorithm = self.algorithm;
+        let restored = next_editor_id.is_some_and(|editor_id| self.restore_cached_state(editor_id, algorithm, cx));
         if !restored {
             self.sync_table_state(cx);
         }
@@ -216,8 +256,8 @@ impl ZlibPanel {
         };
 
         self.cached_states.insert(
-            editor.entity_id(),
-            CachedZlibState {
+            (editor.entity_id(), self.algorithm),
+            CachedCompressionState {
                 results_id: self.results_id,
                 rows: std::mem::take(&mut self.rows),
                 is_truncated: self.is_truncated,
@@ -227,8 +267,8 @@ impl ZlibPanel {
         );
     }
 
-    fn restore_cached_state(&mut self, editor_id: EntityId, cx: &mut Context<Self>) -> bool {
-        let Some(cached) = self.cached_states.take(editor_id) else {
+    fn restore_cached_state(&mut self, editor_id: EntityId, algorithm: CompressionAlgorithm, cx: &mut Context<Self>) -> bool {
+        let Some(cached) = self.cached_states.take((editor_id, algorithm)) else {
             return false;
         };
 
@@ -261,6 +301,9 @@ impl ZlibPanel {
             return;
         }
         self.invalidate_scan();
+        if let Some(editor_id) = self.editor.as_ref().map(Entity::entity_id) {
+            self.cached_states.remove_for_editor(editor_id);
+        }
         self.scan_signature = signature;
         self.sync_table_state(cx);
         cx.notify();
@@ -293,15 +336,19 @@ impl ZlibPanel {
 
     fn reset_results(&mut self, cx: &mut Context<Self>) {
         self.invalidate_scan();
+        if let Some(editor_id) = self.editor.as_ref().map(Entity::entity_id) {
+            self.cached_states.remove((editor_id, self.algorithm));
+        }
         self.sync_table_state(cx);
         cx.notify();
     }
 
-    /// Scans the active document on a background thread via [`crate::service::ZlibService`].
+    /// Scans the active document on a background thread via [`crate::service::CompressionService`].
     pub fn trigger_scan(&mut self, cx: &mut Context<Self>) {
         self.invalidate_scan();
         self.sync_table_state(cx);
         let generation = self.scan_generation;
+        let algorithm = self.algorithm;
         self.scan_signature = self.current_signature(cx);
 
         let Some(editor_entity) = &self.editor else {
@@ -319,17 +366,18 @@ impl ZlibPanel {
         self.scan_cancel = Some(Arc::clone(&cancel));
         self.is_scanning = true;
 
-        let service = AppState::global(cx).zlib_service.clone();
+        let service = AppState::global(cx).compression_service.clone();
         let bg_task = service.scan_document_with(
+            algorithm,
             buffer_data,
             segment_ranges,
-            MAX_ZLIB_RESULTS,
+            MAX_COMPRESSION_RESULTS,
             cancel,
             |scan| {
                 if scan.cancelled {
                     return (Arc::default(), false, true);
                 }
-                let rows = build_zlib_rows(&scan.matches);
+                let rows = build_compression_rows(&scan.matches);
                 (rows, scan.is_truncated, false)
             },
             cx,
@@ -370,8 +418,8 @@ impl ZlibPanel {
         cx.notify();
     }
 
-    /// Decompresses the currently selected zlib result on a background thread and emits
-    /// [`ZlibPanelEvent::OpenDecompressedDocument`].
+    /// Decompresses the currently selected compressed stream result on a background thread and emits
+    /// [`CompressionPanelEvent::OpenDecompressedDocument`].
     pub fn decompress_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.selected_index {
             self.decompress_index(index, window, cx);
@@ -388,6 +436,7 @@ impl ZlibPanel {
         let Some(row) = self.rows.get(index) else {
             return;
         };
+        let algorithm = row.algorithm;
         let offset = row.offset;
         let compressed_len = row.compressed_len;
         let expected_decompressed_len = row.decompressed_len;
@@ -408,8 +457,8 @@ impl ZlibPanel {
         self.decompress_cancel = Some(Arc::clone(&cancel));
         self.is_decompressing = true;
 
-        let service = AppState::global(cx).zlib_service.clone();
-        let bg_task = service.decompress_stream(buffer_data, offset, compressed_len, Some(expected_decompressed_len), cancel, cx);
+        let service = AppState::global(cx).compression_service.clone();
+        let bg_task = service.decompress_stream(algorithm, buffer_data, offset, compressed_len, Some(expected_decompressed_len), cancel, cx);
 
         let task = cx.spawn_in(window, async move |this, window| {
             let result = bg_task.await;
@@ -424,11 +473,16 @@ impl ZlibPanel {
                         this.is_decompressing = false;
                         match result {
                             Ok(buffer) => {
-                                cx.emit(ZlibPanelEvent::OpenDecompressedDocument { source_path, address, buffer });
+                                cx.emit(CompressionPanelEvent::OpenDecompressedDocument {
+                                    algorithm,
+                                    source_path,
+                                    address,
+                                    buffer,
+                                });
                             }
-                            Err(ZlibError::Cancelled) => {}
+                            Err(CompressionError::Cancelled { .. }) => {}
                             Err(err) => {
-                                window.push_notification(Notification::error(format!("Failed to decompress zlib stream: {err}")), cx);
+                                window.push_notification(Notification::error(format!("Failed to decompress {} stream: {err}", algorithm.tag())), cx);
                             }
                         }
                         cx.notify();
@@ -459,7 +513,7 @@ impl ZlibPanel {
     fn sorted_indices(&self) -> Vec<usize> {
         let mut indices: Vec<usize> = (0..self.rows.len()).collect();
         if self.sort_column.is_some_and(|(_, sort)| sort != ColumnSort::Default) {
-            sort_zlib_indices(&self.rows, &mut indices, self.sort_column);
+            sort_compression_indices(&self.rows, &mut indices, self.sort_column);
         }
         indices
     }
@@ -468,7 +522,7 @@ impl ZlibPanel {
         self.table_state.read(cx).delegate().visible_indices().get(row_ix).copied()
     }
 
-    /// Cancels an active zlib stream scan without resetting cached signature state.
+    /// Cancels an active stream scan without resetting cached signature state.
     pub fn cancel_scan(&mut self, cx: &mut Context<Self>) {
         if !self.is_scanning {
             return;
@@ -550,7 +604,7 @@ impl ZlibPanel {
                     }
                 });
             }
-            cx.emit(ZlibPanelEvent::NavigateTo { offset, len });
+            cx.emit(CompressionPanelEvent::NavigateTo { offset, len });
             if selection_changed && !from_table_selection {
                 cx.notify();
             }
@@ -573,7 +627,7 @@ impl ZlibPanel {
         let Some(row) = self.rows.get(action.index) else {
             return;
         };
-        if row.offset != action.offset || row.compressed_len != action.compressed_len {
+        if row.offset != action.offset || row.compressed_len != action.compressed_len || row.algorithm != action.algorithm {
             return;
         }
         self.select_item_at_row(action.index, None, false, cx);
@@ -591,42 +645,89 @@ impl ZlibPanel {
         if let Some((index, row_ix)) = target {
             self.select_item_at_row(index, Some(row_ix), false, cx);
         }
-        cx.emit(ZlibPanelEvent::FocusEditor);
+        cx.emit(CompressionPanelEvent::FocusEditor);
     }
 
     fn dismiss_table(&mut self, _: &DismissTable, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(ZlibPanelEvent::FocusEditor);
+        cx.emit(CompressionPanelEvent::FocusEditor);
     }
 
     fn clear_results(&mut self, _: &ClearResults, _: &mut Window, cx: &mut Context<Self>) {
         self.reset_results(cx);
     }
+
+    fn render_algorithm_selector(&self, theme: &gpui_kit::component::Theme, controls_disabled: bool, cx: &mut Context<Self>) -> Div {
+        let pills = h_flex()
+            .p_0p5()
+            .rounded_md()
+            .bg(theme.muted)
+            .items_center()
+            .gap_0p5()
+            .children(CompressionAlgorithm::ALL.into_iter().map(|algo| {
+                let is_active = self.algorithm == algo;
+                let pill_id = match algo {
+                    CompressionAlgorithm::Zlib => "seg_algo_zlib",
+                    CompressionAlgorithm::Zstd => "seg_algo_zstd",
+                };
+                let tooltip_text = algo.description();
+                div()
+                    .id(pill_id)
+                    .px_2p5()
+                    .py_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .when(!controls_disabled, |el| el.cursor_pointer())
+                    .when(controls_disabled, |el| el.opacity(0.5))
+                    .when(is_active, |el| el.bg(theme.background).text_color(theme.foreground).font_semibold().shadow_xs())
+                    .when(!is_active, |el| {
+                        el.text_color(theme.muted_foreground)
+                            .when(!controls_disabled, |s| s.hover(|h| h.text_color(theme.foreground)))
+                    })
+                    .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip_text)).into())
+                    .child(algo.label())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_algorithm(algo, cx);
+                        }),
+                    )
+            }));
+
+        h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .child(div().text_xs().font_medium().text_color(theme.muted_foreground).child("Algorithm"))
+            .child(pills)
+    }
 }
 
-impl Render for ZlibPanel {
+impl Render for CompressionPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let is_table_focused = self.table_state.read(cx).focus_handle(cx).is_focused(window);
         let is_focused = self.focus_handle.is_focused(window) || is_table_focused;
         let has_editor = self.editor.is_some();
-        let can_decompress_selected = has_editor && self.selected_index.is_some() && !self.is_scanning && !self.is_decompressing;
+        let controls_disabled = self.is_scanning || self.is_decompressing;
+        let can_decompress_selected = has_editor && self.selected_index.is_some() && !controls_disabled;
 
         let badge = if self.is_scanning {
-            Some(crate::ui::panels::panel_badge("Scanning...", theme).into_any_element())
+            Some(crate::ui::panels::panel_badge("Scanning...", &theme).into_any_element())
         } else if self.has_scanned {
             let text = if self.is_truncated {
-                format!("{MAX_ZLIB_RESULTS}+")
+                format!("{MAX_COMPRESSION_RESULTS}+")
             } else {
                 let total = self.rows.len();
                 let label = if total == 1 { "stream" } else { "streams" };
                 format!("{total} {label}")
             };
-            Some(crate::ui::panels::panel_badge(text, theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(text, &theme).into_any_element())
         } else {
             None
         };
 
-        let actions = Button::new("clear-zlib")
+        let actions = Button::new("clear-compression")
             .ghost()
             .icon(IconName::Eraser)
             .with_size(Size::XSmall)
@@ -635,38 +736,39 @@ impl Render for ZlibPanel {
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.reset_results(cx);
             }));
-        let header = crate::ui::panels::panel_header("ZLIB", is_focused, theme, badge, Some(actions.into_any_element()));
+        let header = crate::ui::panels::panel_header("COMPRESSION", is_focused, &theme, badge, Some(actions.into_any_element()));
 
         let scan_button = if self.is_scanning {
-            Button::new("cancel-zlib-scan")
+            Button::new("cancel-compression-scan")
                 .label("Cancel Search")
                 .danger()
                 .with_size(Size::Small)
                 .w_full()
-                .tooltip("Cancel ongoing zlib stream scan")
+                .tooltip(format!("Cancel ongoing {} stream scan", self.algorithm.tag()))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_scan(cx);
                 }))
         } else {
-            Button::new("search-zlib")
+            Button::new("search-compression")
                 .label("Search")
                 .icon(IconName::Search)
                 .primary()
                 .with_size(Size::Small)
                 .w_full()
-                .disabled(!has_editor)
+                .tooltip(format!("Scan active file for embedded {} streams", self.algorithm.tag()))
+                .disabled(!has_editor || self.is_decompressing)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.trigger_scan(cx);
                 }))
         };
 
-        let scan_controls = h_flex()
+        let scan_controls = v_flex()
             .p_2()
             .gap_2()
             .border_b_1()
             .border_color(theme.border)
-            .items_center()
-            .child(div().flex_1().min_w_0().child(scan_button));
+            .child(self.render_algorithm_selector(&theme, controls_disabled, cx))
+            .child(div().w_full().min_w_0().child(scan_button));
 
         let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
             div()
@@ -679,20 +781,22 @@ impl Render for ZlibPanel {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .truncate()
-                .child(format!("{MAX_ZLIB_RESULTS}+ streams found (showing first {MAX_ZLIB_RESULTS} streams)"))
+                .child(format!(
+                    "{MAX_COMPRESSION_RESULTS}+ streams found (showing first {MAX_COMPRESSION_RESULTS} streams)"
+                ))
         });
 
         let body = if !has_editor {
             crate::ui::panels::panel_empty_state(
                 IconName::PackageSearch,
                 "No Active File",
-                Some("Open a binary file to scan for embedded zlib streams"),
+                Some("Open a binary file to scan for embedded compressed streams"),
                 None,
-                theme,
+                &theme,
             )
             .into_any_element()
         } else if self.is_scanning {
-            let cancel_btn = Button::new("empty-cancel-zlib-scan")
+            let cancel_btn = Button::new("empty-cancel-compression-scan")
                 .label("Cancel Search")
                 .ghost()
                 .with_size(Size::Small)
@@ -701,29 +805,29 @@ impl Render for ZlibPanel {
                 }));
             crate::ui::panels::panel_empty_state(
                 IconName::LoaderCircle,
-                "Scanning Zlib Streams...",
-                Some("Searching for valid zlib headers and compressed payloads"),
+                format!("Scanning {} Streams...", self.algorithm.label()),
+                Some(self.algorithm.scanning_hint()),
                 Some(cancel_btn.into_any_element()),
-                theme,
+                &theme,
             )
             .into_any_element()
         } else if self.rows.is_empty() {
             if self.has_scanned {
                 crate::ui::panels::panel_empty_state(
                     IconName::PackageSearch,
-                    "No Zlib Streams Found",
-                    Some("No valid zlib-compressed streams were detected in this file"),
+                    format!("No {} Streams Found", self.algorithm.label()),
+                    Some(format!("No valid {}-compressed streams were detected in this file", self.algorithm.tag())),
                     None,
-                    theme,
+                    &theme,
                 )
                 .into_any_element()
             } else {
                 crate::ui::panels::panel_empty_state(
                     IconName::PackageSearch,
                     "Ready to Scan",
-                    Some("Click Search to find embedded zlib streams"),
+                    Some(format!("Click Search to find embedded {} streams", self.algorithm.tag())),
                     None,
-                    theme,
+                    &theme,
                 )
                 .into_any_element()
             }
@@ -744,7 +848,7 @@ impl Render for ZlibPanel {
 
         let show_footer = !self.is_scanning && !self.rows.is_empty();
 
-        crate::ui::panels::panel_container(is_focused, theme)
+        crate::ui::panels::panel_container(is_focused, &theme)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_mouse_down(
@@ -776,13 +880,13 @@ impl Render for ZlibPanel {
                     .items_center()
                     .child(
                         div().flex_1().min_w_0().child(
-                            Button::new("open-decompressed-zlib")
+                            Button::new("open-decompressed-stream")
                                 .label(if self.is_decompressing { "Decompressing..." } else { "Open Decompressed" })
                                 .icon(IconName::ExternalLink)
                                 .primary()
                                 .with_size(Size::Small)
                                 .w_full()
-                                .tooltip("Decompress selected zlib stream into a new document tab")
+                                .tooltip("Decompress selected stream into a new document tab")
                                 .disabled(!can_decompress_selected)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.decompress_selected(window, cx);
@@ -794,7 +898,7 @@ impl Render for ZlibPanel {
     }
 }
 
-impl Focusable for ZlibPanel {
+impl Focusable for CompressionPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
     }

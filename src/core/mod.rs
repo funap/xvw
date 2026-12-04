@@ -28,13 +28,13 @@ pub mod search;
 
 // Binary analysis & structure parsing
 pub mod checksum;
+pub mod compression;
 pub mod diff;
 pub mod entropy;
 pub mod inspector;
 pub mod strings;
 pub mod structure;
 pub mod visual_map;
-pub mod zlib;
 
 // Visual theme & appearance
 pub mod appearance;

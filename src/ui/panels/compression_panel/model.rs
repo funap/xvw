@@ -1,25 +1,26 @@
 use crate::core::address_map::AddressMap;
+use crate::core::compression::{CompressedStreamMatch, CompressionAlgorithm};
 use crate::core::dealloc::discard_in_background;
 use crate::core::format::HexCase;
-use crate::core::zlib::ZlibMatch;
 use gpui_kit::component::table::ColumnSort;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{EntityId, Hsla, SharedString};
 use std::sync::Arc;
 
-/// Maximum number of per-editor scan states retained in [`ZlibStateCache`].
-pub(super) const MAX_CACHED_EDITORS: usize = 16;
+/// Maximum number of per-(editor, algorithm) scan states retained in [`CompressionStateCache`].
+pub(super) const MAX_CACHED_STATES: usize = 32;
 
-/// Document content fingerprint used to detect edits that invalidate cached zlib results.
+/// Document content fingerprint used to detect edits that invalidate cached compression results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ScanSignature {
     pub content_state: usize,
     pub byte_len: usize,
 }
 
-/// Unified table row view-model for a single validated zlib stream.
+/// Unified table row view-model for a single validated compressed stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ZlibResultRow {
+pub(super) struct CompressionResultRow {
+    pub algorithm: CompressionAlgorithm,
     pub offset: usize,
     pub compressed_len: usize,
     pub decompressed_len: usize,
@@ -29,14 +30,15 @@ pub(super) struct ZlibResultRow {
     pub preview_char_count: usize,
 }
 
-/// Converts pure domain [`ZlibMatch`] items into display-ready [`ZlibResultRow`] entries.
-pub(super) fn build_zlib_rows(matches: &[ZlibMatch]) -> Arc<[ZlibResultRow]> {
+/// Converts pure domain [`CompressedStreamMatch`] items into display-ready [`CompressionResultRow`] entries.
+pub(super) fn build_compression_rows(matches: &[CompressedStreamMatch]) -> Arc<[CompressionResultRow]> {
     matches
         .iter()
         .map(|item| {
             let preview_string = item.format_preview();
             let preview_char_count = preview_string.chars().count();
-            ZlibResultRow {
+            CompressionResultRow {
+                algorithm: item.algorithm,
                 offset: item.offset,
                 compressed_len: item.compressed_len,
                 decompressed_len: item.decompressed_len,
@@ -50,22 +52,22 @@ pub(super) fn build_zlib_rows(matches: &[ZlibMatch]) -> Arc<[ZlibResultRow]> {
         .into()
 }
 
-/// Snapshot of scanned zlib results cached while another editor tab is active.
-pub(super) struct CachedZlibState {
+/// Snapshot of scanned compression results cached per editor tab and algorithm.
+pub(super) struct CachedCompressionState {
     pub results_id: u64,
-    pub rows: Arc<[ZlibResultRow]>,
+    pub rows: Arc<[CompressionResultRow]>,
     pub is_truncated: bool,
     pub selected_index: Option<usize>,
     pub scan_signature: Option<ScanSignature>,
 }
 
-/// Bounded LRU cache of scanned editor states that offloads heavy evicted buffers to background threads.
-pub(super) struct ZlibStateCache {
+/// Bounded LRU cache of scanned editor/algorithm states that offloads heavy evicted buffers to background threads.
+pub(super) struct CompressionStateCache {
     max_entries: usize,
-    entries: Vec<(EntityId, CachedZlibState)>,
+    entries: Vec<((EntityId, CompressionAlgorithm), CachedCompressionState)>,
 }
 
-impl ZlibStateCache {
+impl CompressionStateCache {
     pub(super) fn new(max_entries: usize) -> Self {
         Self {
             max_entries,
@@ -73,25 +75,44 @@ impl ZlibStateCache {
         }
     }
 
-    pub(super) fn insert(&mut self, editor_id: EntityId, state: CachedZlibState) {
+    pub(super) fn insert(&mut self, key: (EntityId, CompressionAlgorithm), state: CachedCompressionState) {
         if self.max_entries == 0 {
             discard_in_background(state.rows);
             return;
         }
-        if let Some(pos) = self.entries.iter().position(|(id, _)| *id == editor_id) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
             let (_, old) = self.entries.remove(pos);
             discard_in_background(old.rows);
         }
-        self.entries.push((editor_id, state));
+        self.entries.push((key, state));
         while self.entries.len() > self.max_entries {
             let (_, evicted) = self.entries.remove(0);
             discard_in_background(evicted.rows);
         }
     }
 
-    pub(super) fn take(&mut self, editor_id: EntityId) -> Option<CachedZlibState> {
-        let pos = self.entries.iter().position(|(id, _)| *id == editor_id)?;
+    pub(super) fn take(&mut self, key: (EntityId, CompressionAlgorithm)) -> Option<CachedCompressionState> {
+        let pos = self.entries.iter().position(|(k, _)| *k == key)?;
         Some(self.entries.remove(pos).1)
+    }
+
+    pub(super) fn remove(&mut self, key: (EntityId, CompressionAlgorithm)) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
+            let (_, removed) = self.entries.remove(pos);
+            discard_in_background(removed.rows);
+        }
+    }
+
+    pub(super) fn remove_for_editor(&mut self, editor_id: EntityId) {
+        let mut idx = 0;
+        while idx < self.entries.len() {
+            if self.entries[idx].0.0 == editor_id {
+                let (_, removed) = self.entries.remove(idx);
+                discard_in_background(removed.rows);
+            } else {
+                idx += 1;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -137,7 +158,7 @@ impl AddressLabelCache {
 }
 
 /// Sorts row indices in place according to the active column sort order.
-pub(super) fn sort_zlib_indices(rows: &[ZlibResultRow], indices: &mut [usize], sort_column: Option<(usize, ColumnSort)>) {
+pub(super) fn sort_compression_indices(rows: &[CompressionResultRow], indices: &mut [usize], sort_column: Option<(usize, ColumnSort)>) {
     let Some((col_ix, sort)) = sort_column else {
         indices.sort_unstable();
         return;
@@ -162,16 +183,16 @@ pub(super) fn sort_zlib_indices(rows: &[ZlibResultRow], indices: &mut [usize], s
     });
 }
 
-/// Foreground text colors used inside [`ZlibTableDelegate`](super::ZlibTableDelegate) cells.
+/// Foreground text colors used inside [`CompressionTableDelegate`](super::CompressionTableDelegate) cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ZlibCellColors {
+pub(super) struct CompressionCellColors {
     pub address_color: Hsla,
     pub size_color: Hsla,
     pub preview_color: Hsla,
 }
 
-pub(super) fn zlib_cell_colors(theme: &Theme) -> ZlibCellColors {
-    ZlibCellColors {
+pub(super) fn compression_cell_colors(theme: &Theme) -> CompressionCellColors {
+    CompressionCellColors {
         address_color: theme.foreground,
         size_color: theme.muted_foreground,
         preview_color: theme.foreground,

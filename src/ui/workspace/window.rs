@@ -323,9 +323,9 @@ pub fn init(cx: &mut App) {
             workspace.on_action_show_strings_tab(&ShowStringsTab, window, cx);
         });
     });
-    cx.on_action::<ShowZlibTab>(|_, cx| {
+    cx.on_action::<ShowCompressionTab>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
-            workspace.on_action_show_zlib_tab(&ShowZlibTab, window, cx);
+            workspace.on_action_show_compression_tab(&ShowCompressionTab, window, cx);
         });
     });
     cx.on_action::<ShowStructureTab>(|_, cx| {
@@ -573,7 +573,7 @@ impl Workspace {
                                     "files" => Some(LeftPanelTab::Files),
                                     "search" => Some(LeftPanelTab::Search),
                                     "strings" => Some(LeftPanelTab::Strings),
-                                    "zlib" => Some(LeftPanelTab::Zlib),
+                                    "compression" | "zlib" | "zstd" => Some(LeftPanelTab::Compression),
                                     "structure" => Some(LeftPanelTab::Structure),
                                     "inspector" => Some(LeftPanelTab::Inspector),
                                     "map" | "visual_map" => Some(LeftPanelTab::Map),

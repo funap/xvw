@@ -17,7 +17,7 @@ pub enum Activity {
     Checksum = 5,
     Bookmarks = 6,
     Strings = 7,
-    Zlib = 8,
+    Compression = 8,
 }
 
 /// Returns the descriptive tooltip label (including shortcut hints where defined) for an ActivityBar icon.
@@ -32,7 +32,7 @@ pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> &'static s
             }
         }
         Activity::Strings => "Strings",
-        Activity::Zlib => "Zlib / Deflate Streams",
+        Activity::Compression => "Compressed Streams (Zlib / Zstd)",
         Activity::Structure => "Structure Tree (Kaitai)",
         Activity::Inspector => "Data Inspector",
         Activity::Map => "Visual Map",
@@ -111,7 +111,12 @@ impl Render for ActivityBar {
                     .child(self.render_icon(Activity::Files, IconName::Files, activity_tooltip(Activity::Files, is_macos), cx))
                     .child(self.render_icon(Activity::Search, IconName::Search, activity_tooltip(Activity::Search, is_macos), cx))
                     .child(self.render_icon(Activity::Strings, IconName::SearchText, activity_tooltip(Activity::Strings, is_macos), cx))
-                    .child(self.render_icon(Activity::Zlib, IconName::PackageSearch, activity_tooltip(Activity::Zlib, is_macos), cx))
+                    .child(self.render_icon(
+                        Activity::Compression,
+                        IconName::PackageSearch,
+                        activity_tooltip(Activity::Compression, is_macos),
+                        cx,
+                    ))
                     .child(self.render_icon(Activity::Structure, IconName::Braces, activity_tooltip(Activity::Structure, is_macos), cx))
                     .child(self.render_icon(Activity::Inspector, IconName::Binary, activity_tooltip(Activity::Inspector, is_macos), cx))
                     .child(self.render_icon(Activity::Map, IconName::Map, activity_tooltip(Activity::Map, is_macos), cx))
@@ -206,7 +211,7 @@ mod tests {
             Activity::Files,
             Activity::Search,
             Activity::Strings,
-            Activity::Zlib,
+            Activity::Compression,
             Activity::Structure,
             Activity::Inspector,
             Activity::Map,

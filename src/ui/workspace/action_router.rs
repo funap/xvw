@@ -1438,8 +1438,8 @@ impl Workspace {
         self.select_activity(Activity::Strings, window, cx);
     }
 
-    pub(crate) fn on_action_show_zlib_tab(&mut self, _: &ShowZlibTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Zlib, window, cx);
+    pub(crate) fn on_action_show_compression_tab(&mut self, _: &ShowCompressionTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_activity(Activity::Compression, window, cx);
     }
 
     pub(crate) fn on_action_show_structure_tab(&mut self, _: &ShowStructureTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1463,7 +1463,7 @@ impl Workspace {
             Activity::Files => LeftPanelTab::Files,
             Activity::Search => LeftPanelTab::Search,
             Activity::Strings => LeftPanelTab::Strings,
-            Activity::Zlib => LeftPanelTab::Zlib,
+            Activity::Compression => LeftPanelTab::Compression,
             Activity::Structure => LeftPanelTab::Structure,
             Activity::Inspector => LeftPanelTab::Inspector,
             Activity::Map => LeftPanelTab::Map,

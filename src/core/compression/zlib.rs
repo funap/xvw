@@ -1,123 +1,22 @@
-use crate::core::format::HexCase;
+use super::{
+    CANCEL_CHECK_INTERVAL_MASK, CompressedStreamMatch, CompressionAlgorithm, CompressionError, CompressionScanResult, MAX_INITIAL_DECOMPRESS_RESERVE,
+    ProbeOutcome, STREAM_PREVIEW_SAMPLE_BYTES, is_cancelled,
+};
 use crate::core::new_file::MAX_BUFFER_SIZE;
 use flate2::{Decompress, FlushDecompress, Status};
-use std::fmt::{self, Write as _};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// Minimum possible compressed byte length for a valid RFC 1950 zlib stream:
 /// 2-byte header + 2-byte empty deflate block + 4-byte Adler-32 checksum.
 pub const MIN_ZLIB_STREAM_LEN: usize = 8;
 
-/// Maximum number of leading decompressed bytes retained per [`ZlibMatch`] for preview generation.
-pub const ZLIB_PREVIEW_SAMPLE_BYTES: usize = 64;
-
 /// Match `miniz_oxide`'s 32 KiB sliding window dictionary so large streams drain in fewer calls.
 const SCAN_SCRATCH_LEN: usize = 32 * 1024;
 const DECOMPRESS_SCRATCH_LEN: usize = 32 * 1024;
-/// Upper bound on speculative initial output buffer reservation from caller-supplied size hints.
-const MAX_INITIAL_DECOMPRESS_RESERVE: usize = 64 * 1024 * 1024;
 /// Minimum compressed stream bytes required for a stored (`BTYPE = 0`) deflate block:
 /// 2-byte zlib header + 1-byte block header + 4-byte `LEN`/`NLEN` + 4-byte Adler-32 trailer.
 const MIN_STORED_BLOCK_STREAM_LEN: usize = 11;
-/// Check cooperative cancellation roughly once per 4 KiB during linear byte scanning.
-const CANCEL_CHECK_INTERVAL_MASK: usize = 0x0FFF;
-
-const ZLIB_TEXT_PREVIEW_CHARS: usize = 48;
-const ZLIB_HEX_PREVIEW_BYTES: usize = 16;
-
-/// Errors returned while validating or decompressing an embedded RFC 1950 zlib stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ZlibError {
-    /// The requested start offset lies outside the source buffer.
-    OffsetOutOfBounds { offset: usize, len: usize },
-    /// The bounded input slice is shorter than [`MIN_ZLIB_STREAM_LEN`].
-    InputTooShort,
-    /// The two bytes at `offset` are not a valid RFC 1950 Deflate header.
-    InvalidHeader { offset: usize, cmf: u8, flg: u8 },
-    /// Streams with `FDICT=1` require an external dictionary and cannot be decoded standalone.
-    PresetDictionaryUnsupported,
-    /// The underlying inflate decoder rejected the bitstream or Adler-32 checksum.
-    DecompressionFailed(String),
-    /// Decompressed output exceeded [`MAX_BUFFER_SIZE`].
-    OutputLimitExceeded { max_bytes: usize },
-    /// Input ended before reaching the end of the Deflate stream and Adler-32 trailer.
-    TruncatedStream,
-    /// Cooperative cancellation was signaled before decompression finished.
-    Cancelled,
-}
-
-impl fmt::Display for ZlibError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OffsetOutOfBounds { offset, len } => write!(f, "Offset 0x{offset:X} is out of bounds (buffer length {len})"),
-            Self::InputTooShort => write!(f, "Slice is too short to contain a complete zlib stream"),
-            Self::InvalidHeader { offset, cmf, flg } => write!(f, "Invalid zlib header {cmf:02X} {flg:02X} at offset 0x{offset:X}"),
-            Self::PresetDictionaryUnsupported => write!(f, "Zlib streams with a preset dictionary (FDICT=1) are not supported"),
-            Self::DecompressionFailed(err) => write!(f, "Zlib decompression error: {err}"),
-            Self::OutputLimitExceeded { max_bytes } => write!(f, "Decompressed data exceeds maximum buffer limit of {max_bytes} bytes"),
-            Self::TruncatedStream => write!(f, "Truncated or incomplete zlib stream"),
-            Self::Cancelled => write!(f, "Zlib decompression cancelled"),
-        }
-    }
-}
-
-impl std::error::Error for ZlibError {}
-
-/// A validated RFC 1950 zlib stream found in a byte buffer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ZlibMatch {
-    /// The buffer byte offset at which the zlib stream starts.
-    pub offset: usize,
-    /// The compressed stream byte length (header + deflate payload + Adler-32 trailer).
-    pub compressed_len: usize,
-    /// The exact uncompressed payload byte length.
-    pub decompressed_len: usize,
-    /// The two-byte zlib header `(CMF, FLG)`.
-    pub header: [u8; 2],
-    sample: [u8; ZLIB_PREVIEW_SAMPLE_BYTES],
-    sample_len: u8,
-}
-
-impl ZlibMatch {
-    /// Creates a [`ZlibMatch`] retaining up to [`ZLIB_PREVIEW_SAMPLE_BYTES`] of `sample`.
-    pub fn from_sample(offset: usize, compressed_len: usize, decompressed_len: usize, header: [u8; 2], sample_bytes: &[u8]) -> Self {
-        let mut sample = [0u8; ZLIB_PREVIEW_SAMPLE_BYTES];
-        let copy_len = sample_bytes.len().min(ZLIB_PREVIEW_SAMPLE_BYTES);
-        sample[..copy_len].copy_from_slice(&sample_bytes[..copy_len]);
-        Self {
-            offset,
-            compressed_len,
-            decompressed_len,
-            header,
-            sample,
-            sample_len: copy_len as u8,
-        }
-    }
-
-    /// Returns the retained prefix of decompressed payload bytes for preview rendering.
-    #[inline]
-    pub fn preview_sample(&self) -> &[u8] {
-        &self.sample[..usize::from(self.sample_len)]
-    }
-
-    /// Formats a concise human-readable preview of this stream's decompressed payload.
-    pub fn format_preview(&self) -> String {
-        format_zlib_preview(self.preview_sample(), self.decompressed_len)
-    }
-}
-
-/// Outcome of scanning a buffer (or segmented ranges) for embedded zlib streams.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ZlibScanResult {
-    /// Discovered non-empty, Adler-32 verified zlib streams in ascending offset order.
-    pub matches: Vec<ZlibMatch>,
-    /// `true` if additional valid streams existed beyond the configured `max_results` limit.
-    pub is_truncated: bool,
-    /// `true` if scanning terminated early due to cooperative cancellation.
-    pub cancelled: bool,
-}
 
 /// Returns `true` if `(cmf, flg)` forms a valid RFC 1950 zlib header for Deflate (`CM == 8`, `CINFO <= 7`, `FCHECK` mod 31 == 0).
 #[inline]
@@ -177,11 +76,6 @@ const fn has_decompressable_prefix(slice: &[u8]) -> bool {
     }
 }
 
-#[inline]
-fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
-    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
-}
-
 struct ProbeState {
     decompress: Decompress,
     scratch: Vec<u8>,
@@ -196,21 +90,15 @@ impl ProbeState {
     }
 }
 
-enum ProbeOutcome {
-    Match(ZlibMatch),
-    NoMatch,
-    Cancelled,
-}
-
 /// Finds all complete, non-empty, Adler-32 verified zlib streams in `data`.
 #[allow(dead_code)]
-pub fn find_zlib_streams(data: &[u8]) -> Vec<ZlibMatch> {
+pub fn find_zlib_streams(data: &[u8]) -> Vec<CompressedStreamMatch> {
     find_zlib_streams_segmented(data, &[], usize::MAX, None).matches
 }
 
 /// Finds non-empty zlib streams in `data` while capping returned matches at `max_results`.
 #[allow(dead_code)]
-pub fn find_zlib_streams_limited(data: &[u8], max_results: usize) -> ZlibScanResult {
+pub fn find_zlib_streams_limited(data: &[u8], max_results: usize) -> CompressionScanResult {
     find_zlib_streams_segmented(data, &[], max_results, None)
 }
 
@@ -219,9 +107,9 @@ pub fn find_zlib_streams_limited(data: &[u8], max_results: usize) -> ZlibScanRes
 ///
 /// If `ranges` is empty, the entire `data` slice is scanned as one contiguous buffer.
 /// When `ranges` are provided, each range is scanned independently so streams cannot falsely span address gaps.
-pub fn find_zlib_streams_segmented(data: &[u8], ranges: &[Range<usize>], max_results: usize, cancel: Option<&AtomicBool>) -> ZlibScanResult {
+pub fn find_zlib_streams_segmented(data: &[u8], ranges: &[Range<usize>], max_results: usize, cancel: Option<&AtomicBool>) -> CompressionScanResult {
     if max_results == 0 || data.len() < MIN_ZLIB_STREAM_LEN {
-        return ZlibScanResult {
+        return CompressionScanResult {
             matches: Vec::new(),
             is_truncated: false,
             cancelled: false,
@@ -267,7 +155,7 @@ pub fn find_zlib_streams_segmented(data: &[u8], ranges: &[Range<usize>], max_res
         false
     };
 
-    ZlibScanResult {
+    CompressionScanResult {
         matches,
         is_truncated,
         cancelled,
@@ -282,7 +170,7 @@ fn scan_segment(
     scan_limit: Option<usize>,
     cancel: Option<&AtomicBool>,
     probe_state: &mut Option<ProbeState>,
-    matches: &mut Vec<ZlibMatch>,
+    matches: &mut Vec<CompressedStreamMatch>,
 ) -> bool {
     let mut offset = start;
     while offset + MIN_ZLIB_STREAM_LEN <= end {
@@ -327,7 +215,7 @@ fn scan_segment(
 fn try_probe_zlib_at(offset: usize, slice: &[u8], state: &mut ProbeState, cancel: Option<&AtomicBool>) -> ProbeOutcome {
     state.decompress.reset(true);
     let mut in_pos = 0usize;
-    let mut sample = [0u8; ZLIB_PREVIEW_SAMPLE_BYTES];
+    let mut sample = [0u8; STREAM_PREVIEW_SAMPLE_BYTES];
     let mut sample_len = 0usize;
 
     loop {
@@ -350,8 +238,8 @@ fn try_probe_zlib_at(offset: usize, slice: &[u8], state: &mut ProbeState, cancel
         let produced = (state.decompress.total_out() - before_out) as usize;
         in_pos += consumed;
 
-        if sample_len < ZLIB_PREVIEW_SAMPLE_BYTES && produced > 0 {
-            let take = produced.min(ZLIB_PREVIEW_SAMPLE_BYTES - sample_len);
+        if sample_len < STREAM_PREVIEW_SAMPLE_BYTES && produced > 0 {
+            let take = produced.min(STREAM_PREVIEW_SAMPLE_BYTES - sample_len);
             sample[sample_len..sample_len + take].copy_from_slice(&state.scratch[..take]);
             sample_len += take;
         }
@@ -371,11 +259,11 @@ fn try_probe_zlib_at(offset: usize, slice: &[u8], state: &mut ProbeState, cancel
                 if compressed_len < MIN_ZLIB_STREAM_LEN || decompressed_len == 0 {
                     return ProbeOutcome::NoMatch;
                 }
-                return ProbeOutcome::Match(ZlibMatch::from_sample(
+                return ProbeOutcome::Match(CompressedStreamMatch::from_sample(
+                    CompressionAlgorithm::Zlib,
                     offset,
                     compressed_len,
                     decompressed_len,
-                    [slice[0], slice[1]],
                     &sample[..sample_len],
                 ));
             }
@@ -399,7 +287,7 @@ fn try_probe_zlib_at(offset: usize, slice: &[u8], state: &mut ProbeState, cancel
 /// clamped to `data.len()`. Rejects invalid headers, `FDICT=1` preset dictionary streams,
 /// truncated streams, Adler-32 mismatches, and outputs exceeding [`MAX_BUFFER_SIZE`].
 #[allow(dead_code)]
-pub fn decompress_zlib_at(data: &[u8], offset: usize, max_compressed_len: Option<usize>) -> Result<Vec<u8>, ZlibError> {
+pub fn decompress_zlib_at(data: &[u8], offset: usize, max_compressed_len: Option<usize>) -> Result<Vec<u8>, CompressionError> {
     decompress_zlib_at_cancellable(data, offset, max_compressed_len, None, None)
 }
 
@@ -411,9 +299,9 @@ pub fn decompress_zlib_at_cancellable(
     max_compressed_len: Option<usize>,
     expected_decompressed_len: Option<usize>,
     cancel: Option<&AtomicBool>,
-) -> Result<Vec<u8>, ZlibError> {
+) -> Result<Vec<u8>, CompressionError> {
     if offset >= data.len() {
-        return Err(ZlibError::OffsetOutOfBounds { offset, len: data.len() });
+        return Err(CompressionError::OffsetOutOfBounds { offset, len: data.len() });
     }
 
     let end = match max_compressed_len {
@@ -423,17 +311,20 @@ pub fn decompress_zlib_at_cancellable(
     let slice = &data[offset..end];
 
     if slice.len() < MIN_ZLIB_STREAM_LEN {
-        return Err(ZlibError::InputTooShort);
+        return Err(CompressionError::InputTooShort {
+            algorithm: CompressionAlgorithm::Zlib,
+        });
     }
     if !is_valid_zlib_header(slice[0], slice[1]) {
-        return Err(ZlibError::InvalidHeader {
+        return Err(CompressionError::InvalidHeader {
+            algorithm: CompressionAlgorithm::Zlib,
             offset,
-            cmf: slice[0],
-            flg: slice[1],
         });
     }
     if (slice[1] & 0x20) != 0 {
-        return Err(ZlibError::PresetDictionaryUnsupported);
+        return Err(CompressionError::PresetDictionaryUnsupported {
+            algorithm: CompressionAlgorithm::Zlib,
+        });
     }
 
     let mut decompress = Decompress::new(true);
@@ -444,7 +335,9 @@ pub fn decompress_zlib_at_cancellable(
 
     loop {
         if is_cancelled(cancel) {
-            return Err(ZlibError::Cancelled);
+            return Err(CompressionError::Cancelled {
+                algorithm: CompressionAlgorithm::Zlib,
+            });
         }
 
         let before_in = decompress.total_in();
@@ -453,7 +346,10 @@ pub fn decompress_zlib_at_cancellable(
 
         let status = decompress
             .decompress(&slice[in_pos..], &mut scratch, FlushDecompress::None)
-            .map_err(|err| ZlibError::DecompressionFailed(err.to_string()))?;
+            .map_err(|err| CompressionError::DecompressionFailed {
+                algorithm: CompressionAlgorithm::Zlib,
+                message: err.to_string(),
+            })?;
         let consumed = (decompress.total_in() - before_in) as usize;
         let produced = (decompress.total_out() - before_out) as usize;
         in_pos += consumed;
@@ -462,7 +358,7 @@ pub fn decompress_zlib_at_cancellable(
             .len()
             .checked_add(produced)
             .filter(|&len| len <= MAX_BUFFER_SIZE)
-            .ok_or(ZlibError::OutputLimitExceeded { max_bytes: MAX_BUFFER_SIZE })?;
+            .ok_or(CompressionError::OutputLimitExceeded { max_bytes: MAX_BUFFER_SIZE })?;
 
         if produced > 0 {
             output.extend_from_slice(&scratch[..produced]);
@@ -472,139 +368,26 @@ pub fn decompress_zlib_at_cancellable(
             Status::StreamEnd => return Ok(output),
             Status::Ok => {
                 if consumed == 0 && produced == 0 {
-                    return Err(ZlibError::TruncatedStream);
+                    return Err(CompressionError::TruncatedStream {
+                        algorithm: CompressionAlgorithm::Zlib,
+                    });
                 }
             }
             Status::BufError => {
                 if !had_input || (consumed == 0 && produced == 0) {
-                    return Err(ZlibError::TruncatedStream);
+                    return Err(CompressionError::TruncatedStream {
+                        algorithm: CompressionAlgorithm::Zlib,
+                    });
                 }
             }
         }
     }
-}
-
-/// Formats a preview string from a prefix sample of decompressed bytes.
-///
-/// Renders printable single-line UTF-8 text when the sample is valid printable text
-/// containing non-whitespace characters, or uppercase spaced hex bytes for binary payloads.
-pub fn format_zlib_preview(sample: &[u8], total_decompressed_len: usize) -> String {
-    if sample.is_empty() || total_decompressed_len == 0 {
-        return String::new();
-    }
-
-    let valid_text = match std::str::from_utf8(sample) {
-        Ok(s) => Some(s),
-        Err(err) => {
-            let up_to = err.valid_up_to();
-            if err.error_len().is_none() && up_to > 0 {
-                std::str::from_utf8(&sample[..up_to]).ok()
-            } else {
-                None
-            }
-        }
-    };
-
-    if let Some(text) = valid_text
-        && !sample.contains(&0)
-        && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
-        && text.chars().any(|ch| !ch.is_whitespace())
-    {
-        let mut out = String::new();
-        let mut emitted_chars = 0usize;
-        let mut emitted_bytes = 0usize;
-        let mut clipped_chars = false;
-        let mut pending_space = false;
-
-        for (byte_idx, ch) in text.char_indices() {
-            if matches!(ch, '\n' | '\r' | '\t' | ' ') {
-                if !out.is_empty() {
-                    pending_space = true;
-                }
-                emitted_bytes = byte_idx + ch.len_utf8();
-                continue;
-            }
-
-            if pending_space {
-                if emitted_chars >= ZLIB_TEXT_PREVIEW_CHARS {
-                    clipped_chars = true;
-                    break;
-                }
-                out.push(' ');
-                emitted_chars += 1;
-                pending_space = false;
-            }
-
-            if emitted_chars >= ZLIB_TEXT_PREVIEW_CHARS {
-                clipped_chars = true;
-                break;
-            }
-
-            out.push(ch);
-            emitted_chars += 1;
-            emitted_bytes = byte_idx + ch.len_utf8();
-        }
-
-        if !out.is_empty() {
-            if clipped_chars || total_decompressed_len > emitted_bytes {
-                out.push('…');
-            }
-            return out;
-        }
-    }
-
-    let shown = sample.len().min(ZLIB_HEX_PREVIEW_BYTES);
-    let mut hex = String::with_capacity(shown * 3 + 3);
-    for (idx, byte) in sample[..shown].iter().enumerate() {
-        if idx > 0 {
-            hex.push(' ');
-        }
-        let _ = write!(&mut hex, "{byte:02X}");
-    }
-    if total_decompressed_len > shown {
-        hex.push('…');
-    }
-    hex
-}
-
-/// Builds a unique virtual path for a newly created decompressed document.
-///
-/// The filename includes the source file stem and stream address (`<stem>_zlib_0x<addr>.bin`),
-/// appending `_2`, `_3`, ... until `exists(&candidate)` returns `false` so existing disk files
-/// and open editor tabs are never collided with.
-pub fn build_decompressed_document_path_with(source_path: &Path, address: usize, hex_case: HexCase, exists: impl Fn(&Path) -> bool) -> PathBuf {
-    let raw_stem = source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim();
-    let prefix = if raw_stem.is_empty() {
-        "zlib".to_string()
-    } else {
-        format!("{raw_stem}_zlib")
-    };
-    let parent = source_path.parent().filter(|p| !p.as_os_str().is_empty());
-    let addr_str = hex_case.format_prefixed(address);
-
-    for suffix_idx in 0usize.. {
-        let filename = if suffix_idx == 0 {
-            format!("{prefix}_{addr_str}.bin")
-        } else {
-            format!("{prefix}_{addr_str}_{}.bin", suffix_idx + 1)
-        };
-        let candidate = match parent {
-            Some(dir) => dir.join(filename),
-            None => PathBuf::from(filename),
-        };
-        if !exists(&candidate) {
-            return candidate;
-        }
-    }
-
-    unreachable!("unbounded suffix iterator always finds a unique path")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use flate2::{Compression, write::ZlibEncoder};
-    use std::collections::HashSet;
     use std::io::Write as _;
 
     fn compress_zlib(data: &[u8], level: Compression) -> Vec<u8> {
@@ -670,12 +453,13 @@ mod tests {
         let matches = find_zlib_streams(&blob);
         assert_eq!(matches.len(), 2);
 
+        assert_eq!(matches[0].algorithm, CompressionAlgorithm::Zlib);
         assert_eq!(matches[0].offset, offset1);
         assert_eq!(matches[0].compressed_len, compressed1.len());
         assert_eq!(matches[0].decompressed_len, payload1.len());
-        assert_eq!(matches[0].header, [compressed1[0], compressed1[1]]);
         assert_eq!(matches[0].format_preview(), "Hello embedded zlib stream number one!");
 
+        assert_eq!(matches[1].algorithm, CompressionAlgorithm::Zlib);
         assert_eq!(matches[1].offset, offset2);
         assert_eq!(matches[1].compressed_len, compressed2.len());
         assert_eq!(matches[1].decompressed_len, payload2.len());
@@ -760,11 +544,15 @@ mod tests {
         assert!(find_zlib_streams(&compressed[..compressed.len() - 1]).is_empty());
         assert_eq!(
             decompress_zlib_at(&compressed[..compressed.len() - 1], 0, None),
-            Err(ZlibError::TruncatedStream)
+            Err(CompressionError::TruncatedStream {
+                algorithm: CompressionAlgorithm::Zlib
+            })
         );
         assert_eq!(
             decompress_zlib_at(&blob, zero_offset, Some(compressed.len() - 1)),
-            Err(ZlibError::TruncatedStream)
+            Err(CompressionError::TruncatedStream {
+                algorithm: CompressionAlgorithm::Zlib
+            })
         );
     }
 
@@ -776,12 +564,23 @@ mod tests {
         let mut bad_adler = compressed.clone();
         *bad_adler.last_mut().unwrap() ^= 0x01;
         assert!(find_zlib_streams(&bad_adler).is_empty());
-        assert!(matches!(decompress_zlib_at(&bad_adler, 0, None), Err(ZlibError::DecompressionFailed(_))));
+        assert!(matches!(
+            decompress_zlib_at(&bad_adler, 0, None),
+            Err(CompressionError::DecompressionFailed {
+                algorithm: CompressionAlgorithm::Zlib,
+                ..
+            })
+        ));
 
         // Truncated by 1 byte
         let truncated = &compressed[..compressed.len() - 1];
         assert!(find_zlib_streams(truncated).is_empty());
-        assert_eq!(decompress_zlib_at(truncated, 0, None), Err(ZlibError::TruncatedStream));
+        assert_eq!(
+            decompress_zlib_at(truncated, 0, None),
+            Err(CompressionError::TruncatedStream {
+                algorithm: CompressionAlgorithm::Zlib
+            })
+        );
 
         // Corrupted deflate payload byte
         let mut bad_deflate = compressed.clone();
@@ -792,7 +591,12 @@ mod tests {
         let mut fdict = vec![0x78, 0xBB, 0x00, 0x00, 0x00, 0x01];
         fdict.extend_from_slice(&compressed[2..]);
         assert!(find_zlib_streams(&fdict).is_empty());
-        assert_eq!(decompress_zlib_at(&fdict, 0, None), Err(ZlibError::PresetDictionaryUnsupported));
+        assert_eq!(
+            decompress_zlib_at(&fdict, 0, None),
+            Err(CompressionError::PresetDictionaryUnsupported {
+                algorithm: CompressionAlgorithm::Zlib
+            })
+        );
     }
 
     #[test]
@@ -863,43 +667,11 @@ mod tests {
         assert!(scan.matches.is_empty());
 
         let decomp = decompress_zlib_at_cancellable(&compressed, 0, Some(compressed.len()), Some(payload.len()), Some(&cancel));
-        assert_eq!(decomp, Err(ZlibError::Cancelled));
-    }
-
-    #[test]
-    fn formats_utf8_and_binary_previews_safely() {
-        // Multi-byte UTF-8 boundary clipped cleanly inside sample
-        let utf8 = "こんにちは世界".as_bytes();
-        let preview = format_zlib_preview(&utf8[..utf8.len() - 1], 100);
-        assert_eq!(preview, "こんにちは世…");
-
-        // Long text clipped at ZLIB_TEXT_PREVIEW_CHARS without splitting multi-byte chars
-        let long_jp = "あ".repeat(60);
-        let jp_preview = format_zlib_preview(long_jp.as_bytes(), long_jp.len());
-        assert_eq!(jp_preview.chars().count(), ZLIB_TEXT_PREVIEW_CHARS + 1);
-        assert!(jp_preview.ends_with('…'));
-
-        // Control/whitespace normalization
-        let multiline = b"hello\r\n  world\t!";
-        assert_eq!(format_zlib_preview(multiline, multiline.len()), "hello world !");
-
-        // Pure whitespace falls back to hex so table rows don't look blank
-        assert_eq!(format_zlib_preview(b"    ", 4), "20 20 20 20");
-    }
-
-    #[test]
-    fn builds_unique_virtual_decompressed_paths() {
-        let mut taken: HashSet<PathBuf> = HashSet::new();
-        taken.insert(PathBuf::from("/tmp/firmware_zlib_0x1040.bin"));
-        taken.insert(PathBuf::from("/tmp/firmware_zlib_0x1040_2.bin"));
-
-        let next = build_decompressed_document_path_with(Path::new("/tmp/firmware.bin"), 0x1040, HexCase::Lower, |p| taken.contains(p));
-        assert_eq!(next, PathBuf::from("/tmp/firmware_zlib_0x1040_3.bin"));
-
-        let upper = build_decompressed_document_path_with(Path::new("Untitled-1.bin"), 0x2A, HexCase::Upper, |_| false);
-        assert_eq!(upper, PathBuf::from("Untitled-1_zlib_0x2A.bin"));
-
-        let empty_source = build_decompressed_document_path_with(Path::new(""), 0, HexCase::Lower, |_| false);
-        assert_eq!(empty_source, PathBuf::from("zlib_0x0.bin"));
+        assert_eq!(
+            decomp,
+            Err(CompressionError::Cancelled {
+                algorithm: CompressionAlgorithm::Zlib
+            })
+        );
     }
 }

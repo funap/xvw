@@ -354,7 +354,7 @@ fn test_panel_activity_all_activities_mapping() {
     assert_eq!(Workspace::activity_to_tab(Activity::Files), LeftPanelTab::Files);
     assert_eq!(Workspace::activity_to_tab(Activity::Search), LeftPanelTab::Search);
     assert_eq!(Workspace::activity_to_tab(Activity::Strings), LeftPanelTab::Strings);
-    assert_eq!(Workspace::activity_to_tab(Activity::Zlib), LeftPanelTab::Zlib);
+    assert_eq!(Workspace::activity_to_tab(Activity::Compression), LeftPanelTab::Compression);
     assert_eq!(Workspace::activity_to_tab(Activity::Structure), LeftPanelTab::Structure);
     assert_eq!(Workspace::activity_to_tab(Activity::Inspector), LeftPanelTab::Inspector);
     assert_eq!(Workspace::activity_to_tab(Activity::Map), LeftPanelTab::Map);
@@ -444,22 +444,30 @@ fn test_resizable_state_clear_resets_sizes() {
 
 #[test]
 fn test_next_unique_decompressed_document_path_avoids_open_tab_collisions() {
+    use crate::core::compression::CompressionAlgorithm;
     use crate::core::format::HexCase;
-    use crate::service::ZlibService;
+    use crate::service::CompressionService;
     use std::path::{Path, PathBuf};
 
-    let service = ZlibService::new();
+    let service = CompressionService::new();
     let source = Path::new("/nonexistent-xvw-dir/firmware.bin");
-    let first = service.resolve_unique_decompressed_path(source, 0x1040, HexCase::Lower, &[]);
+    let first = service.resolve_unique_decompressed_path(CompressionAlgorithm::Zlib, source, 0x1040, HexCase::Lower, &[]);
     assert_eq!(first, PathBuf::from("/nonexistent-xvw-dir/firmware_zlib_0x1040.bin"));
 
     let open = vec![first.clone()];
-    let second = service.resolve_unique_decompressed_path(source, 0x1040, HexCase::Lower, &open);
+    let second = service.resolve_unique_decompressed_path(CompressionAlgorithm::Zlib, source, 0x1040, HexCase::Lower, &open);
     assert_eq!(second, PathBuf::from("/nonexistent-xvw-dir/firmware_zlib_0x1040_2.bin"));
 
-    let open_two = vec![first, second.clone()];
-    let third = service.resolve_unique_decompressed_path(source, 0x1040, HexCase::Lower, &open_two);
+    let open_two = vec![first, second];
+    let third = service.resolve_unique_decompressed_path(CompressionAlgorithm::Zlib, source, 0x1040, HexCase::Lower, &open_two);
     assert_eq!(third, PathBuf::from("/nonexistent-xvw-dir/firmware_zlib_0x1040_3.bin"));
+
+    let zstd_first = service.resolve_unique_decompressed_path(CompressionAlgorithm::Zstd, source, 0x1040, HexCase::Lower, &open_two);
+    assert_eq!(zstd_first, PathBuf::from("/nonexistent-xvw-dir/firmware_zstd_0x1040.bin"));
+
+    let open_with_zstd = vec![zstd_first];
+    let zstd_second = service.resolve_unique_decompressed_path(CompressionAlgorithm::Zstd, source, 0x1040, HexCase::Lower, &open_with_zstd);
+    assert_eq!(zstd_second, PathBuf::from("/nonexistent-xvw-dir/firmware_zstd_0x1040_2.bin"));
 }
 
 #[test]
