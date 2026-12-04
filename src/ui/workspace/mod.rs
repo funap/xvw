@@ -223,7 +223,7 @@ impl Workspace {
                     file_tree.read(cx).focus_handle(cx),
                     left_read.search_panel.read(cx).focus_handle(cx),
                     left_read.strings_panel.read(cx).focus_handle(cx),
-                    left_read.zlib_panel.read(cx).focus_handle(cx),
+                    left_read.compression_panel.read(cx).focus_handle(cx),
                     left_read.struct_tree.read(cx).focus_handle(cx),
                     left_read.data_inspector.read(cx).focus_handle(cx),
                     left_read.visual_map.read(cx).focus_handle(cx),
@@ -326,8 +326,8 @@ impl Workspace {
         cx.subscribe_in(
             &left_panel,
             window,
-            |this, _, event: &crate::ui::panels::zlib_panel::ZlibPanelEvent, window, cx| match event {
-                crate::ui::panels::zlib_panel::ZlibPanelEvent::NavigateTo { offset, len } => {
+            |this, _, event: &crate::ui::panels::compression_panel::CompressionPanelEvent, window, cx| match event {
+                crate::ui::panels::compression_panel::CompressionPanelEvent::NavigateTo { offset, len } => {
                     if let Some(editor_view) = this.effective_editor_view(cx) {
                         editor_view.update(cx, |view, cx| {
                             let match_len = (*len).max(1);
@@ -335,11 +335,16 @@ impl Workspace {
                         });
                     }
                 }
-                crate::ui::panels::zlib_panel::ZlibPanelEvent::FocusEditor => {
+                crate::ui::panels::compression_panel::CompressionPanelEvent::FocusEditor => {
                     this.restore_editor_focus(window, cx);
                 }
-                crate::ui::panels::zlib_panel::ZlibPanelEvent::OpenDecompressedDocument { source_path, address, buffer } => {
-                    this.open_decompressed_zlib_document(source_path, *address, buffer.clone(), window, cx);
+                crate::ui::panels::compression_panel::CompressionPanelEvent::OpenDecompressedDocument {
+                    algorithm,
+                    source_path,
+                    address,
+                    buffer,
+                } => {
+                    this.open_decompressed_document(*algorithm, source_path, *address, buffer.clone(), window, cx);
                 }
             },
         )
@@ -1304,8 +1309,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn open_decompressed_zlib_document(
+    pub(crate) fn open_decompressed_document(
         &mut self,
+        algorithm: crate::core::compression::CompressionAlgorithm,
         source_path: &std::path::Path,
         address: usize,
         buffer: crate::core::buffer::Buffer,
@@ -1316,9 +1322,10 @@ impl Workspace {
         let open_paths = self.collect_open_tab_paths(cx);
         let hex_case = cx.try_global::<crate::core::format::HexCase>().copied().unwrap_or_default();
         let path = AppState::global(cx)
-            .zlib_service
-            .resolve_unique_decompressed_path(source_path, address, hex_case, &open_paths);
-        let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "zlib.bin".into());
+            .compression_service
+            .resolve_unique_decompressed_path(algorithm, source_path, address, hex_case, &open_paths);
+        let fallback_name = format!("{}.bin", algorithm.tag());
+        let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(fallback_name);
 
         let document = Arc::new(RwLock::new(crate::core::document::Document::new(path, buffer)));
         self.open_editor_view(document, window, cx);
@@ -1648,7 +1655,7 @@ impl Workspace {
         self.left_panel.update(cx, |panel, cx| {
             panel.file_tree.update(cx, |_, cx| cx.notify());
             panel.strings_panel.update(cx, |_, cx| cx.notify());
-            panel.zlib_panel.update(cx, |_, cx| cx.notify());
+            panel.compression_panel.update(cx, |_, cx| cx.notify());
             panel.struct_tree.update(cx, |_, cx| cx.notify());
             panel.data_inspector.update(cx, |_, cx| cx.notify());
             panel.visual_map.update(cx, |_, cx| cx.notify());
@@ -1672,7 +1679,7 @@ impl Workspace {
                     LeftPanelTab::Files => activity_bar.set_activity(Some(Activity::Files), cx),
                     LeftPanelTab::Search => activity_bar.set_activity(Some(Activity::Search), cx),
                     LeftPanelTab::Strings => activity_bar.set_activity(Some(Activity::Strings), cx),
-                    LeftPanelTab::Zlib => activity_bar.set_activity(Some(Activity::Zlib), cx),
+                    LeftPanelTab::Compression => activity_bar.set_activity(Some(Activity::Compression), cx),
                     LeftPanelTab::Structure => activity_bar.set_activity(Some(Activity::Structure), cx),
                     LeftPanelTab::Inspector => activity_bar.set_activity(Some(Activity::Inspector), cx),
                     LeftPanelTab::Map => activity_bar.set_activity(Some(Activity::Map), cx),

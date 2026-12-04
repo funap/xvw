@@ -1,6 +1,7 @@
-use super::ZlibPanel;
-use super::model::{AddressLabelCache, ZlibResultRow, sort_zlib_indices, zlib_cell_colors};
+use super::CompressionPanel;
+use super::model::{AddressLabelCache, CompressionResultRow, compression_cell_colors, sort_compression_indices};
 use crate::core::appearance::Appearance;
+use crate::core::compression::CompressionAlgorithm;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
 use crate::ui::icon::IconName;
@@ -11,30 +12,31 @@ use gpui_kit::*;
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Action)]
-#[action(namespace = zlib_panel, no_json)]
+#[action(namespace = compression_panel, no_json)]
 pub(super) struct CopyAddress {
     pub value: String,
 }
 
 #[derive(Clone, PartialEq, Action)]
-#[action(namespace = zlib_panel, no_json)]
+#[action(namespace = compression_panel, no_json)]
 pub(super) struct CopyPreview {
     pub value: String,
 }
 
 #[derive(Clone, PartialEq, Action)]
-#[action(namespace = zlib_panel, no_json)]
+#[action(namespace = compression_panel, no_json)]
 pub(super) struct DecompressEntry {
+    pub algorithm: CompressionAlgorithm,
     pub index: usize,
     pub offset: usize,
     pub compressed_len: usize,
 }
 
-/// Table delegate backing [`ZlibPanel`]'s result grid.
-pub struct ZlibTableDelegate {
-    panel: WeakEntity<ZlibPanel>,
+/// Table delegate backing [`CompressionPanel`]'s result grid.
+pub struct CompressionTableDelegate {
+    panel: WeakEntity<CompressionPanel>,
     results_id: u64,
-    rows: Arc<[ZlibResultRow]>,
+    rows: Arc<[CompressionResultRow]>,
     visible_indices: Vec<usize>,
     sort_column: Option<(usize, ColumnSort)>,
     editor: Option<Entity<Editor>>,
@@ -43,8 +45,8 @@ pub struct ZlibTableDelegate {
     focus_handle: FocusHandle,
 }
 
-impl ZlibTableDelegate {
-    pub(super) fn new(panel: WeakEntity<ZlibPanel>, focus_handle: FocusHandle) -> Self {
+impl CompressionTableDelegate {
+    pub(super) fn new(panel: WeakEntity<CompressionPanel>, focus_handle: FocusHandle) -> Self {
         Self {
             panel,
             results_id: 0,
@@ -70,7 +72,7 @@ impl ZlibTableDelegate {
     pub(super) fn sync_state(
         &mut self,
         results_id: u64,
-        rows: Arc<[ZlibResultRow]>,
+        rows: Arc<[CompressionResultRow]>,
         visible_indices: Vec<usize>,
         sort_column: Option<(usize, ColumnSort)>,
         editor: Option<Entity<Editor>>,
@@ -113,7 +115,7 @@ impl ZlibTableDelegate {
     }
 }
 
-impl TableDelegate for ZlibTableDelegate {
+impl TableDelegate for CompressionTableDelegate {
     fn columns_count(&self, _cx: &App) -> usize {
         4
     }
@@ -152,7 +154,7 @@ impl TableDelegate for ZlibTableDelegate {
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _window: &mut Window, cx: &mut Context<TableState<Self>>) {
         let sort_col = if sort == ColumnSort::Default { None } else { Some((col_ix, sort)) };
         self.sort_column = sort_col;
-        sort_zlib_indices(&self.rows, &mut self.visible_indices, self.sort_column);
+        sort_compression_indices(&self.rows, &mut self.visible_indices, self.sort_column);
 
         let selected_row = self.selected_index.and_then(|idx| self.visible_indices.iter().position(|&i| i == idx));
         if let Some(panel) = self.panel.upgrade() {
@@ -214,6 +216,7 @@ impl TableDelegate for ZlibTableDelegate {
         let Some(row) = self.rows.get(index) else {
             return menu;
         };
+        let algorithm = row.algorithm;
         let offset = row.offset;
         let compressed_len = row.compressed_len;
         let preview_value = row.preview.to_string();
@@ -229,7 +232,12 @@ impl TableDelegate for ZlibTableDelegate {
             .menu_with_icon(
                 "Decompress to New Document",
                 IconName::ExternalLink,
-                Box::new(DecompressEntry { index, offset, compressed_len }),
+                Box::new(DecompressEntry {
+                    algorithm,
+                    index,
+                    offset,
+                    compressed_len,
+                }),
             )
             .separator()
             .menu_with_icon("Copy Address", IconName::Hash, Box::new(CopyAddress { value: offset_value }))
@@ -249,7 +257,7 @@ impl TableDelegate for ZlibTableDelegate {
 
         let theme = cx.theme();
         let font_family = cx.global::<Appearance>().font_family.clone();
-        let colors = zlib_cell_colors(theme);
+        let colors = compression_cell_colors(theme);
 
         let (color, text): (Hsla, SharedString) = match col_ix {
             0 => {

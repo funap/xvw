@@ -325,7 +325,7 @@ pub struct ShowSearchTab;
 pub struct ShowStringsTab;
 
 #[derive(Clone, PartialEq, Action)]
-pub struct ShowZlibTab;
+pub struct ShowCompressionTab;
 
 #[derive(Clone, PartialEq, Action)]
 pub struct ShowStructureTab;

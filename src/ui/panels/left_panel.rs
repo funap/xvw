@@ -3,13 +3,13 @@ use gpui_kit::*;
 use crate::core::editor::Editor;
 use crate::ui::panels::bookmark_panel::BookmarkPanel;
 use crate::ui::panels::checksum_panel::{ChecksumPanel, ChecksumPanelEvent};
+use crate::ui::panels::compression_panel::{CompressionPanel, CompressionPanelEvent};
 use crate::ui::panels::data_inspector_panel::DataInspectorPanel;
 use crate::ui::panels::file_tree_panel::{FileTreePanel, FileTreePanelEvent};
 use crate::ui::panels::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::ui::panels::strings_panel::{StringsPanel, StringsPanelEvent};
 use crate::ui::panels::struct_tree_panel::StructTreePanel;
 use crate::ui::panels::visual_map_panel::{VisualMapPanel, VisualMapPanelEvent};
-use crate::ui::panels::zlib_panel::{ZlibPanel, ZlibPanelEvent};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,7 +17,7 @@ pub enum LeftPanelTab {
     Files,
     Search,
     Strings,
-    Zlib,
+    Compression,
     Structure,
     Inspector,
     Map,
@@ -29,7 +29,7 @@ pub struct LeftPanel {
     pub file_tree: Entity<FileTreePanel>,
     pub search_panel: Entity<SearchPanel>,
     pub strings_panel: Entity<StringsPanel>,
-    pub zlib_panel: Entity<ZlibPanel>,
+    pub compression_panel: Entity<CompressionPanel>,
     pub struct_tree: Entity<StructTreePanel>,
     pub data_inspector: Entity<DataInspectorPanel>,
     pub visual_map: Entity<VisualMapPanel>,
@@ -42,7 +42,7 @@ pub struct LeftPanel {
 impl EventEmitter<FileTreePanelEvent> for LeftPanel {}
 impl EventEmitter<SearchPanelEvent> for LeftPanel {}
 impl EventEmitter<StringsPanelEvent> for LeftPanel {}
-impl EventEmitter<ZlibPanelEvent> for LeftPanel {}
+impl EventEmitter<CompressionPanelEvent> for LeftPanel {}
 impl EventEmitter<VisualMapPanelEvent> for LeftPanel {}
 impl EventEmitter<ChecksumPanelEvent> for LeftPanel {}
 
@@ -50,7 +50,7 @@ impl LeftPanel {
     pub fn new(file_tree: Entity<FileTreePanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_panel = cx.new(|cx| SearchPanel::new(None, window, cx));
         let strings_panel = cx.new(|cx| StringsPanel::new(None, window, cx));
-        let zlib_panel = cx.new(|cx| ZlibPanel::new(None, window, cx));
+        let compression_panel = cx.new(|cx| CompressionPanel::new(None, window, cx));
         let struct_tree = cx.new(|cx| StructTreePanel::new(None, None, window, cx));
         let data_inspector = cx.new(|cx| DataInspectorPanel::new(None, window, cx));
         let visual_map = cx.new(|cx| VisualMapPanel::new(None, cx));
@@ -76,7 +76,7 @@ impl LeftPanel {
         })
         .detach();
 
-        cx.subscribe(&zlib_panel, |_, _, event: &ZlibPanelEvent, cx| {
+        cx.subscribe(&compression_panel, |_, _, event: &CompressionPanelEvent, cx| {
             cx.emit(event.clone());
         })
         .detach();
@@ -95,7 +95,7 @@ impl LeftPanel {
             file_tree,
             search_panel,
             strings_panel,
-            zlib_panel,
+            compression_panel,
             struct_tree,
             data_inspector,
             visual_map,
@@ -115,7 +115,7 @@ impl LeftPanel {
         self.strings_panel.update(cx, |panel, cx| {
             panel.set_editor(editor.clone(), cx);
         });
-        self.zlib_panel.update(cx, |panel, cx| {
+        self.compression_panel.update(cx, |panel, cx| {
             panel.set_editor(editor.clone(), cx);
         });
         self.struct_tree.update(cx, |panel, cx| {
@@ -200,7 +200,7 @@ impl Render for LeftPanel {
                 LeftPanelTab::Files => self.file_tree.clone().into_any_element(),
                 LeftPanelTab::Search => self.search_panel.clone().into_any_element(),
                 LeftPanelTab::Strings => self.strings_panel.clone().into_any_element(),
-                LeftPanelTab::Zlib => self.zlib_panel.clone().into_any_element(),
+                LeftPanelTab::Compression => self.compression_panel.clone().into_any_element(),
                 LeftPanelTab::Structure => self.struct_tree.clone().into_any_element(),
                 LeftPanelTab::Inspector => self.data_inspector.clone().into_any_element(),
                 LeftPanelTab::Map => self.visual_map.clone().into_any_element(),
@@ -216,7 +216,7 @@ impl Focusable for LeftPanel {
             LeftPanelTab::Files => self.file_tree.read(cx).focus_handle(cx),
             LeftPanelTab::Search => self.search_panel.read(cx).focus_handle(cx),
             LeftPanelTab::Strings => self.strings_panel.read(cx).focus_handle(cx),
-            LeftPanelTab::Zlib => self.zlib_panel.read(cx).focus_handle(cx),
+            LeftPanelTab::Compression => self.compression_panel.read(cx).focus_handle(cx),
             LeftPanelTab::Structure => self.struct_tree.read(cx).focus_handle(cx),
             LeftPanelTab::Inspector => self.data_inspector.read(cx).focus_handle(cx),
             LeftPanelTab::Map => self.visual_map.read(cx).focus_handle(cx),
