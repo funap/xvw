@@ -725,6 +725,64 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn on_action_load_protobuf_schema(&mut self, _: &LoadProtobufSchema, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target_editor) = self.active_editor(cx) else {
+            return;
+        };
+
+        let path = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a Protocol Buffers definition (.proto)".into()),
+        });
+
+        let view = cx.entity().clone();
+        cx.spawn_in(window, async move |_, window| {
+            let Some(path) = path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut p| p.pop()) else {
+                return;
+            };
+
+            let load_task = window
+                .update(|_, cx| {
+                    cx.background_executor().spawn(async move {
+                        let canonical_path = path.canonicalize().unwrap_or(path);
+                        crate::service::structure_service::load_proto_for_ui(&canonical_path).map(|schema| (canonical_path, schema))
+                    })
+                })
+                .ok();
+            let Some(load_task) = load_task else { return };
+
+            match load_task.await {
+                Ok((canonical_path, schema)) => {
+                    window
+                        .update(|window, cx| {
+                            view.update(cx, |this, cx| {
+                                if this.active_editor(cx).is_some_and(|editor| editor.entity_id() == target_editor.entity_id()) {
+                                    let schema = Arc::new(schema);
+                                    this.left_panel.update(cx, |panel, cx| {
+                                        panel.set_editor(Some(target_editor.clone()), cx);
+                                        panel.set_tab(crate::ui::panels::left_panel::LeftPanelTab::Structure, cx);
+                                        panel.struct_tree.update(cx, |struct_tree, cx| {
+                                            struct_tree.apply_loaded_proto_schema(canonical_path, schema, window, cx);
+                                        });
+                                    });
+                                    this.set_left_panel_visible(true, window, cx);
+                                }
+                            });
+                        })
+                        .ok();
+                }
+                Err(err) => {
+                    let _ = window.update(|window, cx| {
+                        window.push_notification(notification::error(format!("Failed to load .proto schema: {err}")), cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn on_action_remove_structure_definition_from_history(
         &mut self,
         action: &crate::actions::RemoveStructureDefinitionFromHistory,

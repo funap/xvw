@@ -6,22 +6,30 @@ mod tests;
 
 use crate::core::editor::Editor;
 use crate::core::format::format_size_friendly;
-use crate::core::radix::DisplayRadix;
+use crate::core::radix::{DisplayRadix, HexCase};
+use crate::core::structure::protobuf::decoder::ProtobufParseConfig;
+use crate::core::structure::protobuf::schema::ProtoSchema;
+use crate::core::structure::protobuf::wire::ProtobufDecodeType;
 use crate::core::structure::{
     ParseResult, ParsedField, StructureYamlIncludeOffsets, StructureYamlShaThreshold, YamlExportOptions, format_parse_result_as_text,
     format_parse_result_as_yaml_with_options,
 };
 use crate::ui::icon::IconName;
+use gpui_kit::component::input::{self, Input, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, button::ButtonVariants as _, h_flex, toolbar::Toolbar, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, button::Button, button::ButtonVariants as _, h_flex,
+    toolbar::Toolbar, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 actions!(
     struct_tree_panel,
@@ -46,10 +54,31 @@ pub struct CopyFieldOffset {
     pub offset: String,
 }
 
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = struct_tree_panel)]
+pub struct SetProtobufFieldType {
+    pub field_number_path: String,
+    pub decode_type: String,
+}
+
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = struct_tree_panel)]
+pub struct ResetProtobufFieldType {
+    pub field_number_path: String,
+}
+
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = struct_tree_panel)]
+pub struct SelectProtobufRootMessage {
+    pub message_name: String,
+}
+
 const CONTEXT: &str = "StructTreePanel";
 
-pub use model::{FlattenedField, StructColumn, StructTreePanelEvent};
-use model::{StructureExportStatus, default_yaml_file_name, path_from_string_file_name, resolve_field_at_path};
+pub use model::{FlattenedField, StructColumn, StructTreePanelEvent, StructureMode};
+use model::{
+    StructureExportStatus, decode_field_number_path, default_yaml_file_name, parse_protobuf_range_inputs, path_from_string_file_name, resolve_field_at_path,
+};
 pub use table::StructTreeTableDelegate;
 
 pub fn init(cx: &mut App) {
@@ -100,7 +129,19 @@ pub struct StructTreePanel {
     visible_columns: Vec<StructColumn>,
     column_widths: HashMap<StructColumn, Pixels>,
     value_radix: DisplayRadix,
-    last_parse_id: Option<(String, usize, usize, usize, usize, bool)>,
+    mode: StructureMode,
+    proto_offset_input: Entity<InputState>,
+    proto_length_input: Entity<InputState>,
+    pending_proto_offset_text: Option<String>,
+    pending_proto_length_text: Option<String>,
+    proto_input_error: Option<String>,
+    proto_schema: Option<Arc<ProtoSchema>>,
+    proto_schema_path: Option<PathBuf>,
+    proto_root_message: Option<String>,
+    proto_type_overrides: BTreeMap<Vec<u32>, ProtobufDecodeType>,
+    pending_auto_expand_field_path: Option<Vec<u32>>,
+    had_editor_proto_config: bool,
+    last_parse_id: Option<(String, usize, usize, usize, usize, bool, usize)>,
     last_selection_cursor: Option<usize>,
     last_selection_scan_len: usize,
     export_status: StructureExportStatus,
@@ -110,6 +151,7 @@ pub struct StructTreePanel {
     _table_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _input_subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<StructTreePanelEvent> for StructTreePanel {}
@@ -121,6 +163,11 @@ impl StructTreePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mode = if parse_result.as_ref().is_some_and(|r| r.protobuf_meta.is_some()) {
+            StructureMode::Protobuf
+        } else {
+            StructureMode::Kaitai
+        };
         let expanded_paths = HashSet::new();
         let mut flattened = Vec::new();
         if let Some(ref res) = parse_result {
@@ -179,6 +226,34 @@ impl StructTreePanel {
             _ => {}
         });
 
+        let proto_offset_input = cx.new(|cx| InputState::new(window, cx).placeholder("0x0"));
+        proto_offset_input.update(cx, |input, cx| {
+            input.set_value("0x0".to_string(), window, cx);
+        });
+        let proto_length_input = cx.new(|cx| InputState::new(window, cx).placeholder("EOF"));
+
+        let offset_sub = cx.subscribe_in(&proto_offset_input, window, |this, _, event: &input::InputEvent, _window, cx| match event {
+            input::InputEvent::PressEnter { .. } => {
+                this.trigger_protobuf_parse(cx);
+            }
+            input::InputEvent::Change if this.proto_input_error.is_some() => {
+                this.proto_input_error = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+
+        let length_sub = cx.subscribe_in(&proto_length_input, window, |this, _, event: &input::InputEvent, _window, cx| match event {
+            input::InputEvent::PressEnter { .. } => {
+                this.trigger_protobuf_parse(cx);
+            }
+            input::InputEvent::Change if this.proto_input_error.is_some() => {
+                this.proto_input_error = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+
         let hex_case_subscription = cx.observe_global::<crate::core::radix::HexCase>(|this, cx| {
             this.sync_table_state(cx);
             cx.notify();
@@ -196,6 +271,18 @@ impl StructTreePanel {
             visible_columns,
             column_widths: HashMap::new(),
             value_radix: DisplayRadix::Decimal,
+            mode,
+            proto_offset_input,
+            proto_length_input,
+            pending_proto_offset_text: None,
+            pending_proto_length_text: None,
+            proto_input_error: None,
+            proto_schema: None,
+            proto_schema_path: None,
+            proto_root_message: None,
+            proto_type_overrides: BTreeMap::new(),
+            pending_auto_expand_field_path: None,
+            had_editor_proto_config: false,
             last_parse_id: None,
             last_selection_cursor: None,
             last_selection_scan_len: 0,
@@ -206,9 +293,11 @@ impl StructTreePanel {
             _table_subscription: Some(table_subscription),
             _editor_subscription: None,
             _hex_case_subscription: hex_case_subscription,
+            _input_subscriptions: vec![offset_sub, length_sub],
         };
 
         if let Some(ed) = editor {
+            this.sync_editor_structure_mode(&ed, cx);
             this._editor_subscription = Some(Self::subscribe_editor(&ed, cx));
             this.sync_fields(&ed, cx);
         }
@@ -254,6 +343,7 @@ impl StructTreePanel {
         self.editor = editor.clone();
 
         if let Some(ed) = &editor {
+            self.sync_editor_structure_mode(ed, cx);
             self._editor_subscription = Some(Self::subscribe_editor(ed, cx));
             if self.is_panel_active {
                 self.needs_editor_sync = false;
@@ -262,12 +352,35 @@ impl StructTreePanel {
                 self.needs_editor_sync = true;
             }
         } else {
+            self.had_editor_proto_config = false;
             self.needs_editor_sync = false;
             self.last_parse_id = None;
             self.set_parse_result(None, cx);
         }
         if self.is_panel_active {
             cx.notify();
+        }
+    }
+
+    fn sync_editor_structure_mode(&mut self, editor: &Entity<Editor>, cx: &App) {
+        let ed = editor.read(cx);
+        let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+        if let Some(cfg) = ed.protobuf_config() {
+            self.mode = StructureMode::Protobuf;
+            self.had_editor_proto_config = true;
+            self.proto_schema = cfg.schema.clone();
+            self.proto_schema_path = cfg.schema.as_ref().map(|s| PathBuf::from(&s.source_name));
+            self.proto_root_message = cfg.root_message.clone();
+            self.proto_type_overrides = cfg.type_overrides.clone();
+            self.proto_input_error = None;
+            let addr = ed.offset_to_address(cfg.start_offset);
+            self.pending_proto_offset_text = Some(hex_case.format_prefixed(addr));
+            self.pending_proto_length_text = Some(cfg.length.map(|l| l.to_string()).unwrap_or_default());
+        } else {
+            self.had_editor_proto_config = false;
+            if ed.ksy_definition().is_some() {
+                self.mode = StructureMode::Kaitai;
+            }
         }
     }
 
@@ -281,8 +394,19 @@ impl StructTreePanel {
         cx.notify();
     }
 
+    fn is_result_for_mode(result: &ParseResult, mode: StructureMode) -> bool {
+        match mode {
+            StructureMode::Kaitai => result.protobuf_meta.is_none(),
+            StructureMode::Protobuf => result.protobuf_meta.is_some(),
+        }
+    }
+
+    fn visible_parse_result(&self) -> Option<&Arc<ParseResult>> {
+        self.parse_result.as_ref().filter(|res| Self::is_result_for_mode(res, self.mode))
+    }
+
     fn sync_fields(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let (current_parse_id, cursor_offset) = {
+        let (current_parse_id, cursor_offset, has_proto_cfg, has_ksy_def) = {
             let editor_lock = editor.read(cx);
             let doc_version = editor_lock.document.read().ok().map(|d| d.history.version()).unwrap_or(0);
             let parse_id = editor_lock.parse_result().map(|r| {
@@ -293,19 +417,42 @@ impl StructTreePanel {
                     doc_version,
                     editor_lock.structure.generation,
                     editor_lock.structure.is_parsing(),
+                    Arc::as_ptr(&r) as usize,
                 )
             });
-            (parse_id, editor_lock.cursor.offset)
+            (
+                parse_id,
+                editor_lock.cursor.offset,
+                editor_lock.protobuf_config().is_some(),
+                editor_lock.ksy_definition().is_some(),
+            )
         };
+
+        if has_proto_cfg {
+            self.had_editor_proto_config = true;
+        } else if self.had_editor_proto_config {
+            self.had_editor_proto_config = false;
+            self.proto_schema = None;
+            self.proto_schema_path = None;
+            self.proto_root_message = None;
+            self.proto_type_overrides.clear();
+            self.proto_input_error = None;
+            self.pending_auto_expand_field_path = None;
+            if has_ksy_def {
+                self.mode = StructureMode::Kaitai;
+            }
+        }
 
         if current_parse_id != self.last_parse_id {
             let parse_res = editor.read(cx).parse_result();
-            let can_append = match (&self.last_parse_id, &current_parse_id, &self.parse_result) {
-                (Some(previous), Some(current), Some(existing)) => {
-                    previous.3 == current.3 && previous.4 == current.4 && current.2 >= previous.2 && existing.fields.len() == previous.2
-                }
-                _ => false,
-            };
+            let is_protobuf = parse_res.as_ref().is_some_and(|r| r.protobuf_meta.is_some());
+            let can_append = !is_protobuf
+                && match (&self.last_parse_id, &current_parse_id, &self.parse_result) {
+                    (Some(previous), Some(current), Some(existing)) => {
+                        previous.3 == current.3 && previous.4 == current.4 && current.2 >= previous.2 && existing.fields.len() == previous.2
+                    }
+                    _ => false,
+                };
             if can_append {
                 let previous_field_count = self.last_parse_id.as_ref().map(|parse_id| parse_id.2).unwrap_or(0);
                 let old = std::mem::replace(&mut self.parse_result, parse_res);
@@ -314,6 +461,7 @@ impl StructTreePanel {
                 }
                 if let Some(ref res) = self.parse_result
                     && current_parse_id.as_ref().map(|parse_id| parse_id.2).unwrap_or(0) > previous_field_count
+                    && Self::is_result_for_mode(res, self.mode)
                 {
                     Self::flatten_fields(
                         res.fields.iter_from(previous_field_count),
@@ -427,11 +575,33 @@ impl StructTreePanel {
     }
 
     pub fn set_parse_result(&mut self, parse_result: Option<std::sync::Arc<crate::core::structure::types::ParseResult>>, cx: &mut Context<Self>) {
-        let old_expanded_paths = std::mem::take(&mut self.expanded_paths);
+        let preserve_expanded = match (&self.parse_result, &parse_result) {
+            (Some(old), Some(next)) => match (&old.protobuf_meta, &next.protobuf_meta) {
+                (Some(old_meta), Some(next_meta)) => old_meta.start_offset == next_meta.start_offset && old_meta.range_end_offset == next_meta.range_end_offset,
+                _ => false,
+            },
+            _ => false,
+        };
+
+        let old_expanded_paths = if preserve_expanded {
+            HashSet::new()
+        } else {
+            std::mem::take(&mut self.expanded_paths)
+        };
         let old_flattened_fields = std::mem::take(&mut self.flattened_fields);
         let old_parse_result = std::mem::replace(&mut self.parse_result, parse_result);
         self.export_status = StructureExportStatus::default();
         self.export_request_id = self.export_request_id.wrapping_add(1);
+
+        if let Some(expand_field_path) = self.pending_auto_expand_field_path.take()
+            && let Some(meta) = self.parse_result.as_ref().and_then(|res| res.protobuf_meta.as_ref())
+        {
+            for (tree_path, field_meta) in &meta.fields_by_tree_path {
+                if !field_meta.is_packed_element && field_meta.field_number_path == expand_field_path {
+                    self.expanded_paths.insert(tree_path.clone());
+                }
+            }
+        }
 
         if old_parse_result.is_some() || !old_flattened_fields.is_empty() || !old_expanded_paths.is_empty() {
             cx.background_executor()
@@ -457,7 +627,7 @@ impl StructTreePanel {
     }
 
     fn can_export_result(&self) -> bool {
-        self.parse_result.as_ref().is_some_and(|result| !result.fields.is_empty())
+        self.visible_parse_result().is_some_and(|result| !result.fields.is_empty())
     }
 
     fn export_is_busy(&self) -> bool {
@@ -469,7 +639,7 @@ impl StructTreePanel {
             return;
         }
 
-        let Some(parse_result) = self.parse_result.clone() else {
+        let Some(parse_result) = self.visible_parse_result().cloned() else {
             return;
         };
         let request_id = self.export_request_id.wrapping_add(1);
@@ -523,7 +693,7 @@ impl StructTreePanel {
             return;
         }
 
-        let Some(parse_result) = self.parse_result.clone() else {
+        let Some(parse_result) = self.visible_parse_result().cloned() else {
             return;
         };
         let (parent_dir, target_file_name) = self
@@ -627,7 +797,9 @@ impl StructTreePanel {
 
     fn rebuild_flattened(&mut self) {
         let mut flattened = Vec::new();
-        if let Some(ref res) = self.parse_result {
+        if let Some(ref res) = self.parse_result
+            && Self::is_result_for_mode(res, self.mode)
+        {
             Self::flatten_fields(res.fields.iter(), 0, &[], &self.expanded_paths, &mut flattened, 0);
         }
         self.flattened_fields = flattened;
@@ -903,7 +1075,7 @@ impl StructTreePanel {
     }
 
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(ref res) = self.parse_result {
+        if let Some(res) = self.visible_parse_result().cloned() {
             fn collect_branches<'a>(fields: impl IntoIterator<Item = &'a ParsedField>, parent_path: Vec<usize>, out: &mut HashSet<Vec<usize>>) {
                 for (idx, field) in fields.into_iter().enumerate() {
                     let mut path = parent_path.clone();
@@ -1000,7 +1172,7 @@ impl StructTreePanel {
 
     fn sync_table_state(&mut self, cx: &mut Context<Self>) {
         let flattened_fields = self.flattened_fields.clone();
-        let parse_result = self.parse_result.clone();
+        let parse_result = self.visible_parse_result().cloned();
         let value_radix = self.value_radix;
         let selected_index = self.selected_index;
         let visible_columns = self.visible_columns.clone();
@@ -1028,20 +1200,425 @@ impl StructTreePanel {
             });
         });
     }
+
+    fn set_mode(&mut self, mode: StructureMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.selected_index = None;
+        self.rebuild_flattened();
+        self.sync_table_state(cx);
+        cx.notify();
+    }
+
+    pub fn apply_loaded_proto_schema(&mut self, path: PathBuf, schema: Arc<ProtoSchema>, _window: &mut Window, cx: &mut Context<Self>) {
+        self.proto_schema = Some(schema.clone());
+        self.proto_schema_path = Some(path);
+        self.proto_root_message = schema.default_root_message().map(str::to_string);
+        self.proto_input_error = None;
+        self.mode = StructureMode::Protobuf;
+        if self.editor.is_some() {
+            self.trigger_protobuf_parse(cx);
+        } else {
+            self.rebuild_flattened();
+            self.sync_table_state(cx);
+            cx.notify();
+        }
+    }
+
+    fn unload_proto_schema(&mut self, cx: &mut Context<Self>) {
+        self.proto_schema = None;
+        self.proto_schema_path = None;
+        self.proto_root_message = None;
+        let should_reparse = self.editor.as_ref().is_some_and(|ed| ed.read(cx).protobuf_config().is_some());
+        if should_reparse {
+            self.trigger_protobuf_parse(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn fill_range_from_cursor_or_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+        let (offset_text, length_text) = {
+            let ed = editor.read(cx);
+            if let Some(sel) = ed.selection_range().filter(|range| range.start < range.end) {
+                let addr = ed.offset_to_address(sel.start);
+                (hex_case.format_prefixed(addr), (sel.end - sel.start).to_string())
+            } else {
+                (hex_case.format_prefixed(ed.cursor_address()), String::new())
+            }
+        };
+        self.proto_offset_input.update(cx, |input, cx| {
+            input.set_value(offset_text, window, cx);
+        });
+        self.proto_length_input.update(cx, |input, cx| {
+            input.set_value(length_text, window, cx);
+        });
+        self.proto_input_error = None;
+        cx.notify();
+    }
+
+    fn trigger_protobuf_parse(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let offset_str = self.proto_offset_input.read(cx).value().to_string();
+        let length_str = self.proto_length_input.read(cx).value().to_string();
+
+        let range_result = {
+            let ed = editor.read(cx);
+            let doc_len = ed.total_size();
+            parse_protobuf_range_inputs(&offset_str, &length_str, doc_len, |addr| ed.address_to_offset(addr))
+        };
+
+        let (start_offset, length) = match range_result {
+            Ok(parsed) => parsed,
+            Err(msg) => {
+                self.proto_input_error = Some(msg);
+                cx.notify();
+                return;
+            }
+        };
+
+        self.proto_input_error = None;
+        let config = Arc::new(ProtobufParseConfig {
+            start_offset,
+            length,
+            type_overrides: self.proto_type_overrides.clone(),
+            schema: self.proto_schema.clone(),
+            root_message: self.proto_root_message.clone(),
+        });
+
+        let service = crate::app_state::AppState::global(cx).structure_service.clone();
+        service.start_protobuf_parse(&editor, config, cx);
+    }
+
+    fn on_action_set_protobuf_field_type(&mut self, action: &SetProtobufFieldType, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = decode_field_number_path(&action.field_number_path) else {
+            return;
+        };
+        let Some(decode_type) = ProtobufDecodeType::from_action_key(&action.decode_type) else {
+            return;
+        };
+        self.proto_type_overrides.insert(path.clone(), decode_type);
+        if matches!(decode_type, ProtobufDecodeType::Message | ProtobufDecodeType::Packed(_)) {
+            self.pending_auto_expand_field_path = Some(path);
+        }
+        self.trigger_protobuf_parse(cx);
+    }
+
+    fn on_action_reset_protobuf_field_type(&mut self, action: &ResetProtobufFieldType, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = decode_field_number_path(&action.field_number_path) else {
+            return;
+        };
+        self.proto_type_overrides.remove(&path);
+        self.trigger_protobuf_parse(cx);
+    }
+
+    fn on_action_select_protobuf_root_message(&mut self, action: &SelectProtobufRootMessage, _window: &mut Window, cx: &mut Context<Self>) {
+        self.proto_root_message = Some(action.message_name.clone());
+        self.trigger_protobuf_parse(cx);
+    }
+
+    fn render_mode_selector(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> Div {
+        let pills = h_flex()
+            .p_0p5()
+            .rounded_md()
+            .bg(theme.muted)
+            .items_center()
+            .gap_0p5()
+            .children(StructureMode::ALL.into_iter().map(|mode| {
+                let is_active = self.mode == mode;
+                let pill_id = match mode {
+                    StructureMode::Kaitai => "seg_struct_mode_kaitai",
+                    StructureMode::Protobuf => "seg_struct_mode_protobuf",
+                };
+                let tooltip_text = mode.description();
+                div()
+                    .id(pill_id)
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(is_active, |el| el.bg(theme.background).text_color(theme.foreground).font_semibold().shadow_xs())
+                    .when(!is_active, |el| el.text_color(theme.muted_foreground).hover(|h| h.text_color(theme.foreground)))
+                    .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
+                    .child(mode.label())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_mode(mode, cx);
+                        }),
+                    )
+            }));
+
+        h_flex()
+            .w_full()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().w_full().child(pills))
+    }
+
+    fn render_protobuf_controls(&self, theme: &gpui_kit::component::Theme, has_active_editor: bool, is_parsing: bool, cx: &mut Context<Self>) -> Div {
+        let has_selection = self
+            .editor
+            .as_ref()
+            .is_some_and(|ed| ed.read(cx).selection_range().is_some_and(|r| r.start < r.end));
+        let fill_label = if has_selection { "Sel" } else { "Cursor" };
+        let controls_disabled = !has_active_editor || is_parsing;
+
+        let range_row = h_flex()
+            .w_full()
+            .items_center()
+            .gap_1p5()
+            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child("Offset"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(64.0))
+                    .when(controls_disabled, |el| el.opacity(0.6))
+                    .child(Input::new(&self.proto_offset_input).with_size(gpui_kit::component::Size::XSmall)),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child("Len"))
+            .child(
+                div()
+                    .w(px(60.0))
+                    .when(controls_disabled, |el| el.opacity(0.6))
+                    .child(Input::new(&self.proto_length_input).with_size(gpui_kit::component::Size::XSmall)),
+            )
+            .child(
+                Button::new("proto-fill-range-btn")
+                    .outline()
+                    .with_size(gpui_kit::component::Size::XSmall)
+                    .disabled(controls_disabled)
+                    .label(fill_label)
+                    .tooltip("Use cursor offset (or active selection range)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.fill_range_from_cursor_or_selection(window, cx);
+                    })),
+            );
+
+        let schema_controls = if let Some(schema) = &self.proto_schema {
+            let schema_name = self
+                .proto_schema_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path_from_string_file_name(&schema.source_name));
+            let schema_tooltip = self
+                .proto_schema_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| schema.source_name.clone());
+
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_end()
+                .gap_1()
+                .child(
+                    div()
+                        .id("proto-loaded-schema-label")
+                        .flex_1()
+                        .min_w_0()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(theme.secondary)
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .truncate()
+                        .whitespace_nowrap()
+                        .tooltip(move |window, cx| Tooltip::new(schema_tooltip.clone()).build(window, cx))
+                        .child(schema_name),
+                )
+                .child(
+                    Button::new("proto-replace-schema-btn")
+                        .ghost()
+                        .icon(IconName::FolderOpen)
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .disabled(controls_disabled)
+                        .tooltip("Load another .proto schema...")
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                        })),
+                )
+                .child(
+                    Button::new("proto-unload-schema-btn")
+                        .ghost()
+                        .icon(IconName::Close)
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .disabled(is_parsing)
+                        .tooltip("Unload .proto schema")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.unload_proto_schema(cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_end()
+                .child(
+                    Button::new("proto-load-schema-btn")
+                        .outline()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .disabled(controls_disabled)
+                        .icon(IconName::FolderOpen)
+                        .label("Load .proto...")
+                        .tooltip("Load a Protocol Buffers schema (.proto)")
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                        })),
+                )
+                .into_any_element()
+        };
+
+        let action_row = h_flex()
+            .w_full()
+            .items_center()
+            .gap_1p5()
+            .child(
+                Button::new("proto-analyze-btn")
+                    .primary()
+                    .with_size(gpui_kit::component::Size::XSmall)
+                    .disabled(controls_disabled)
+                    .label("Analyze")
+                    .tooltip("Decode Protocol Buffers stream from Start Offset")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.trigger_protobuf_parse(cx);
+                    })),
+            )
+            .child(schema_controls);
+
+        let root_row = self.proto_schema.as_ref().filter(|s| !s.all_messages.is_empty()).map(|schema| {
+            let active_root = self.proto_root_message.as_deref().or_else(|| schema.default_root_message()).map(str::to_string);
+            let active_label = active_root
+                .as_deref()
+                .map(|fqdn| {
+                    schema
+                        .messages
+                        .get(fqdn)
+                        .map(|m| m.short_name.clone())
+                        .unwrap_or_else(|| fqdn.rsplit('.').next().unwrap_or(fqdn).to_string())
+                })
+                .unwrap_or_else(|| "Select message".to_string());
+
+            let top_level_set: HashSet<&str> = schema.top_level_messages.iter().map(String::as_str).collect();
+            let top_level_items: Vec<(String, String)> = schema
+                .top_level_messages
+                .iter()
+                .map(|fqdn| {
+                    let short = schema.messages.get(fqdn).map(|m| m.short_name.clone()).unwrap_or_else(|| fqdn.clone());
+                    (fqdn.clone(), short)
+                })
+                .collect();
+            let nested_items: Vec<(String, String)> = schema
+                .all_messages
+                .iter()
+                .filter(|fqdn| !top_level_set.contains(fqdn.as_str()))
+                .map(|fqdn| (fqdn.clone(), fqdn.clone()))
+                .collect();
+            let context_focus = self.focus_handle.clone();
+
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap_1p5()
+                .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child("Root"))
+                .child(
+                    Button::new("proto-root-msg-btn")
+                        .outline()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .flex_1()
+                        .min_w_0()
+                        .disabled(controls_disabled)
+                        .label(format!("{active_label} ▾"))
+                        .tooltip("Select root message type from loaded .proto")
+                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _window, _cx| {
+                            let mut menu = menu.action_context(context_focus.clone());
+                            for (fqdn, label) in &top_level_items {
+                                let is_active = active_root.as_deref() == Some(fqdn.as_str());
+                                menu = menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
+                            }
+                            if !top_level_items.is_empty() && !nested_items.is_empty() {
+                                menu = menu.separator();
+                            }
+                            for (fqdn, label) in &nested_items {
+                                let is_active = active_root.as_deref() == Some(fqdn.as_str());
+                                menu = menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
+                            }
+                            menu
+                        }),
+                )
+        });
+
+        v_flex()
+            .w_full()
+            .px_2()
+            .py_1p5()
+            .gap_1p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(range_row)
+            .child(action_row)
+            .when_some(root_row, |el, row| el.child(row))
+    }
 }
 
 impl Render for StructTreePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_parsing = self.editor.as_ref().is_some_and(|ed| ed.read(cx).structure.is_parsing());
-        let is_empty = self.flattened_fields.is_empty() && self.parse_result.as_ref().is_none_or(|result| result.fields.is_empty());
+        if let Some(offset_text) = self.pending_proto_offset_text.take() {
+            self.proto_offset_input.update(cx, |input, cx| {
+                input.set_value(offset_text, window, cx);
+            });
+        }
+        if let Some(length_text) = self.pending_proto_length_text.take() {
+            self.proto_length_input.update(cx, |input, cx| {
+                input.set_value(length_text, window, cx);
+            });
+        }
+
+        let visible_result = self.visible_parse_result().cloned();
+        let is_parsing = self.editor.as_ref().is_some_and(|ed| {
+            let ed = ed.read(cx);
+            ed.structure.is_parsing()
+                && match self.mode {
+                    StructureMode::Kaitai => ed.ksy_definition().is_some(),
+                    StructureMode::Protobuf => ed.protobuf_config().is_some(),
+                }
+        });
+        let is_empty = self.flattened_fields.is_empty() && visible_result.as_ref().is_none_or(|result| result.fields.is_empty());
         let show_parsing_placeholder = is_parsing && self.flattened_fields.is_empty();
+        let is_input_focused =
+            self.proto_offset_input.read(cx).focus_handle(cx).is_focused(window) || self.proto_length_input.read(cx).focus_handle(cx).is_focused(window);
         let is_table_focused = self.table_state.read(cx).focus_handle(cx).is_focused(window);
-        let is_focused = self.focus_handle.is_focused(window) || is_table_focused;
-        let theme = cx.theme();
+        let is_focused = self.focus_handle.is_focused(window) || is_input_focused || is_table_focused;
+        let theme = cx.theme().clone();
         let has_active_editor = self.editor.is_some();
         let parse_progress = self.editor.as_ref().and_then(|editor| {
             let editor = editor.read(cx);
             if editor.structure.is_idle() {
+                return None;
+            }
+            let mode_matches = match self.mode {
+                StructureMode::Kaitai => editor.ksy_definition().is_some(),
+                StructureMode::Protobuf => editor.protobuf_config().is_some(),
+            };
+            if !mode_matches {
                 return None;
             }
 
@@ -1058,49 +1635,114 @@ impl Render for StructTreePanel {
             Some((progress, editor.structure.progress_offset, total_bytes, editor.structure.is_finalizing()))
         });
 
-        let has_structure = self.parse_result.as_ref().is_some_and(|result| !result.fields.is_empty()) || !self.flattened_fields.is_empty();
+        let has_structure = visible_result.as_ref().is_some_and(|result| !result.fields.is_empty()) || !self.flattened_fields.is_empty();
+        let can_clear_protobuf = visible_result.is_some() || self.had_editor_proto_config;
         let export_is_busy = self.export_is_busy();
-        let definition_badge = self.parse_result.as_ref().map(|result| {
-            crate::ui::panels::panel_badge(result.definition_id.clone(), theme)
+        let definition_badge = visible_result.as_ref().map(|result| {
+            crate::ui::panels::panel_badge(result.definition_id.clone(), &theme)
                 .max_w(px(110.0))
                 .truncate()
                 .into_any_element()
         });
 
-        let header_actions = if has_structure {
-            Some(
-                gpui_kit::component::button::Button::new("clear-structure-btn")
-                    .ghost()
-                    .icon(IconName::Eraser)
-                    .with_size(gpui_kit::component::Size::XSmall)
-                    .disabled(export_is_busy)
-                    .tooltip("Clear Structure Definition")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::ClearStructureDefinition), cx);
-                    }))
-                    .into_any_element(),
-            )
-        } else if has_active_editor {
-            Some(
-                gpui_kit::component::button::Button::new("load-structure-header-btn")
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .with_size(gpui_kit::component::Size::XSmall)
-                    .tooltip(if cfg!(target_os = "macos") {
-                        "Load Structure Definition (⌘⇧S)"
-                    } else {
-                        "Load Structure Definition (Ctrl+Shift+S)"
-                    })
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
-                    }))
-                    .into_any_element(),
-            )
+        let header_actions = match self.mode {
+            StructureMode::Kaitai => {
+                if has_structure {
+                    Some(
+                        Button::new("clear-structure-btn")
+                            .ghost()
+                            .icon(IconName::Eraser)
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .disabled(export_is_busy)
+                            .tooltip("Clear Structure Definition")
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::ClearStructureDefinition), cx);
+                            }))
+                            .into_any_element(),
+                    )
+                } else if has_active_editor {
+                    Some(
+                        Button::new("load-structure-header-btn")
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "Load Structure Definition (⌘⇧S)"
+                            } else {
+                                "Load Structure Definition (Ctrl+Shift+S)"
+                            })
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
+                            }))
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                }
+            }
+            StructureMode::Protobuf => {
+                if can_clear_protobuf {
+                    Some(
+                        Button::new("clear-protobuf-btn")
+                            .ghost()
+                            .icon(IconName::Eraser)
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .disabled(export_is_busy)
+                            .tooltip("Clear Protobuf Analysis")
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::ClearStructureDefinition), cx);
+                            }))
+                            .into_any_element(),
+                    )
+                } else if has_active_editor {
+                    Some(
+                        Button::new("load-proto-header-btn")
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .tooltip("Load Protobuf Schema (.proto)...")
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                            }))
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                }
+            }
+        };
+
+        let header = crate::ui::panels::panel_header("STRUCTURE", is_focused, &theme, definition_badge, header_actions);
+        let mode_selector = self.render_mode_selector(&theme, cx);
+        let protobuf_controls = if self.mode == StructureMode::Protobuf {
+            Some(self.render_protobuf_controls(&theme, has_active_editor, is_parsing, cx))
         } else {
             None
         };
 
-        let header = crate::ui::panels::panel_header("STRUCTURE", is_focused, theme, definition_badge, header_actions);
+        let protobuf_notice = if self.mode == StructureMode::Protobuf {
+            if let Some(ref error) = self.proto_input_error {
+                Some((IconName::TriangleAlert, error.clone(), error.clone(), theme.danger))
+            } else if let Some(res) = visible_result.as_ref().filter(|r| !r.errors.is_empty()) {
+                let first = &res.errors[0];
+                let summary = if res.errors.len() > 1 {
+                    format!("{} (+{} more)", first.message, res.errors.len() - 1)
+                } else {
+                    first.message.clone()
+                };
+                let full_details = res
+                    .errors
+                    .iter()
+                    .map(|err| format!("@0x{:X}: {}", err.offset, err.message))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some((IconName::TriangleAlert, summary, full_details, theme.warning))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let structure_toolbar = if has_structure {
             Some(
@@ -1117,7 +1759,7 @@ impl Render for StructTreePanel {
                         Toolbar::new("structure-toolbar")
                             .with_size(gpui_kit::component::Size::XSmall)
                             .child(
-                                gpui_kit::component::button::Button::new("copy-structure-result-btn")
+                                Button::new("copy-structure-result-btn")
                                     .ghost()
                                     .icon(IconName::Copy)
                                     .disabled(export_is_busy)
@@ -1127,7 +1769,7 @@ impl Render for StructTreePanel {
                                     })),
                             )
                             .child(
-                                gpui_kit::component::button::Button::new("export-structure-yaml-btn")
+                                Button::new("export-structure-yaml-btn")
                                     .ghost()
                                     .icon(IconName::HardDriveDownload)
                                     .disabled(export_is_busy)
@@ -1138,7 +1780,7 @@ impl Render for StructTreePanel {
                             )
                             .content(div().w(px(1.0)).h(px(12.0)).mx_0p5().bg(theme.border))
                             .child(
-                                gpui_kit::component::button::Button::new("expand-all-struct-btn")
+                                Button::new("expand-all-struct-btn")
                                     .ghost()
                                     .icon(IconName::ListTree)
                                     .tooltip("Expand all fields")
@@ -1147,7 +1789,7 @@ impl Render for StructTreePanel {
                                     })),
                             )
                             .child(
-                                gpui_kit::component::button::Button::new("collapse-all-struct-btn")
+                                Button::new("collapse-all-struct-btn")
                                     .ghost()
                                     .icon(IconName::Minimize)
                                     .tooltip("Collapse all fields")
@@ -1170,7 +1812,7 @@ impl Render for StructTreePanel {
             StructureExportStatus::Error(message) => Some((IconName::TriangleAlert, message.clone(), theme.danger)),
         };
 
-        crate::ui::panels::panel_container(is_focused, theme)
+        crate::ui::panels::panel_container(is_focused, &theme)
             .id("struct-tree-view")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1202,13 +1844,41 @@ impl Render for StructTreePanel {
             .on_action(cx.listener(Self::copy_field_offset))
             .on_action(cx.listener(Self::on_action_copy_structure_result))
             .on_action(cx.listener(Self::on_action_export_structure_yaml))
+            .on_action(cx.listener(Self::on_action_set_protobuf_field_type))
+            .on_action(cx.listener(Self::on_action_reset_protobuf_field_type))
+            .on_action(cx.listener(Self::on_action_select_protobuf_root_message))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.focus_handle.focus(window, cx);
+                    if !this.proto_offset_input.read(cx).focus_handle(cx).is_focused(window)
+                        && !this.proto_length_input.read(cx).focus_handle(cx).is_focused(window)
+                    {
+                        this.focus_handle.focus(window, cx);
+                    }
                 }),
             )
             .child(header)
+            .child(mode_selector)
+            .when_some(protobuf_controls, |el, controls| el.child(controls))
+            .when_some(protobuf_notice, |el, (icon, summary, full_details, color)| {
+                el.child(
+                    h_flex()
+                        .id("protobuf-notice-banner")
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .bg(theme.secondary)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(color)
+                        .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
+                        .child(Icon::new(icon).size(px(13.0)))
+                        .child(div().flex_1().truncate().child(summary)),
+                )
+            })
             .when_some(structure_toolbar, |el, toolbar| el.child(toolbar))
             .when_some(export_feedback, |el, (icon, message, color)| {
                 el.child(
@@ -1251,6 +1921,8 @@ impl Render for StructTreePanel {
                         .text_color(theme.muted_foreground)
                         .child(if is_finalizing {
                             "Finalizing structure index..."
+                        } else if self.mode == StructureMode::Protobuf {
+                            "Decoding Protobuf stream..."
                         } else {
                             "Analyzing binary data..."
                         })
@@ -1258,135 +1930,178 @@ impl Render for StructTreePanel {
                 )
             })
             .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(if show_parsing_placeholder {
-                crate::ui::panels::panel_empty_state(
-                    IconName::LoaderCircle,
-                    "Parsing Structure...",
-                    Some("Analyzing binary data with Kaitai Struct..."),
-                    None,
-                    theme,
-                )
-                .into_any_element()
+                let (title, subtitle) = match self.mode {
+                    StructureMode::Kaitai => ("Parsing Structure...", "Analyzing binary data with Kaitai Struct..."),
+                    StructureMode::Protobuf => ("Decoding Protobuf...", "Decoding Protocol Buffers wire stream..."),
+                };
+                crate::ui::panels::panel_empty_state(IconName::LoaderCircle, title, Some(subtitle), None, &theme).into_any_element()
             } else if is_empty {
-                let recent_section = if !self.recent_definition_paths.is_empty() {
-                    let recent_buttons = self
-                        .recent_definition_paths
-                        .iter()
-                        .enumerate()
-                        .map(|(index, path)| {
-                            let path = path.to_string_lossy().into_owned();
-                            let label = path_from_string_file_name(&path);
-                            let tooltip_path = path.clone();
-                            let load_path = path.clone();
-                            let remove_path = path.clone();
-
-                            h_flex()
-                                .w_full()
+                match self.mode {
+                    StructureMode::Protobuf => {
+                        if !has_active_editor {
+                            crate::ui::panels::panel_empty_state(
+                                IconName::File,
+                                "No File Open",
+                                Some("Open a binary file to decode Protocol Buffers wire data"),
+                                None,
+                                &theme,
+                            )
+                            .into_any_element()
+                        } else {
+                            let proto_actions = h_flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(
-                                    h_flex()
-                                        .id(("recent-definition-item", index))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_5()
-                                        .items_center()
-                                        .gap_1()
-                                        .px_1()
-                                        .when(has_active_editor, |el| {
-                                            el.cursor_pointer()
-                                                .hover(|style| style.bg(theme.list_hover))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.focus_handle.focus(window, cx);
-                                                    window.dispatch_action(
-                                                        Box::new(crate::actions::LoadStructureDefinitionFromHistory { path: load_path.clone() }),
-                                                        cx,
-                                                    );
-                                                }))
-                                        })
-                                        .when(!has_active_editor, |el| el.opacity(0.55))
-                                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone()).build(window, cx))
-                                        .child(Icon::new(IconName::FileCode).with_size(gpui_kit::component::Size::XSmall))
-                                        .child(div().flex_1().min_w_0().text_xs().truncate().whitespace_nowrap().child(label)),
-                                )
-                                .child(
-                                    gpui_kit::component::button::Button::new(SharedString::from(format!("remove-recent-definition-{index}")))
-                                        .ghost()
-                                        .icon(IconName::Close)
-                                        .with_size(gpui_kit::component::Size::XSmall)
-                                        .tooltip("Remove from recents")
-                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                            window.dispatch_action(
-                                                Box::new(crate::actions::RemoveStructureDefinitionFromHistory { path: remove_path.clone() }),
-                                                cx,
-                                            );
+                                    Button::new("empty-proto-analyze-btn")
+                                        .label("Analyze")
+                                        .primary()
+                                        .with_size(gpui_kit::component::Size::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.trigger_protobuf_parse(cx);
                                         })),
                                 )
+                                .child(
+                                    Button::new("empty-proto-load-btn")
+                                        .label(if self.proto_schema.is_some() { "Change .proto..." } else { "Load .proto..." })
+                                        .outline()
+                                        .with_size(gpui_kit::component::Size::Small)
+                                        .on_click(cx.listener(|_, _, window, cx| {
+                                            window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                                        })),
+                                )
+                                .into_any_element();
+                            let desc = if visible_result.is_some() {
+                                "No Protobuf fields decoded in the selected byte range"
+                            } else {
+                                "Decode raw wire fields from Start Offset, or load a .proto schema"
+                            };
+                            crate::ui::panels::panel_empty_state(IconName::Braces, "No Protobuf Data Decoded", Some(desc), Some(proto_actions), &theme)
                                 .into_any_element()
-                        })
-                        .collect::<Vec<_>>();
+                        }
+                    }
+                    StructureMode::Kaitai => {
+                        let recent_section = if !self.recent_definition_paths.is_empty() {
+                            let recent_buttons = self
+                                .recent_definition_paths
+                                .iter()
+                                .enumerate()
+                                .map(|(index, path)| {
+                                    let path = path.to_string_lossy().into_owned();
+                                    let label = path_from_string_file_name(&path);
+                                    let tooltip_path = path.clone();
+                                    let load_path = path.clone();
+                                    let remove_path = path.clone();
 
-                    Some(
-                        h_flex()
-                            .w_full()
-                            .justify_start()
-                            .child(
-                                v_flex()
-                                    .w(relative(0.95))
-                                    .mt_4()
-                                    .pt_3()
-                                    .border_t_1()
-                                    .border_color(theme.border)
-                                    .items_start()
-                                    .gap_1()
-                                    .child(div().px_1().text_xs().font_semibold().text_color(theme.muted_foreground).child("Recents"))
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            h_flex()
+                                                .id(("recent-definition-item", index))
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h_5()
+                                                .items_center()
+                                                .gap_1()
+                                                .px_1()
+                                                .when(has_active_editor, |el| {
+                                                    el.cursor_pointer().hover(|style| style.bg(theme.list_hover)).on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.focus_handle.focus(window, cx);
+                                                            window.dispatch_action(
+                                                                Box::new(crate::actions::LoadStructureDefinitionFromHistory { path: load_path.clone() }),
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                })
+                                                .when(!has_active_editor, |el| el.opacity(0.55))
+                                                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone()).build(window, cx))
+                                                .child(Icon::new(IconName::FileCode).with_size(gpui_kit::component::Size::XSmall))
+                                                .child(div().flex_1().min_w_0().text_xs().truncate().whitespace_nowrap().child(label)),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!("remove-recent-definition-{index}")))
+                                                .ghost()
+                                                .icon(IconName::Close)
+                                                .with_size(gpui_kit::component::Size::XSmall)
+                                                .tooltip("Remove from recents")
+                                                .on_click(cx.listener(move |_, _, window, cx| {
+                                                    window.dispatch_action(
+                                                        Box::new(crate::actions::RemoveStructureDefinitionFromHistory { path: remove_path.clone() }),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect::<Vec<_>>();
+
+                            Some(
+                                h_flex()
+                                    .w_full()
+                                    .justify_start()
                                     .child(
                                         v_flex()
-                                            .id("recent-definitions-scroll")
-                                            .w_full()
-                                            .max_h(px(360.0))
-                                            .overflow_y_scroll()
+                                            .w(relative(0.95))
+                                            .mt_4()
+                                            .pt_3()
+                                            .border_t_1()
+                                            .border_color(theme.border)
+                                            .items_start()
                                             .gap_1()
-                                            .children(recent_buttons),
-                                    ),
+                                            .child(div().px_1().text_xs().font_semibold().text_color(theme.muted_foreground).child("Recents"))
+                                            .child(
+                                                v_flex()
+                                                    .id("recent-definitions-scroll")
+                                                    .w_full()
+                                                    .max_h(px(360.0))
+                                                    .overflow_y_scroll()
+                                                    .gap_1()
+                                                    .children(recent_buttons),
+                                            ),
+                                    )
+                                    .into_any_element(),
                             )
-                            .into_any_element(),
-                    )
-                } else {
-                    None
-                };
+                        } else {
+                            None
+                        };
 
-                if !has_active_editor {
-                    crate::ui::panels::panel_empty_state(
-                        IconName::File,
-                        "No File Open",
-                        Some("Open a binary file before loading a structure definition"),
-                        recent_section,
-                        theme,
-                    )
-                    .into_any_element()
-                } else {
-                    let load_btn = gpui_kit::component::button::Button::new("load-ksy-btn")
-                        .label("Load Definition...")
-                        .primary()
-                        .with_size(gpui_kit::component::Size::Small)
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
-                        }))
-                        .into_any_element();
+                        if !has_active_editor {
+                            crate::ui::panels::panel_empty_state(
+                                IconName::File,
+                                "No File Open",
+                                Some("Open a binary file before loading a structure definition"),
+                                recent_section,
+                                &theme,
+                            )
+                            .into_any_element()
+                        } else {
+                            let load_btn = Button::new("load-ksy-btn")
+                                .label("Load Definition...")
+                                .primary()
+                                .with_size(gpui_kit::component::Size::Small)
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
+                                }))
+                                .into_any_element();
 
-                    let mut load_actions = v_flex().w_full().items_center().child(load_btn);
-                    if let Some(recent_section) = recent_section {
-                        load_actions = load_actions.child(recent_section);
+                            let mut load_actions = v_flex().w_full().items_center().child(load_btn);
+                            if let Some(recent_section) = recent_section {
+                                load_actions = load_actions.child(recent_section);
+                            }
+
+                            crate::ui::panels::panel_empty_state(
+                                IconName::Braces,
+                                "No Structure Loaded",
+                                Some("Open a Kaitai Struct (.ksy) YAML file to inspect binary fields"),
+                                Some(load_actions.into_any_element()),
+                                &theme,
+                            )
+                            .into_any_element()
+                        }
                     }
-
-                    crate::ui::panels::panel_empty_state(
-                        IconName::Braces,
-                        "No Structure Loaded",
-                        Some("Open a Kaitai Struct (.ksy) YAML file to inspect binary fields"),
-                        Some(load_actions.into_any_element()),
-                        theme,
-                    )
-                    .into_any_element()
                 }
             } else {
                 div()

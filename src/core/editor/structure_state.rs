@@ -1,7 +1,15 @@
 use crate::core::structure::KsyDefinition;
+use crate::core::structure::protobuf::ProtobufParseConfig;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Active structure target queued for debounced asynchronous reparse.
+#[derive(Clone, Debug)]
+pub enum StructureReparseTarget {
+    Kaitai(Arc<KsyDefinition>),
+    Protobuf(Arc<ProtobufParseConfig>),
+}
 
 /// Represents the lifecycle status of structure parsing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -152,20 +160,32 @@ impl EditorStructureState {
         self.bump_layout_version();
     }
 
-    pub fn pending_reparse(&self, ksy: Option<&Arc<KsyDefinition>>) -> Option<(Arc<KsyDefinition>, usize)> {
-        if self.reparse_requested {
-            ksy.cloned().map(|k| (k, self.generation))
+    pub fn pending_reparse(&self, ksy: Option<&Arc<KsyDefinition>>, protobuf: Option<&Arc<ProtobufParseConfig>>) -> Option<(StructureReparseTarget, usize)> {
+        if !self.reparse_requested {
+            return None;
+        }
+        if let Some(k) = ksy {
+            Some((StructureReparseTarget::Kaitai(k.clone()), self.generation))
         } else {
-            None
+            protobuf.map(|cfg| (StructureReparseTarget::Protobuf(cfg.clone()), self.generation))
         }
     }
 
-    pub fn take_reparse_request(&mut self, generation: usize, ksy: Option<&Arc<KsyDefinition>>) -> Option<Arc<KsyDefinition>> {
+    pub fn take_reparse_request(
+        &mut self,
+        generation: usize,
+        ksy: Option<&Arc<KsyDefinition>>,
+        protobuf: Option<&Arc<ProtobufParseConfig>>,
+    ) -> Option<StructureReparseTarget> {
         if !self.reparse_requested || self.generation != generation {
             return None;
         }
         self.reparse_requested = false;
-        ksy.cloned()
+        if let Some(k) = ksy {
+            Some(StructureReparseTarget::Kaitai(k.clone()))
+        } else {
+            protobuf.map(|cfg| StructureReparseTarget::Protobuf(cfg.clone()))
+        }
     }
 
     pub fn start_async_parse(&mut self, total_size: usize, cancel_token: Arc<AtomicBool>) {

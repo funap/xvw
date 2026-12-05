@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package xvw.demo;
+
+import "google/protobuf/timestamp.proto";
+
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_ACTIVE = 1;
+  STATUS_PAUSED = 2;
+  STATUS_ERROR = -1;
+}
+
+message SampleMessage {
+  message Metadata {
+    string key = 1;
+    sint64 counter = 2;
+  }
+
+  uint64 id = 1;
+  string name = 2;
+  Status status = 3;
+  sint32 delta = 4;
+  Metadata meta = 5;
+  repeated Status history = 6;
+  map<string, int32> scores = 7;
+  google.protobuf.Timestamp created_at = 8;
+
+  oneof payload {
+    string text_note = 9;
+    bytes raw_blob = 10;
+  }
+}
+
+message SecondaryPayload {
+  fixed32 crc = 1;
+  double ratio = 2;
+}

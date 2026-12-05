@@ -393,9 +393,16 @@ impl EditorView {
 
             if let Some(this) = this.upgrade() {
                 this.update(cx, |_, cx| {
-                    if let Some(ksy) = editor.update(cx, |editor, _| editor.take_structure_reparse_request(generation)) {
+                    if let Some(target) = editor.update(cx, |editor, _| editor.take_structure_reparse_request(generation)) {
                         let service = crate::app_state::AppState::global(cx).structure_service.clone();
-                        service.start_parse(&editor, ksy, cx);
+                        match target {
+                            crate::core::editor::structure_state::StructureReparseTarget::Kaitai(ksy) => {
+                                service.start_parse(&editor, ksy, cx);
+                            }
+                            crate::core::editor::structure_state::StructureReparseTarget::Protobuf(config) => {
+                                service.start_protobuf_parse(&editor, config, cx);
+                            }
+                        }
                     }
                 });
             }

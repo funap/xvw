@@ -642,7 +642,7 @@ impl Workspace {
                 (!layout.is_empty(), offset > 0 && layout.has_break(offset - 1), layout.has_break(offset))
             };
             let has_structure_result = ed.parse_result().is_some();
-            let has_structure = ed.ksy_definition().is_some() || has_structure_result;
+            let has_structure = ed.ksy_definition().is_some() || ed.protobuf_config().is_some() || has_structure_result;
             MenuEditorState {
                 has_doc: true,
                 has_tab,

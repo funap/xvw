@@ -6,6 +6,7 @@ pub mod history;
 pub mod index;
 pub mod interpreter;
 pub mod palette;
+pub mod protobuf;
 pub mod stream;
 pub mod types;
 

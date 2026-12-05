@@ -481,7 +481,10 @@ seq:
 
     assert!(editor2.structure.is_async);
     assert!(editor2.structure.is_parsing());
-    let (pending_ksy, generation) = editor2.pending_structure_reparse().expect("async reparse must be requested");
+    let (target, generation) = editor2.pending_structure_reparse().expect("async reparse must be requested");
+    let crate::core::editor::structure_state::StructureReparseTarget::Kaitai(pending_ksy) = target else {
+        panic!("expected Kaitai reparse target");
+    };
     assert_eq!(pending_ksy.meta.id, "test_split_async");
     assert!(editor2.parse_result().as_ref().unwrap().fields.is_empty());
     assert!(editor2.take_structure_reparse_request(generation).is_some());

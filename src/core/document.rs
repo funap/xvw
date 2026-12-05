@@ -8,6 +8,7 @@ use crate::core::command::{Command, EditDelta};
 use crate::core::format::FileFormat;
 use crate::core::history::History;
 use crate::core::layout::CustomLayoutRules;
+use crate::core::structure::protobuf::ProtobufParseConfig;
 use crate::core::structure::{KsyDefinition, ParseResult};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ pub struct DocumentMetadata {
     pub bookmarks: BookmarkStore,
     pub custom_layout: CustomLayoutRules,
     pub ksy_definition: Option<Arc<KsyDefinition>>,
+    pub protobuf_config: Option<Arc<ProtobufParseConfig>>,
     pub parse_result: Option<Arc<ParseResult>>,
     /// Monotonically increasing version counter used to invalidate derived layout caches.
     pub layout_version: usize,
