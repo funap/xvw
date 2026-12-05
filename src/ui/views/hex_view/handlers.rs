@@ -17,6 +17,7 @@ use crate::core::editor::Editor;
 use crate::core::format::CopyFormat;
 use crate::core::radix::{ByteGroupSize, DisplayRadix};
 use crate::ui::color::BookmarkColorExt;
+use gpui_kit::component::{WindowExt, notification::Notification};
 use gpui_kit::{App, Context, Hsla, KeyDownEvent, PromptLevel, Window};
 
 impl HexView {
@@ -124,14 +125,22 @@ impl HexView {
         }
     }
 
-    pub(super) fn handle_ascii_character(&mut self, character: char, window: &mut Window, cx: &mut Context<Self>) {
-        if character.is_control() || self.editor.read(cx).is_read_only() {
+    pub(super) fn handle_ascii_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() || text.chars().any(char::is_control) || self.editor.read(cx).is_read_only() {
             return;
         }
 
         cx.focus_self(window);
         let is_read_only = self.editor.read(cx).is_read_only();
-        let Some(replacement) = self.input.encode_ascii_char(character, self.encoding, is_read_only) else {
+        let Some(replacement) = self.input.encode_ascii_text(text, self.encoding, is_read_only) else {
+            window.push_notification(
+                Notification::warning(format!(
+                    "Cannot encode input as {}. Change encoding to enter these characters.",
+                    self.encoding.label()
+                )),
+                cx,
+            );
+            cx.notify();
             return;
         };
 
@@ -170,6 +179,7 @@ impl HexView {
         use crate::core::editor::OverwriteDeleteBehavior;
 
         cx.focus_self(window);
+        self.input.clear_ime_composition();
         if self.edit_column_is_hex() && self.input.cancel_pending() {
             cx.notify();
             return;
@@ -208,6 +218,7 @@ impl HexView {
         use crate::core::editor::OverwriteDeleteBehavior;
 
         cx.focus_self(window);
+        self.input.clear_ime_composition();
         self.input.clear_pending();
         if self.editor.read(cx).is_read_only() {
             return;
@@ -243,15 +254,24 @@ impl HexView {
         match event.keystroke.key.as_str() {
             "backspace" => {
                 self.delete_backward_key(window, cx);
+                cx.stop_propagation();
                 return;
             }
             "delete" => {
                 self.delete_forward_key(window, cx);
+                cx.stop_propagation();
                 return;
             }
             "escape" => {
+                if self.input.clear_ime_composition() {
+                    window.invalidate_character_coordinates();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if self.input.cancel_pending() {
                     cx.notify();
+                    cx.stop_propagation();
                     return;
                 }
                 if self.editor.read(cx).has_selection() {
@@ -261,9 +281,11 @@ impl HexView {
                     });
                     cx.emit(HexViewEvent::SelectionChanged { start: None, end: None });
                     cx.notify();
+                    cx.stop_propagation();
                     return;
                 }
                 cx.emit(HexViewEvent::EscapePressed);
+                cx.stop_propagation();
                 return;
             }
             _ => {}
@@ -284,9 +306,11 @@ impl HexView {
             && let Some(digit) = hex_digit(character)
         {
             self.handle_hex_digit(digit, window, cx);
-        } else if self.edit_column_is_ascii() {
-            self.handle_ascii_character(character, window, cx);
+            cx.stop_propagation();
         }
+        // Printable text in the ASCII/text column is delivered through `EntityInputHandler`
+        // (`replace_text_in_range` / `replace_and_mark_text_in_range`) so IME composition,
+        // dead keys, and multi-character commits work natively without duplicate input.
     }
 
     pub fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +319,7 @@ impl HexView {
             return;
         }
         self.clear_pending_hex_input();
+        self.input.clear_ime_composition();
         let changed = self.editor.update(cx, |editor, editor_cx| {
             let changed = editor.undo();
             if changed {
@@ -311,6 +336,7 @@ impl HexView {
             return;
         }
         self.clear_pending_hex_input();
+        self.input.clear_ime_composition();
         let changed = self.editor.update(cx, |editor, editor_cx| {
             let changed = editor.redo();
             if changed {
@@ -323,12 +349,14 @@ impl HexView {
 
     pub fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_pending_hex_input();
+        self.input.clear_ime_composition();
         let changed = ClipboardHandler::cut(&self.editor, &self.focus_handle, window, cx);
         self.edit_changed(changed, cx);
     }
 
     pub fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_pending_hex_input();
+        self.input.clear_ime_composition();
         let changed = ClipboardHandler::paste(&self.editor, &self.focus_handle, window, cx);
         self.edit_changed(changed, cx);
     }
@@ -426,6 +454,7 @@ impl HexView {
         cx.focus_self(window);
         self.pause_cursor_blink(cx);
         self.commit_pending_hex_with_zero(cx);
+        self.input.clear_ime_composition();
         self.editor.update(cx, |editor, cx| {
             f(editor);
             cx.notify();
@@ -438,6 +467,7 @@ impl HexView {
         cx.focus_self(window);
         self.pause_cursor_blink(cx);
         self.commit_pending_hex_with_zero(cx);
+        self.input.clear_ime_composition();
         self.editor.update(cx, |editor, cx| {
             f(editor);
             cx.notify();
@@ -763,8 +793,10 @@ impl HexView {
             return;
         }
         self.commit_pending_hex_with_zero(cx);
+        self.input.clear_ime_composition();
         let next = if self.input.is_hex() { EditColumn::Ascii } else { EditColumn::Hex };
         self.set_active_column_with_flash(next, cx);
+        window.invalidate_character_coordinates();
         self.pause_cursor_blink(cx);
         cx.notify();
     }

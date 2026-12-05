@@ -1,6 +1,7 @@
 mod color;
 mod description;
 mod glyphs;
+mod ime;
 mod row;
 mod scrollbar;
 
@@ -14,6 +15,7 @@ pub use color::selection_background_color;
 pub use description::resolve_structure_row_flags;
 pub use description::{CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, calculate_description_indent_level};
 pub use glyphs::flush_column_fade_runs;
+pub use ime::{ImePreeditPaintParams, ime_preedit_range_bounds, paint_ime_preedit};
 #[cfg(test)]
 pub use row::is_cursor_row;
 pub use row::{RowPaintParams, paint_hex_row, row_byte_range};

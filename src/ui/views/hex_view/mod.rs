@@ -69,6 +69,7 @@ pub struct HexView {
     pub input: InputController,
     bounds: std::cell::Cell<Option<Bounds<Pixels>>>,
     list_bounds: std::cell::Cell<Option<Bounds<Pixels>>>,
+    ime_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     highlights_version: u64,
     effective_highlights_cache: std::rc::Rc<std::cell::RefCell<EffectiveHighlightsCache>>,
@@ -178,6 +179,8 @@ impl HexView {
             this.cursor_blink.update(cx, |cursor, cx| {
                 cursor.stop(cx);
             });
+            this.input.clear_ime_composition();
+            this.ime_anchor.set(None);
             this.clear_column_focus_flash();
             cx.notify();
         })
@@ -235,6 +238,7 @@ impl HexView {
             }
             if is_read_only {
                 this.clear_pending_hex_input();
+                this.input.clear_ime_composition();
             }
             let cursor_changed = this.last_cursor_offset != Some(cursor_offset);
             if cursor_changed {
@@ -268,6 +272,7 @@ impl HexView {
         let _insert_mode_subscription = cx.observe_global::<InsertModeState>(|this, cx| {
             this.pause_cursor_blink(cx);
             this.clear_pending_hex_input();
+            this.input.clear_ime_composition();
             this.cursor_reveal_pending = true;
             this.ensure_cursor_visible(cx);
             cx.notify();
@@ -296,6 +301,7 @@ impl HexView {
             input: InputController::new(),
             bounds: std::cell::Cell::new(None),
             list_bounds: std::cell::Cell::new(None),
+            ime_anchor: std::rc::Rc::new(std::cell::Cell::new(None)),
             highlights: Arc::new(Vec::new()),
             highlights_version: 0,
             effective_highlights_cache,
@@ -385,6 +391,8 @@ impl HexView {
         let changed = self.input.active_column() != column;
         self.input.set_active_column(column);
         if changed {
+            self.input.clear_ime_composition();
+            self.ime_anchor.set(None);
             self.flash_active_column_header(cx);
         }
     }
@@ -1170,6 +1178,10 @@ impl HexView {
 
     pub fn set_show_ascii(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_ascii = show;
+        if !show {
+            self.input.clear_ime_composition();
+            self.ime_anchor.set(None);
+        }
         self.cursor_reveal_pending = true;
         cx.notify();
     }
@@ -1370,6 +1382,191 @@ impl HexView {
         } else if cursor_row > bottom_row {
             self.scroll_to_bottom_row(cursor_row, cx);
         }
+    }
+
+    /// Returns whether text/IME input should currently be accepted in the ASCII/text column.
+    pub(super) fn can_edit_ascii_text(&self, cx: &App) -> bool {
+        self.edit_column_is_ascii() && self.can_switch_edit_column(cx) && !self.editor.read(cx).is_read_only()
+    }
+
+    /// Computes the window-space bounds of the active ASCII cursor cell for IME positioning
+    /// and inline preedit rendering.
+    pub(super) fn ascii_cursor_bounds(&self, list_bounds: Bounds<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+        let layout = self.current_layout(cx);
+        let ascii_col = layout.ascii?;
+        let insert_mode = InsertModeState::is_enabled(cx);
+        let editor = self.editor.read(cx);
+        let line_starts = editor.line_starts();
+        let total_size = editor.total_size();
+        let active_cursor_offset = if let Some(range) = editor.selection_range() {
+            range.start
+        } else if insert_mode {
+            editor.insert_cursor_offset()
+        } else {
+            editor.cursor.offset
+        };
+
+        let bytes_per_row = line_starts.max_bytes_per_row();
+        let last_line_idx = line_starts.len().saturating_sub(1);
+        let last_line_start = line_starts.get(last_line_idx).unwrap_or(0);
+        let is_eof_on_new_line = total_size > last_line_start && (total_size - last_line_start) >= bytes_per_row;
+        let cursor_row = if is_eof_on_new_line && active_cursor_offset == total_size {
+            line_starts.len()
+        } else {
+            Editor::find_line_index(active_cursor_offset, &line_starts)
+        };
+
+        let top_row = self.scroll.scroll_offset;
+        let row_height = self.row_height();
+        let list_h = f32::from(list_bounds.size.height);
+        let visible_rows = (list_h / row_height).ceil() as usize + 1;
+        if cursor_row < top_row || cursor_row >= top_row + visible_rows {
+            return None;
+        }
+
+        let k = cursor_row - top_row;
+        let row_y = list_bounds.top() + px((k + self.scroll.top_overscroll_rows) as f32 * row_height);
+        if row_y >= list_bounds.bottom() {
+            return None;
+        }
+
+        let row_start = if is_eof_on_new_line && cursor_row == line_starts.len() {
+            total_size
+        } else {
+            line_starts.get(cursor_row).unwrap_or(total_size)
+        };
+        let col_idx = active_cursor_offset.saturating_sub(row_start);
+        let base_x = list_bounds.left() + px(8.0);
+        let ascii_start_x = base_x + px(ascii_col.start - self.scroll.outer_scroll_x);
+        let ascii_end_x = ascii_start_x + px(ascii_col.width);
+        let ascii_content_start_x = ascii_start_x - px(self.scroll.ascii_scroll_x);
+        let ascii_cell_width = self.ascii_cell_width();
+        let raw_cursor_x = ascii_content_start_x + px(col_idx as f32 * ascii_cell_width);
+        let cursor_x = raw_cursor_x.clamp(ascii_start_x, ascii_end_x);
+
+        Some(Bounds::new(point(cursor_x, row_y), size(px(ascii_cell_width), px(row_height))))
+    }
+}
+
+impl EntityInputHandler for HexView {
+    fn accepts_text_input(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.focus_handle.is_focused(window) && self.can_edit_ascii_text(cx)
+    }
+
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (slice, adjusted) = self.input.ime_text_for_range_utf16(range_utf16);
+        adjusted_range.replace(adjusted);
+        Some(slice)
+    }
+
+    fn selected_text_range(&mut self, ignore_disabled_input: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<UTF16Selection> {
+        if !ignore_disabled_input && !self.accepts_text_input(window, cx) {
+            return None;
+        }
+        Some(UTF16Selection {
+            range: self.input.ime_selected_range_utf16(),
+            reversed: false,
+        })
+    }
+
+    fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+        Some(self.input.ime_text_length_utf16())
+    }
+
+    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.has_ime_composition() {
+            self.input.set_ime_selected_range_utf16(range_utf16);
+            cx.notify();
+        }
+    }
+
+    fn marked_text_range(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        if !self.accepts_text_input(window, cx) {
+            return None;
+        }
+        self.input.ime_marked_range_utf16()
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.input.unmark_ime_text() {
+            if self.can_edit_ascii_text(cx) && !text.is_empty() {
+                self.handle_ascii_text(&text, window, cx);
+            } else {
+                cx.notify();
+            }
+            window.invalidate_character_coordinates();
+        }
+    }
+
+    fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_text_input(window, cx) {
+            if self.input.clear_ime_composition() {
+                cx.notify();
+            }
+            return;
+        }
+        let committed = self.input.commit_ime_text(range_utf16, text);
+        if committed.is_empty() {
+            window.invalidate_character_coordinates();
+            cx.notify();
+            return;
+        }
+        self.handle_ascii_text(&committed, window, cx);
+        window.invalidate_character_coordinates();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_text_input(window, cx) {
+            if self.input.clear_ime_composition() {
+                cx.notify();
+            }
+            return;
+        }
+        self.pause_cursor_blink(cx);
+        self.ensure_cursor_visible(cx);
+        self.input.replace_and_mark_ime_text(range_utf16, new_text, new_selected_range);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let cursor_bounds = self.ascii_cursor_bounds(element_bounds, cx)?;
+        if let Some(comp) = self.input.ime_composition() {
+            let row_font = font(self.font_family_prop.clone());
+            return Some(paint::ime_preedit_range_bounds(
+                comp,
+                range_utf16,
+                cursor_bounds,
+                element_bounds,
+                &row_font,
+                self.font_size_prop,
+                window,
+            ));
+        }
+        Some(cursor_bounds)
+    }
+
+    fn character_index_for_point(&mut self, _point: Point<Pixels>, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+        None
     }
 }
 
