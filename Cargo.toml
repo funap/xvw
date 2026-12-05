@@ -1,6 +1,6 @@
 [package]
 name = "xvw"
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 description = "Built for curious minds and raw bytes."
 readme = "README.md"
