@@ -164,5 +164,19 @@ mod tests {
         let zstd_open = vec![zstd_first];
         let zstd_second = resolve_unique_decompressed_path_with(CompressionAlgorithm::Zstd, source, 0x1040, HexCase::Lower, &zstd_open, |_| false);
         assert_eq!(zstd_second, PathBuf::from("/nonexistent-xvw-dir/firmware_zstd_0x1040_2.bin"));
+
+        let gzip_first = resolve_unique_decompressed_path_with(CompressionAlgorithm::Gzip, source, 0x1040, HexCase::Lower, &open, |_| false);
+        assert_eq!(gzip_first, PathBuf::from("/nonexistent-xvw-dir/firmware_gzip_0x1040.bin"));
+
+        let gzip_open = vec![gzip_first];
+        let gzip_second = resolve_unique_decompressed_path_with(CompressionAlgorithm::Gzip, source, 0x1040, HexCase::Lower, &gzip_open, |_| false);
+        assert_eq!(gzip_second, PathBuf::from("/nonexistent-xvw-dir/firmware_gzip_0x1040_2.bin"));
+
+        let deflate_first = resolve_unique_decompressed_path_with(CompressionAlgorithm::RawDeflate, source, 0x1040, HexCase::Lower, &open, |_| false);
+        assert_eq!(deflate_first, PathBuf::from("/nonexistent-xvw-dir/firmware_deflate_0x1040.bin"));
+
+        let deflate_open = vec![deflate_first];
+        let deflate_second = resolve_unique_decompressed_path_with(CompressionAlgorithm::RawDeflate, source, 0x1040, HexCase::Lower, &deflate_open, |_| false);
+        assert_eq!(deflate_second, PathBuf::from("/nonexistent-xvw-dir/firmware_deflate_0x1040_2.bin"));
     }
 }

@@ -663,3 +663,130 @@ fn test_should_restore_focus_on_focus_lost_guards_overlays() {
     assert!(!should_restore_focus_on_focus_lost(false, true));
     assert!(!should_restore_focus_on_focus_lost(true, true));
 }
+
+#[test]
+fn test_extract_selection_decompress_target_requires_non_empty_selection() {
+    use super::action_router::extract_selection_decompress_target;
+    use crate::core::editor::Editor;
+
+    let mut editor = Editor::new(Arc::new(RwLock::new(Document::new(
+        PathBuf::from("/tmp/sample.bin"),
+        Buffer::new(vec![0x78, 0x9C, 0x03, 0x00]),
+    ))));
+    assert!(extract_selection_decompress_target(&editor).is_none());
+
+    // Collapsed cursor has no selection
+    editor.set_cursor_offset(1);
+    assert!(extract_selection_decompress_target(&editor).is_none());
+}
+
+#[test]
+fn test_extract_selection_decompress_target_maps_buffer_offset_to_physical_address_and_allows_read_only() {
+    use super::action_router::extract_selection_decompress_target;
+    use crate::core::address_map::{AddressMap, MemorySegment};
+    use crate::core::editor::Editor;
+
+    // Segment 0: BufferOffset 0..4 -> PhysicalAddress 0x1000..0x1004
+    // Segment 1: BufferOffset 4..10 -> PhysicalAddress 0x2000..0x2006
+    let address_map = AddressMap::from_segments(vec![
+        MemorySegment {
+            buffer_offset: 0,
+            address: 0x1000,
+            length: 4,
+        },
+        MemorySegment {
+            buffer_offset: 4,
+            address: 0x2000,
+            length: 6,
+        },
+    ]);
+    let doc = Document::new_read_only(PathBuf::from("/tmp/firmware.hex"), Buffer::new(vec![0xAA; 10])).with_address_map(address_map);
+    let mut editor = Editor::new(Arc::new(RwLock::new(doc)));
+    assert!(editor.is_read_only());
+
+    // Select bytes in second segment (BufferOffset 5..9 -> PhysicalAddress 0x2001)
+    editor.set_selection_range(5..9);
+    let target = extract_selection_decompress_target(&editor).expect("read-only selection extracts target");
+    assert_eq!(target.offset, 5);
+    assert_eq!(target.compressed_len, 4);
+    assert_eq!(target.address, 0x2001);
+    assert_eq!(target.source_path, PathBuf::from("/tmp/firmware.hex"));
+    assert_eq!(target.buffer.len(), 10);
+}
+
+#[test]
+fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_unique_paths() {
+    use super::action_router::extract_selection_decompress_target;
+    use crate::core::address_map::{AddressMap, MemorySegment};
+    use crate::core::compression::{CompressionAlgorithm, decompress_stream_at};
+    use crate::core::editor::Editor;
+    use crate::core::format::HexCase;
+    use crate::service::CompressionService;
+    use flate2::{
+        Compression,
+        write::{DeflateEncoder, GzEncoder, ZlibEncoder},
+    };
+    use std::io::Write as _;
+
+    let payload = b"selected stream payload for all compression algorithms";
+
+    let mut zlib_enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    zlib_enc.write_all(payload).unwrap();
+    let zlib_bytes = zlib_enc.finish().unwrap();
+
+    let mut gz_enc = GzEncoder::new(Vec::new(), Compression::default());
+    gz_enc.write_all(payload).unwrap();
+    let gzip_bytes = gz_enc.finish().unwrap();
+
+    let mut deflate_enc = DeflateEncoder::new(Vec::new(), Compression::default());
+    deflate_enc.write_all(payload).unwrap();
+    let deflate_bytes = deflate_enc.finish().unwrap();
+
+    let zstd_bytes = ::zstd::encode_all(&payload[..], 3).unwrap();
+
+    let mut blob = vec![0xDE, 0xAD, 0xBE, 0xEF];
+    let zlib_range = blob.len()..blob.len() + zlib_bytes.len();
+    blob.extend_from_slice(&zlib_bytes);
+    let gzip_range = blob.len()..blob.len() + gzip_bytes.len();
+    blob.extend_from_slice(&gzip_bytes);
+    let deflate_range = blob.len()..blob.len() + deflate_bytes.len();
+    blob.extend_from_slice(&deflate_bytes);
+    let zstd_range = blob.len()..blob.len() + zstd_bytes.len();
+    blob.extend_from_slice(&zstd_bytes);
+    blob.extend_from_slice(&[0xCA, 0xFE]);
+
+    let base_addr = 0x0800_0000usize;
+    let map = AddressMap::from_segments(vec![MemorySegment {
+        buffer_offset: 0,
+        address: base_addr,
+        length: blob.len(),
+    }]);
+    let source = PathBuf::from("/nonexistent-xvw-dir/payload.bin");
+    let doc = Document::new(source, Buffer::new(blob)).with_address_map(map);
+    let mut editor = Editor::new(Arc::new(RwLock::new(doc)));
+    let service = CompressionService::new();
+
+    for (algorithm, range) in [
+        (CompressionAlgorithm::Zlib, zlib_range),
+        (CompressionAlgorithm::Gzip, gzip_range),
+        (CompressionAlgorithm::RawDeflate, deflate_range),
+        (CompressionAlgorithm::Zstd, zstd_range),
+    ] {
+        editor.set_selection_range(range.clone());
+        let target = extract_selection_decompress_target(&editor).expect("target extracted");
+        assert_eq!(target.offset, range.start);
+        assert_eq!(target.compressed_len, range.len());
+        assert_eq!(target.address, base_addr + range.start);
+
+        let decompressed = decompress_stream_at(algorithm, target.buffer.data(), target.offset, Some(target.compressed_len)).unwrap();
+        assert_eq!(decompressed, payload, "mismatch for {algorithm:?}");
+
+        let path1 = service.resolve_unique_decompressed_path(algorithm, &target.source_path, target.address, HexCase::Lower, &[]);
+        let expected_name = format!("payload_{}_0x{:x}.bin", algorithm.tag(), target.address);
+        assert_eq!(path1.file_name().unwrap().to_string_lossy(), expected_name);
+
+        let path2 = service.resolve_unique_decompressed_path(algorithm, &target.source_path, target.address, HexCase::Lower, &[path1]);
+        let expected_name_2 = format!("payload_{}_0x{:x}_2.bin", algorithm.tag(), target.address);
+        assert_eq!(path2.file_name().unwrap().to_string_lossy(), expected_name_2);
+    }
+}

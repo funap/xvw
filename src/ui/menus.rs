@@ -981,6 +981,18 @@ fn build_analysis_menu() -> MenuDef {
             MenuItemDef::action("Checksum Calculation", crate::actions::ShowChecksumTab),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
+                "Decompress Selection",
+                crate::core::compression::CompressionAlgorithm::ALL
+                    .into_iter()
+                    .map(|algorithm| {
+                        MenuItemDef::action_with_condition(algorithm.label(), crate::actions::DecompressSelection { algorithm }, |s| {
+                            s.has_document() && s.has_selection
+                        })
+                    })
+                    .collect(),
+            ),
+            MenuItemDef::separator(),
+            MenuItemDef::submenu(
                 "Compare / Diff",
                 vec![
                     MenuItemDef::action_with_condition("Compare Open Files...", crate::actions::CompareOpenFiles, |s| s.can_compare_open_files),
@@ -2303,5 +2315,65 @@ mod tests {
         assert_eq!(find_action(&view_unchecked.items, "Show Unsaved Change Markers"), (false, false));
         assert_eq!(find_action(&go_disabled.items, "Next Unsaved Change"), (true, false));
         assert_eq!(find_action(&go_disabled.items, "Previous Unsaved Change"), (true, false));
+    }
+
+    #[test]
+    fn test_decompress_selection_menu_and_palette_commands() {
+        let menus = application_menus();
+        let analysis_menu = menus.iter().find(|m| m.name == "Analysis").expect("Analysis menu found");
+        let decompress_submenu = analysis_menu
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MenuItemDef::Submenu { label, items } if label.as_ref() == "Decompress Selection" => Some(items),
+                _ => None,
+            })
+            .expect("Decompress Selection submenu found");
+
+        let labels: Vec<&str> = decompress_submenu
+            .iter()
+            .map(|item| match item {
+                MenuItemDef::Action { label, .. } => label.as_ref(),
+                _ => panic!("expected action item inside Decompress Selection submenu"),
+            })
+            .collect();
+        assert_eq!(labels, vec!["Zlib", "Gzip", "Raw Deflate", "Zstd"]);
+
+        let commands = super::collect_palette_commands(&menus);
+        let no_doc = MenuEditorState::default();
+        let doc_no_sel = MenuEditorState {
+            has_doc: true,
+            has_selection: false,
+            ..Default::default()
+        };
+        let doc_with_sel = MenuEditorState {
+            has_doc: true,
+            has_selection: true,
+            ..Default::default()
+        };
+        let ro_doc_with_sel = MenuEditorState {
+            has_doc: true,
+            is_read_only: true,
+            has_selection: true,
+            ..Default::default()
+        };
+        let diff_with_sel = MenuEditorState {
+            has_diff: true,
+            has_selection: true,
+            ..Default::default()
+        };
+
+        for label in ["Zlib", "Gzip", "Raw Deflate", "Zstd"] {
+            let title = format!("Analysis: Decompress Selection > {label}");
+            let cmd = commands
+                .iter()
+                .find(|c| c.title == title)
+                .unwrap_or_else(|| panic!("missing command palette entry {title}"));
+            assert!(!cmd.is_executable(&no_doc));
+            assert!(!cmd.is_executable(&doc_no_sel));
+            assert!(cmd.is_executable(&doc_with_sel));
+            assert!(cmd.is_executable(&ro_doc_with_sel));
+            assert!(cmd.is_executable(&diff_with_sel));
+        }
     }
 }

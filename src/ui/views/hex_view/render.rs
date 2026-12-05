@@ -8,14 +8,15 @@ use super::types::*;
 use crate::actions::{
     AddCustomBreak, BookmarkBlue, BookmarkCyan, BookmarkGreen, BookmarkOrange, BookmarkPink, BookmarkPurple, BookmarkRed, BookmarkYellow, ClearAllBookmarks,
     ClearAllCustomBreaks, ClearBookmark, ClearStructureDefinition, Copy, CopyAsBase64, CopyAsBinary, CopyAsCppArray, CopyAsEscapedString, CopyAsHexDump,
-    CopyAsHexSpaces, CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, ExportBookmarks, FillSelection, HideAllBookmarks,
-    ImportBookmarks, JoinLine, LoadStructureDefinition, Paste, Redo, RemoveCustomBreaksInRange, SelectAll as AppSelectAll, ShowAllBookmarks, ShowBookmarksTab,
-    ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan, ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange, ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple,
+    CopyAsHexSpaces, CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, DecompressSelection, ExportBookmarks, FillSelection,
+    HideAllBookmarks, ImportBookmarks, JoinLine, LoadStructureDefinition, Paste, Redo, RemoveCustomBreaksInRange, SelectAll as AppSelectAll, ShowAllBookmarks,
+    ShowBookmarksTab, ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan, ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange, ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple,
     ShowOnlyBookmarkRed, ShowOnlyBookmarkYellow, ShowStructureTab, ToggleBookmarkBlue, ToggleBookmarkCyan, ToggleBookmarkGreen, ToggleBookmarkOrange,
     ToggleBookmarkPink, ToggleBookmarkPurple, ToggleBookmarkRed, ToggleBookmarkYellow, ToggleHideUnbookmarked, ToggleInlineStructureView, ToggleSearch, Undo,
     UnfoldBookmarkAtCursor,
 };
 use crate::app_state::InsertModeState;
+use crate::core::compression::CompressionAlgorithm;
 use crate::core::editor::Editor;
 use crate::core::radix::{ByteCategoryColors, HexCase};
 use crate::ui::icon::IconName;
@@ -1691,6 +1692,13 @@ impl Render for HexView {
                         .menu_with_disabled("Paste", Box::new(Paste), state.paste_disabled())
                         .menu_with_disabled("Fill Selection...", Box::new(FillSelection), state.fill_selection_disabled())
                         .separator()
+                        .submenu("Decompress Selection", window, cx, move |menu, _window, _cx| {
+                            let disabled = state.decompress_selection_disabled();
+                            CompressionAlgorithm::ALL.into_iter().fold(menu, |menu, algorithm| {
+                                menu.menu_with_disabled(algorithm.label(), Box::new(DecompressSelection { algorithm }), disabled)
+                            })
+                        })
+                        .separator()
                         .submenu("Send to Scratchpad", window, cx, move |menu, _window, _cx| {
                             menu.menu_with_icon_and_disabled(
                                 "Offset",
@@ -1853,6 +1861,10 @@ impl HexContextMenuState {
         self.is_diff_pane || self.is_read_only || !self.has_selection
     }
 
+    const fn decompress_selection_disabled(&self) -> bool {
+        !self.has_selection
+    }
+
     const fn send_offset_to_scratchpad_disabled(&self) -> bool {
         self.is_diff_pane
     }
@@ -1963,6 +1975,7 @@ mod context_menu_tests {
         assert!(!diff_state.add_bookmark_disabled());
         assert!(!diff_state.clear_bookmark_disabled());
         assert!(!diff_state.switch_column_disabled());
+        assert!(!diff_state.decompress_selection_disabled());
 
         // Workspace single-editor-only actions are disabled in DiffView
         assert!(diff_state.fill_selection_disabled());
@@ -1982,6 +1995,7 @@ mod context_menu_tests {
             ..Default::default()
         };
 
+        assert!(empty.decompress_selection_disabled());
         assert!(!empty.send_offset_to_scratchpad_disabled());
         assert!(empty.send_bytes_to_scratchpad_disabled());
         assert!(empty.add_bookmark_disabled());
@@ -2034,5 +2048,38 @@ mod context_menu_tests {
         };
         assert!(!both.reset_breaks_in_selection_disabled());
         assert!(!both.reset_layout_disabled());
+    }
+
+    #[test]
+    fn test_decompress_selection_requires_selection_and_allows_read_only_and_diff() {
+        let no_sel = HexContextMenuState {
+            has_selection: false,
+            has_non_empty_doc: true,
+            ..Default::default()
+        };
+        assert!(no_sel.decompress_selection_disabled());
+
+        let with_sel = HexContextMenuState {
+            has_selection: true,
+            has_non_empty_doc: true,
+            ..Default::default()
+        };
+        assert!(!with_sel.decompress_selection_disabled());
+
+        let ro_with_sel = HexContextMenuState {
+            is_read_only: true,
+            has_selection: true,
+            has_non_empty_doc: true,
+            ..Default::default()
+        };
+        assert!(!ro_with_sel.decompress_selection_disabled());
+
+        let diff_with_sel = HexContextMenuState {
+            is_diff_pane: true,
+            has_selection: true,
+            has_non_empty_doc: true,
+            ..Default::default()
+        };
+        assert!(!diff_with_sel.decompress_selection_disabled());
     }
 }

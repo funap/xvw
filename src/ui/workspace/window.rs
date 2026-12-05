@@ -123,6 +123,12 @@ pub fn init(cx: &mut App) {
             workspace.on_action_fill_selection(window, cx);
         });
     });
+    cx.on_action::<crate::actions::DecompressSelection>(|action, cx| {
+        let action = action.clone();
+        defer_in_active_workspace(cx, move |workspace, window, cx| {
+            workspace.on_action_decompress_selection(&action, window, cx);
+        });
+    });
     cx.on_action::<OpenFile>(|action, cx| {
         let action = action.clone();
         defer_in_active_workspace(cx, move |workspace, window, cx| {

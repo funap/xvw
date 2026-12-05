@@ -131,6 +131,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_action_show_search_tab))
             .on_action(cx.listener(Self::on_action_show_strings_tab))
             .on_action(cx.listener(Self::on_action_show_compression_tab))
+            .on_action(cx.listener(Self::on_action_decompress_selection))
             .on_action(cx.listener(Self::on_action_show_structure_tab))
             .on_action(cx.listener(Self::on_action_show_inspector_tab))
             .on_action(cx.listener(Self::on_action_show_checksum_tab))

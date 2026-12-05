@@ -663,9 +663,18 @@ pub struct PrevUnsavedChange;
 #[derive(Clone, PartialEq, Action)]
 pub struct ToggleUnsavedChangeMarkers;
 
+/// Decompresses the currently selected byte range as a compressed stream into a new editable document buffer.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = app)]
+#[serde(deny_unknown_fields)]
+pub struct DecompressSelection {
+    pub algorithm: crate::core::compression::CompressionAlgorithm,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::OpenFile;
+    use super::{DecompressSelection, OpenFile};
+    use crate::core::compression::CompressionAlgorithm;
     use crate::core::format::FileFormat;
 
     #[test]
@@ -697,5 +706,18 @@ mod tests {
         let json_with_record_false = r#"{"path":"test.bin","record_recent":false}"#;
         let action: OpenFile = serde_json::from_str(json_with_record_false).unwrap();
         assert!(!action.record_recent);
+    }
+
+    #[test]
+    fn test_decompress_selection_deserialization() {
+        for (raw, expected) in [
+            (r#"{"algorithm":"zlib"}"#, CompressionAlgorithm::Zlib),
+            (r#"{"algorithm":"gzip"}"#, CompressionAlgorithm::Gzip),
+            (r#"{"algorithm":"raw_deflate"}"#, CompressionAlgorithm::RawDeflate),
+            (r#"{"algorithm":"zstd"}"#, CompressionAlgorithm::Zstd),
+        ] {
+            let action: DecompressSelection = serde_json::from_str(raw).unwrap();
+            assert_eq!(action.algorithm, expected);
+        }
     }
 }
