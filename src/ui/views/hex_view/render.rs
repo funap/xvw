@@ -714,6 +714,9 @@ impl Render for HexView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus_handle.focus(window, cx);
                     this.pause_cursor_blink(cx);
+                    if this.input.clear_ime_composition() {
+                        window.invalidate_character_coordinates();
+                    }
                     if this.hovered_desc_tooltip.is_some() {
                         this.hovered_desc_tooltip = None;
                     }
@@ -1288,6 +1291,11 @@ impl Render for HexView {
                 let is_dragging_scrollbar = self.scroll.is_dragging_scrollbar;
                 let scrollbar_hovered = self.scroll.scrollbar_hovered;
                 let scrollbar_view = view.clone();
+                let input_view = view.clone();
+                let input_focus_handle = self.focus_handle.clone();
+                let ime_composition = self.input.ime_composition().cloned();
+                let ime_anchor = self.ime_anchor.clone();
+                let can_edit_ascii = self.can_edit_ascii_text(cx);
                 let custom_category_palette = self.category_palette;
                 let cached_desc_palette = self.cached_desc_palette.clone();
                 let cached_active_leaf_field = self.cached_active_leaf_field.clone();
@@ -1305,6 +1313,20 @@ impl Render for HexView {
                         });
                     },
                     move |bounds, _prepaint, window, cx| {
+                        window.handle_input(&input_focus_handle, ElementInputHandler::new(bounds, input_view.clone()), cx);
+                        let ascii_ime_cursor_bounds = if can_edit_ascii {
+                            input_view.read(cx).ascii_cursor_bounds(bounds, cx)
+                        } else {
+                            None
+                        };
+                        if is_focused && can_edit_ascii {
+                            if ime_anchor.replace(ascii_ime_cursor_bounds) != ascii_ime_cursor_bounds {
+                                window.invalidate_character_coordinates();
+                            }
+                        } else if ime_anchor.get().is_some() {
+                            ime_anchor.set(None);
+                        }
+
                         window.on_mouse_event({
                             let scrollbar_view = scrollbar_view.clone();
                             move |event: &MouseMoveEvent, phase, _window, cx| {
@@ -1530,6 +1552,26 @@ impl Render for HexView {
                         }
 
                         flush_column_fade_runs(&scratch_borrow.fade_runs, theme_colors.bg_color_theme, window);
+
+                        if let (Some(comp), Some(cursor_bounds)) = (ime_composition.as_ref(), ascii_ime_cursor_bounds) {
+                            let theme = cx.theme();
+                            paint_ime_preedit(
+                                ImePreeditPaintParams {
+                                    composition: comp,
+                                    cursor_bounds,
+                                    list_bounds: bounds,
+                                    font: &row_font,
+                                    font_size,
+                                    row_height,
+                                    bg_color: theme.popover,
+                                    fg_color: theme_colors.fg_color,
+                                    caret_color: theme_colors.caret_color,
+                                    selection_bg: theme_colors.selection_bg,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
 
                         let theme = cx.theme();
                         paint_scrollbar(bounds, top_row, total_rows, row_height, is_dragging_scrollbar, scrollbar_hovered, theme, window);

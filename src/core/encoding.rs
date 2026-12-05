@@ -585,6 +585,7 @@ impl Encoding {
     }
 
     /// Encodes one Unicode scalar value using this encoding.
+    #[allow(dead_code)]
     pub fn encode_char(&self, character: char) -> Option<Vec<u8>> {
         match self {
             Encoding::Ascii => {

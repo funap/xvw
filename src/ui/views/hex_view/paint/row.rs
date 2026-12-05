@@ -1231,8 +1231,8 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
         }
     }
 
-    // 3. ASCII Column (when ASCII view is enabled and row has bytes)
-    if params.show_ascii && chunk_len > 0 && !is_collapsed_struct_row {
+    // 3. ASCII Column (when ASCII view is enabled and row has bytes or holds the EOF cursor)
+    if params.show_ascii && (chunk_len > 0 || (is_cursor_row && is_eof_on_this_row)) && !is_structure_header_row && !is_collapsed_struct_row {
         let ascii_mask_bounds = clip_column_mask(
             scrollable_mask_bounds,
             Bounds::new(point(ascii_start_x, params.bounds.top()), size(px(ascii_width), line_height)),

@@ -515,10 +515,11 @@ fn check_hex_editing_state() {
     assert_eq!(input.handle_hex_digit(0x01, 0, None, true, DisplayRadix::Hexadecimal), HexInputResult::Ignored);
     assert_eq!(input.handle_hex_digit(0x01, 0, None, false, DisplayRadix::Binary), HexInputResult::Ignored);
 
-    // 6. ASCII encoding
-    assert_eq!(input.encode_ascii_char('A', Encoding::Utf8, false), Some(vec![0x41]));
-    assert_eq!(input.encode_ascii_char('\n', Encoding::Utf8, false), None);
-    assert_eq!(input.encode_ascii_char('A', Encoding::Utf8, true), None);
+    // 6. ASCII/text encoding (single & multi-byte IME input)
+    assert_eq!(input.encode_ascii_text("A", Encoding::Utf8, false), Some(vec![0x41]));
+    assert_eq!(input.encode_ascii_text("日本語", Encoding::Utf8, false), Some("日本語".as_bytes().to_vec()));
+    assert_eq!(input.encode_ascii_text("\n", Encoding::Utf8, false), None);
+    assert_eq!(input.encode_ascii_text("A", Encoding::Utf8, true), None);
 
     // 7. 16-bit LE navigation
     assert_eq!(crate::core::radix::next_visual_byte(1, 4, ByteGroupSize::Two, false), 0);
