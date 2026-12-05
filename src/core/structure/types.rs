@@ -329,6 +329,7 @@ pub struct ParseResult {
     /// included. The editor falls back to the existing dynamic layout for
     /// those cases, so this cache cannot change their display semantics.
     pub structure_line_map: Option<Arc<LineMap>>,
+    pub protobuf_meta: Option<Arc<crate::core::structure::protobuf::ProtobufMetadata>>,
     live_index: Option<Arc<LiveStructureIndex>>,
 }
 
@@ -356,6 +357,7 @@ impl ParseResult {
             errors,
             index: Arc::new(index),
             structure_line_map: None,
+            protobuf_meta: None,
             live_index: None,
         }
     }
@@ -369,8 +371,15 @@ impl ParseResult {
             errors: Vec::new(),
             index: Arc::new(StructureIndex::default()),
             structure_line_map: None,
+            protobuf_meta: None,
             live_index: Some(Arc::new(LiveStructureIndex::default())),
         }
+    }
+
+    /// Attaches Protocol Buffers decode metadata to this parse result.
+    pub fn with_protobuf_meta(mut self, meta: Arc<crate::core::structure::protobuf::ProtobufMetadata>) -> Self {
+        self.protobuf_meta = Some(meta);
+        self
     }
 
     /// Prepares the default expanded structure line map off the UI thread.
@@ -424,6 +433,7 @@ impl ParseResult {
             errors: self.errors.clone(),
             index: self.index.clone(),
             structure_line_map: None,
+            protobuf_meta: self.protobuf_meta.clone(),
             live_index: Some(live_index),
         }
     }
