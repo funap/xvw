@@ -839,6 +839,20 @@ impl Workspace {
         let Some(editor) = self.active_document_editor(cx) else {
             return;
         };
+        self.toggle_editor_read_only(editor, window, cx);
+    }
+
+    pub(crate) fn request_toggle_read_only(&mut self, group_id: usize, tab_id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = self.pane_tree.read(cx).find_group(group_id) else {
+            return;
+        };
+        let Some(editor) = group.read(cx).tabs.iter().find(|t| t.id == tab_id).and_then(|tab| tab.content.editor(cx)) else {
+            return;
+        };
+        self.toggle_editor_read_only(editor, window, cx);
+    }
+
+    pub(crate) fn toggle_editor_read_only(&mut self, editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let (document, is_read_only, is_dirty, title) = {
             let editor_read = editor.read(cx);
             let document = editor_read.document.clone();
@@ -900,11 +914,12 @@ impl Workspace {
     }
 
     pub(crate) fn set_editor_read_only(&self, editor: &Entity<Editor>, read_only: bool, cx: &mut Context<Self>) {
-        let (path, changed) = editor.update(cx, |editor, _| {
+        let (path, changed) = editor.update(cx, |editor, cx| {
             let mut document = editor.document.write().expect("document write lock");
             let changed = document.is_read_only() != read_only;
             if changed {
                 document.set_read_only(read_only);
+                cx.notify();
             }
             (document.path().to_path_buf(), changed)
         });

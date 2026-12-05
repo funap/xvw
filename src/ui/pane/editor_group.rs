@@ -84,6 +84,7 @@ pub enum EditorGroupEvent {
     RequestCloseOtherTabs(usize),
     RequestCloseTabsToRight(usize),
     RequestCloseSavedTabs,
+    RequestToggleReadOnly(usize),
     DropTab { drag: TabDrag, target_index: usize },
     SplitWithDrop { drag: TabDrag, placement: DropPlacement },
 }
@@ -318,6 +319,12 @@ impl EditorGroup {
         }
     }
 
+    pub fn request_toggle_read_only(&mut self, tab_id: usize, cx: &mut Context<Self>) {
+        if self.tabs.iter().any(|tab| tab.id == tab_id) {
+            cx.emit(EditorGroupEvent::RequestToggleReadOnly(tab_id));
+        }
+    }
+
     pub fn close_other_tabs(&mut self, keep_tab_id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let to_remove: Vec<usize> = self.tabs.iter().filter(|t| t.id != keep_tab_id).map(|t| t.id).collect();
         for id in to_remove {
@@ -478,6 +485,8 @@ impl Render for EditorGroup {
                                 let tab_id = tab.id;
                                 let is_active = idx == active_index;
                                 let is_dirty = tab.is_dirty(cx);
+                                let is_read_only = tab.is_read_only(cx);
+                                let can_toggle_read_only = tab.content.editor(cx).is_some();
                                 let tab_icon = tab.icon(cx);
                                 let tab_tooltip = tab.tooltip(cx);
                                 let title = tab.title(cx);
@@ -700,9 +709,38 @@ impl Render for EditorGroup {
                                         }
                                     })
                                     .child(
-                                        Icon::new(tab_icon)
-                                            .size(px(14.0))
-                                            .text_color(if is_active { theme.primary } else { theme.muted_foreground }),
+                                        div()
+                                            .id(ElementId::NamedInteger("tab-icon-btn".into(), tab_id as u64))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(18.0))
+                                            .h(px(18.0))
+                                            .flex_shrink_0()
+                                            .when(can_toggle_read_only, |el| {
+                                                el.rounded_sm()
+                                                    .hover(|style| style.bg(theme.accent))
+                                                    .tooltip(move |_window, cx| {
+                                                        cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(tab_icon_tooltip(is_read_only))).into()
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                                            if is_tab_icon_toggle_click(event.click_count) {
+                                                                cx.stop_propagation();
+                                                                if this.active_index != idx || !this.is_active_group {
+                                                                    this.activate_tab(idx, window, cx);
+                                                                }
+                                                                this.request_toggle_read_only(tab_id, cx);
+                                                            }
+                                                        }),
+                                                    )
+                                            })
+                                            .child(Icon::new(tab_icon).size(px(14.0)).text_color(if is_active {
+                                                theme.primary
+                                            } else {
+                                                theme.muted_foreground
+                                            })),
                                     )
                                     .child(
                                         div()
@@ -939,5 +977,36 @@ impl Render for DragPreview {
             .shadow_md()
             .text_sm()
             .child(self.title.clone())
+    }
+}
+
+fn tab_icon_tooltip(is_read_only: bool) -> &'static str {
+    if is_read_only {
+        "Read-only. Double-click to make writable"
+    } else {
+        "Writable. Double-click to make read-only"
+    }
+}
+
+fn is_tab_icon_toggle_click(click_count: usize) -> bool {
+    click_count == 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_tab_icon_toggle_click, tab_icon_tooltip};
+
+    #[test]
+    fn test_tab_icon_tooltip_reflects_read_only_state() {
+        assert_eq!(tab_icon_tooltip(true), "Read-only. Double-click to make writable");
+        assert_eq!(tab_icon_tooltip(false), "Writable. Double-click to make read-only");
+    }
+
+    #[test]
+    fn test_tab_icon_toggle_click_requires_double_click() {
+        assert!(!is_tab_icon_toggle_click(0));
+        assert!(!is_tab_icon_toggle_click(1));
+        assert!(is_tab_icon_toggle_click(2));
+        assert!(!is_tab_icon_toggle_click(3));
     }
 }
