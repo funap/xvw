@@ -97,13 +97,11 @@ impl InsertCharCommand {
 
 impl Command for InsertCharCommand {
     fn execute(&mut self, doc: &mut Document) -> Option<EditDelta> {
-        if doc.is_read_only() {
+        if doc.is_read_only() || self.position > doc.buffer.len() {
+            self.inserted = false;
             return None;
         }
-        if self.position <= doc.buffer.len() {
-            doc.buffer.insert(self.position, self.c);
-            doc.address_map.adjust_after_edit(self.position, 0, 1);
-            doc.adjust_metadata_after_edit(self.position, 0, 1);
+        if doc.replace_bytes(self.position, 0, &[self.c]) {
             self.inserted = true;
             Some(EditDelta {
                 offset: self.position,
@@ -117,21 +115,15 @@ impl Command for InsertCharCommand {
     }
 
     fn undo(&mut self, doc: &mut Document) -> Option<EditDelta> {
-        if doc.is_read_only() {
+        if doc.is_read_only() || !self.inserted || self.position >= doc.buffer.len() {
             return None;
         }
-        if self.inserted && self.position < doc.buffer.len() {
-            if doc.buffer.remove(self.position).is_some() {
-                doc.address_map.adjust_after_edit(self.position, 1, 0);
-                doc.adjust_metadata_after_edit(self.position, 1, 0);
-                Some(EditDelta {
-                    offset: self.position,
-                    old_len: 1,
-                    new_len: 0,
-                })
-            } else {
-                None
-            }
+        if doc.replace_bytes(self.position, 1, &[]) {
+            Some(EditDelta {
+                offset: self.position,
+                old_len: 1,
+                new_len: 0,
+            })
         } else {
             None
         }
@@ -156,23 +148,17 @@ impl DeleteCharCommand {
 
 impl Command for DeleteCharCommand {
     fn execute(&mut self, doc: &mut Document) -> Option<EditDelta> {
-        if doc.is_read_only() {
+        if doc.is_read_only() || self.position >= doc.buffer.len() {
             return None;
         }
-        if self.position < doc.buffer.len() {
-            let ch = doc.buffer.remove(self.position);
-            if let Some(c) = ch {
-                self.deleted_char = Some(c);
-                doc.address_map.adjust_after_edit(self.position, 1, 0);
-                doc.adjust_metadata_after_edit(self.position, 1, 0);
-                Some(EditDelta {
-                    offset: self.position,
-                    old_len: 1,
-                    new_len: 0,
-                })
-            } else {
-                None
-            }
+        let ch = doc.buffer.data()[self.position];
+        if doc.replace_bytes(self.position, 1, &[]) {
+            self.deleted_char = Some(ch);
+            Some(EditDelta {
+                offset: self.position,
+                old_len: 1,
+                new_len: 0,
+            })
         } else {
             None
         }
@@ -182,19 +168,15 @@ impl Command for DeleteCharCommand {
         if doc.is_read_only() {
             return None;
         }
-        if let Some(c) = self.deleted_char {
-            if self.position <= doc.buffer.len() {
-                doc.buffer.insert(self.position, c);
-                doc.address_map.adjust_after_edit(self.position, 0, 1);
-                doc.adjust_metadata_after_edit(self.position, 0, 1);
-                Some(EditDelta {
-                    offset: self.position,
-                    old_len: 0,
-                    new_len: 1,
-                })
-            } else {
-                None
-            }
+        if let Some(c) = self.deleted_char
+            && self.position <= doc.buffer.len()
+            && doc.replace_bytes(self.position, 0, &[c])
+        {
+            Some(EditDelta {
+                offset: self.position,
+                old_len: 0,
+                new_len: 1,
+            })
         } else {
             None
         }

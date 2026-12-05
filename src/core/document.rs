@@ -3,6 +3,7 @@
 use crate::core::address_map::AddressMap;
 use crate::core::bookmark::BookmarkStore;
 use crate::core::buffer::Buffer;
+use crate::core::changes::UnsavedChanges;
 use crate::core::command::{Command, EditDelta};
 use crate::core::format::FileFormat;
 use crate::core::history::History;
@@ -62,6 +63,7 @@ pub struct Document {
     pub path: PathBuf,
     pub buffer: Buffer,
     pub history: History,
+    changes: UnsavedChanges,
     pub last_saved_version: usize,
     read_only: bool,
     pub address_map: AddressMap,
@@ -75,6 +77,7 @@ impl Document {
             path,
             buffer,
             history: History::new(),
+            changes: UnsavedChanges::new(),
             last_saved_version: 0,
             read_only: false,
             address_map: AddressMap::default(),
@@ -195,6 +198,7 @@ impl Document {
         if self.read_only {
             return false;
         }
+        self.changes.apply_edit(self.buffer.data(), offset, old_len, new_bytes);
         let new_len = new_bytes.len();
         self.buffer.replace_range(offset..offset.saturating_add(old_len), new_bytes);
         self.address_map.adjust_after_edit(offset, old_len, new_len);
@@ -205,6 +209,16 @@ impl Document {
     /// Returns true if the document has unsaved changes.
     pub fn is_dirty(&self) -> bool {
         self.history.state_id() != self.last_saved_version
+    }
+
+    /// Returns tracked sparse unsaved changes relative to the last-saved buffer.
+    pub fn unsaved_changes(&self) -> &UnsavedChanges {
+        &self.changes
+    }
+
+    /// Returns true if any unsaved byte differences exist relative to the last-saved buffer.
+    pub fn has_unsaved_changes(&self) -> bool {
+        !self.changes.is_empty()
     }
 
     /// Returns whether editing and normal saves are currently disabled.
@@ -223,9 +237,10 @@ impl Document {
         self.read_only
     }
 
-    /// Marks the document as saved, updating the last saved version.
+    /// Marks the document as saved, updating the last saved version and clearing tracked unsaved changes.
     pub fn mark_as_saved(&mut self) {
         self.last_saved_version = self.history.state_id();
+        self.changes.clear();
     }
 
     /// Returns the current layout version of the document.
@@ -731,5 +746,130 @@ mod tests {
         assert!(!doc.can_redo());
         assert!(!doc.is_dirty());
         assert_eq!(doc.history.version(), 1);
+    }
+
+    #[test]
+    fn test_document_unsaved_changes_undo_past_save_and_mixed_edits() {
+        use crate::core::command::{BatchReplaceCommand, DeleteCharCommand, InsertCharCommand, ReplaceRangeCommand};
+
+        let initial = b"0123456789ABCDEF".to_vec();
+        let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(initial.clone()));
+        assert!(!doc.has_unsaved_changes());
+
+        // Make initial edit then save -> new baseline
+        doc.execute_command(Box::new(ReplaceRangeCommand::new(0, b"01".to_vec(), b"XX".to_vec())))
+            .expect("initial edit");
+        doc.mark_as_saved();
+        let saved_v1 = doc.data().to_vec();
+        assert!(!doc.has_unsaved_changes());
+        assert_eq!(saved_v1, b"XX23456789ABCDEF");
+
+        // Undo past save! Document now differs from saved_v1 -> must show Modified at 0..2 with saved_bytes = b"XX"
+        assert!(doc.undo().is_some());
+        assert!(doc.is_dirty());
+        assert!(doc.has_unsaved_changes());
+        assert_eq!(doc.data(), initial.as_slice());
+        assert_eq!(doc.unsaved_changes().summary().modified_bytes, 2);
+
+        // Redo back to save point -> clears unsaved changes!
+        assert!(doc.redo().is_some());
+        assert!(!doc.is_dirty());
+        assert!(!doc.has_unsaved_changes());
+
+        // Exercise InsertCharCommand, DeleteCharCommand, BatchReplaceCommand + undo/redo + save
+        assert!(doc.execute_command(Box::new(InsertCharCommand::new(2, b'!'))).is_some());
+        assert_eq!(doc.unsaved_changes().byte_change_kind(2), Some(crate::core::changes::ChangeKind::Inserted));
+
+        assert!(doc.execute_command(Box::new(DeleteCharCommand::new(5))).is_some());
+        assert!(doc.unsaved_changes().deletion_at(5).is_some());
+
+        let batch = BatchReplaceCommand::new(vec![(4, b"3".to_vec(), b"AA".to_vec()), (8, b"89".to_vec(), b"Z".to_vec())]);
+        assert!(doc.execute_command(Box::new(batch)).is_some());
+        assert!(doc.has_unsaved_changes());
+
+        // Undo all 3 edits back to saved_v1
+        assert!(doc.undo().is_some());
+        assert!(doc.undo().is_some());
+        assert!(doc.undo().is_some());
+        assert_eq!(doc.data(), saved_v1.as_slice());
+        assert!(!doc.has_unsaved_changes());
+
+        // Deterministic pseudo-random stress test of 60 mixed operations verifying reconstruction against saved baseline
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next_rand = || -> usize {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+
+        let mut saved_baseline = doc.data().to_vec();
+        for step in 0..60 {
+            let cur_len = doc.len();
+            let op = next_rand() % 5;
+            match op {
+                0 if cur_len > 0 => {
+                    // Overwrite 1..=3 bytes
+                    let pos = next_rand() % cur_len;
+                    let len = (next_rand() % 3 + 1).min(cur_len - pos);
+                    let old = doc.data()[pos..pos + len].to_vec();
+                    let new: Vec<u8> = (0..len).map(|k| ((step + k) as u8).wrapping_mul(37).wrapping_add(b'a')).collect();
+                    doc.execute_command(Box::new(ReplaceRangeCommand::new(pos, old, new)));
+                }
+                1 => {
+                    // Insert 1..=3 bytes
+                    let pos = if cur_len == 0 { 0 } else { next_rand() % (cur_len + 1) };
+                    let len = next_rand() % 3 + 1;
+                    let new: Vec<u8> = (0..len).map(|k| ((step + k) as u8).wrapping_add(b'A')).collect();
+                    doc.execute_command(Box::new(ReplaceRangeCommand::new(pos, Vec::new(), new)));
+                }
+                2 if cur_len > 0 => {
+                    // Delete 1..=2 bytes
+                    let pos = next_rand() % cur_len;
+                    let len = (next_rand() % 2 + 1).min(cur_len - pos);
+                    let old = doc.data()[pos..pos + len].to_vec();
+                    doc.execute_command(Box::new(ReplaceRangeCommand::new(pos, old, Vec::new())));
+                }
+                3 if doc.can_undo() => {
+                    doc.undo();
+                }
+                4 if doc.can_redo() => {
+                    doc.redo();
+                }
+                _ => {}
+            }
+
+            if step == 30 {
+                doc.mark_as_saved();
+                saved_baseline = doc.data().to_vec();
+                assert!(!doc.has_unsaved_changes());
+            }
+
+            let mut reconstructed = Vec::new();
+            let mut cur = 0usize;
+            let data = doc.data();
+            for h in doc.unsaved_changes().hunks() {
+                if h.offset > cur {
+                    reconstructed.extend_from_slice(&data[cur..h.offset]);
+                    cur = h.offset;
+                }
+                match h.kind {
+                    crate::core::changes::ChangeKind::Modified => {
+                        reconstructed.extend_from_slice(&h.saved_bytes);
+                        cur = h.end();
+                    }
+                    crate::core::changes::ChangeKind::Inserted => {
+                        cur = h.end();
+                    }
+                    crate::core::changes::ChangeKind::Deleted => {
+                        reconstructed.extend_from_slice(&h.saved_bytes);
+                    }
+                }
+            }
+            if cur < data.len() {
+                reconstructed.extend_from_slice(&data[cur..]);
+            }
+            assert_eq!(reconstructed, saved_baseline, "baseline reconstruction failed at step {step}");
+        }
     }
 }

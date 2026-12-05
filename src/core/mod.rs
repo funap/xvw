@@ -1,5 +1,6 @@
 // Buffer, document model & editing
 pub mod buffer;
+pub mod changes;
 pub mod command;
 pub mod dealloc;
 pub mod document;
