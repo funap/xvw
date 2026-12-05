@@ -36,7 +36,6 @@ pub enum CompressionAlgorithm {
 
 impl CompressionAlgorithm {
     /// All supported compression algorithms in UI presentation order.
-    #[allow(dead_code)]
     pub const ALL: [Self; 4] = [Self::Zlib, Self::Gzip, Self::RawDeflate, Self::Zstd];
 
     /// Compression algorithms supported by the embedded stream scanner panel.

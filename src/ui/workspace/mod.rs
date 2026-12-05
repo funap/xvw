@@ -100,6 +100,9 @@ pub struct Workspace {
     last_native_menu_state: Cell<Option<crate::ui::menus::MenuEditorState>>,
     active_editor_menu_subscription: RefCell<Option<Subscription>>,
     active_diff_menu_subscription: RefCell<Option<Subscription>>,
+    selection_decompress_task: Option<Task<()>>,
+    selection_decompress_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    selection_decompress_generation: usize,
 }
 
 /// Focus target selected when restoring workspace focus (e.g. after dismissing a side panel,
@@ -489,6 +492,9 @@ impl Workspace {
             last_native_menu_state: Cell::new(None),
             active_editor_menu_subscription: RefCell::new(None),
             active_diff_menu_subscription: RefCell::new(None),
+            selection_decompress_task: None,
+            selection_decompress_cancel: None,
+            selection_decompress_generation: 0,
         };
 
         workspace.left_panel.update(cx, |panel, cx| {
@@ -1713,6 +1719,14 @@ impl Workspace {
                 activity_bar.set_activity(None, cx);
             }
         });
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.selection_decompress_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 

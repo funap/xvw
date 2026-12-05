@@ -31,6 +31,31 @@ pub(crate) enum PanelActivityToggleAction {
     OpenOrSwitch(PanelActivityTransition),
     Close,
 }
+
+#[derive(Clone)]
+pub(crate) struct SelectionDecompressTarget {
+    pub buffer: crate::core::buffer::Buffer,
+    pub source_path: PathBuf,
+    pub offset: usize,
+    pub compressed_len: usize,
+    pub address: usize,
+}
+
+pub(crate) fn extract_selection_decompress_target(editor: &crate::core::editor::Editor) -> Option<SelectionDecompressTarget> {
+    let range = editor.selection_range().filter(|r| !r.is_empty())?;
+    let doc = editor.document.read().ok()?;
+    let offset = range.start;
+    let compressed_len = range.len();
+    let address = doc.address_map.offset_to_address(offset);
+    Some(SelectionDecompressTarget {
+        buffer: doc.buffer.clone(),
+        source_path: doc.path().to_path_buf(),
+        offset,
+        compressed_len,
+        address,
+    })
+}
+
 impl Workspace {
     pub(crate) fn on_action_focus_hex_view(&mut self, _: &FocusHexView, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_editor_focus(window, cx);
@@ -1464,6 +1489,65 @@ impl Workspace {
 
     pub(crate) fn on_action_show_compression_tab(&mut self, _: &ShowCompressionTab, window: &mut Window, cx: &mut Context<Self>) {
         self.select_activity(Activity::Compression, window, cx);
+    }
+
+    pub(crate) fn on_action_decompress_selection(&mut self, action: &DecompressSelection, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor_entity) = self
+            .active_editor(cx)
+            .or_else(|| self.active_diff_view(cx).map(|diff| diff.read(cx).active_side_editor()))
+        else {
+            return;
+        };
+
+        let Some(target) = extract_selection_decompress_target(editor_entity.read(cx)) else {
+            return;
+        };
+
+        if let Some(prev_cancel) = self.selection_decompress_cancel.take() {
+            prev_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.selection_decompress_task = None;
+        self.selection_decompress_generation = self.selection_decompress_generation.wrapping_add(1);
+        let generation = self.selection_decompress_generation;
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.selection_decompress_cancel = Some(std::sync::Arc::clone(&cancel));
+
+        let algorithm = action.algorithm;
+        let service = crate::app_state::AppState::global(cx).compression_service.clone();
+        let bg_task = service.decompress_stream(algorithm, target.buffer, target.offset, target.compressed_len, None, cancel, cx);
+        let source_path = target.source_path;
+        let address = target.address;
+
+        let task = cx.spawn_in(window, async move |this, window| {
+            let result = bg_task.await;
+            let _ = window.update(|window, cx| {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |this, cx| {
+                        if this.selection_decompress_generation != generation {
+                            return;
+                        }
+                        this.selection_decompress_task = None;
+                        this.selection_decompress_cancel = None;
+                        match result {
+                            Ok(buffer) => {
+                                this.open_decompressed_document(algorithm, &source_path, address, buffer, window, cx);
+                            }
+                            Err(crate::core::compression::CompressionError::Cancelled { .. }) => {}
+                            Err(err) => {
+                                window.push_notification(
+                                    crate::ui::notification::error(format!("Failed to decompress selection as {}: {err}", algorithm.label())),
+                                    cx,
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            });
+        });
+
+        self.selection_decompress_task = Some(task);
     }
 
     pub(crate) fn on_action_show_structure_tab(&mut self, _: &ShowStructureTab, window: &mut Window, cx: &mut Context<Self>) {
