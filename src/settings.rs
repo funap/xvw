@@ -62,6 +62,18 @@ where
     Ok(bool::deserialize(value).unwrap_or(DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS))
 }
 
+fn default_show_unsaved_change_markers() -> bool {
+    crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS
+}
+
+fn deserialize_show_unsaved_change_markers<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(bool::deserialize(value).unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS))
+}
+
 fn default_light_theme() -> String {
     DEFAULT_LIGHT_THEME.to_string()
 }
@@ -113,6 +125,8 @@ pub struct Settings {
     pub hex_case: HexCase,
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub overwrite_delete_behavior: OverwriteDeleteBehavior,
+    #[serde(default = "default_show_unsaved_change_markers", deserialize_with = "deserialize_show_unsaved_change_markers")]
+    pub show_unsaved_change_markers: bool,
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub recent_definition_paths: Vec<PathBuf>,
     #[serde(default, deserialize_with = "deserialize_or_default")]
@@ -263,6 +277,7 @@ impl Default for Settings {
             structure_yaml_include_offsets: true,
             hex_case: HexCase::default(),
             overwrite_delete_behavior: OverwriteDeleteBehavior::default(),
+            show_unsaved_change_markers: crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS,
             recent_definition_paths: Vec::new(),
             recent_file_paths: Vec::new(),
             recent_files: Vec::new(),
@@ -331,6 +346,10 @@ impl Settings {
             structure_yaml_include_offsets: cx.global::<crate::core::structure::StructureYamlIncludeOffsets>().0,
             hex_case: cx.try_global::<HexCase>().copied().unwrap_or_default(),
             overwrite_delete_behavior: cx.try_global::<OverwriteDeleteBehavior>().copied().unwrap_or_default(),
+            show_unsaved_change_markers: cx
+                .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                .map(|s| s.0)
+                .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
             recent_definition_paths: recent_history.definitions.paths().to_vec(),
             recent_file_paths: recent_history.files.paths(),
             recent_files: recent_history.files.entries().to_vec(),
@@ -561,6 +580,7 @@ mod tests {
             structure_yaml_include_offsets: false,
             hex_case: HexCase::Upper,
             overwrite_delete_behavior: OverwriteDeleteBehavior::ZeroFill,
+            show_unsaved_change_markers: true,
             recent_definition_paths: vec![PathBuf::from("definition.ksy")],
             recent_file_paths: vec![PathBuf::from("binary.bin")],
             recent_files: vec![RecentFileEntry::new(PathBuf::from("binary.bin"), None)],
@@ -923,6 +943,7 @@ light_theme = "Solarized"
 bytes_per_row = "not_a_number"
 structure_yaml_sha_threshold = true
 structure_yaml_include_offsets = "yes"
+show_unsaved_change_markers = "yes"
 
 [scratchpad]
 split_ratio = "half"
@@ -935,6 +956,7 @@ panel_width = "wide"
         assert_eq!(settings.bytes_per_row, DEFAULT_BYTES_PER_ROW);
         assert_eq!(settings.structure_yaml_sha_threshold, DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD);
         assert_eq!(settings.structure_yaml_include_offsets, DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS);
+        assert_eq!(settings.show_unsaved_change_markers, crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
         assert_eq!(settings.scratchpad.split_ratio, DEFAULT_SPLIT_RATIO);
         assert_eq!(settings.scratchpad.panel_width, DEFAULT_SCRATCHPAD_PANEL_WIDTH);
     }
@@ -974,5 +996,22 @@ panel_width = "wide"
         fs::write(&file.path, "overwrite_delete_behavior = \"UnknownMode\"\n").expect("write invalid behavior");
         let fallback = Settings::load_from(&file.path).expect("load fallback settings");
         assert_eq!(fallback.overwrite_delete_behavior, OverwriteDeleteBehavior::DeleteBytes);
+    }
+
+    #[test]
+    fn show_unsaved_change_markers_defaults_true_and_roundtrips() {
+        let file = TestSettingsFile::new("unsaved-change-markers");
+        let mut settings = Settings::default();
+        assert!(settings.show_unsaved_change_markers);
+
+        settings.show_unsaved_change_markers = false;
+        settings.save_to(&file.path).expect("save settings");
+        let loaded = Settings::load_from(&file.path).expect("load settings");
+        assert!(!loaded.show_unsaved_change_markers);
+
+        settings.show_unsaved_change_markers = true;
+        settings.save_to(&file.path).expect("save settings");
+        let loaded_true = Settings::load_from(&file.path).expect("load settings");
+        assert!(loaded_true.show_unsaved_change_markers);
     }
 }

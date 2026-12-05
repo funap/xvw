@@ -846,6 +846,30 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn on_action_next_unsaved_change(&mut self, action: &NextUnsavedChange, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff_view) = self.active_diff_view(cx) {
+            diff_view.update(cx, |view, cx| {
+                view.next_unsaved_change(action, window, cx);
+            });
+        } else if let Some(panel) = self.active_editor_view(cx) {
+            panel.update(cx, |panel, cx| {
+                panel.next_unsaved_change(action, window, cx);
+            });
+        }
+    }
+
+    pub(crate) fn on_action_prev_unsaved_change(&mut self, action: &PrevUnsavedChange, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff_view) = self.active_diff_view(cx) {
+            diff_view.update(cx, |view, cx| {
+                view.prev_unsaved_change(action, window, cx);
+            });
+        } else if let Some(panel) = self.active_editor_view(cx) {
+            panel.update(cx, |panel, cx| {
+                panel.prev_unsaved_change(action, window, cx);
+            });
+        }
+    }
+
     pub(crate) fn on_action_toggle_sync_scroll(&mut self, action: &ToggleSyncScroll, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(diff_view) = self.active_diff_view(cx) {
             diff_view.update(cx, |view, cx| {
