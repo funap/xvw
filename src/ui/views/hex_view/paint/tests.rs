@@ -763,3 +763,61 @@ fn test_compute_ascii_row_change_markers_coalesces_underlines_and_deletions() {
     );
     assert_eq!(markers.deletions, vec![origin + px(80.0)]);
 }
+
+#[test]
+fn test_collect_unsaved_scrollbar_marks_positions_priorities_and_bucketing() {
+    use super::{UnsavedChangeColors, collect_unsaved_scrollbar_marks};
+    use crate::core::changes::UnsavedChanges;
+    use crate::core::editor::LineMap;
+
+    let theme = test_theme();
+    let colors = UnsavedChangeColors::from_theme(&theme);
+    let line_starts = LineMap::Standard {
+        total_size: 16_000,
+        bytes_per_row: 16,
+    };
+    let total_rows = 1000;
+    let track_height = 200.0; // 100 buckets (2px each)
+
+    // 1. Empty changes -> empty marks
+    let empty_changes = UnsavedChanges::new();
+    assert!(collect_unsaved_scrollbar_marks(&empty_changes, &line_starts, total_rows, colors, track_height).is_empty());
+
+    // 2. Single hunks at start (row 0 -> bucket 0), middle (row 500 -> bucket 50), end (row 999 -> bucket 99)
+    let buf = vec![0xAA; 16_000];
+    let mut changes = UnsavedChanges::new();
+    changes.apply_edit(&buf, 0, 1, &[0xBB]); // Modified at row 0
+    changes.apply_edit(&buf, 500 * 16, 0, &[0xCC]); // Inserted at row 500
+    let marks = collect_unsaved_scrollbar_marks(&changes, &line_starts, total_rows, colors, track_height);
+    assert_eq!(marks.len(), 2);
+    assert_eq!(marks[0].color, colors.modified);
+    assert!(marks[0].position < 0.02);
+    assert_eq!(marks[1].color, colors.inserted);
+    assert!((marks[1].position - 0.5).abs() < 0.02);
+
+    // 3. Multi-row hunk spans multiple buckets (rows 100..200 -> 10 buckets)
+    let mut multi_changes = UnsavedChanges::new();
+    multi_changes.apply_edit(&buf, 100 * 16, 100 * 16, &vec![0xFF; 100 * 16]);
+    let multi_marks = collect_unsaved_scrollbar_marks(&multi_changes, &line_starts, total_rows, colors, track_height);
+    assert_eq!(multi_marks.len(), 10);
+    assert!(multi_marks.iter().all(|m| m.color == colors.modified));
+
+    // 4. Priority merging inside a single bucket: Inserted + Deleted -> Modified
+    let mut merge_changes = UnsavedChanges::new();
+    merge_changes.apply_edit(&buf, 10 * 16, 0, &[0x11]); // Inserted row 10
+    merge_changes.apply_edit(&buf, 12 * 16, 1, &[]); // Deleted row 12 (same 10-row bucket)
+    let merged_marks = collect_unsaved_scrollbar_marks(&merge_changes, &line_starts, total_rows, colors, track_height);
+    assert_eq!(merged_marks.len(), 1);
+    assert_eq!(merged_marks[0].color, colors.modified);
+
+    // 5. Thousands of scattered edits stay bounded by bucket_count
+    let mut scattered = UnsavedChanges::new();
+    let mut big_buf = vec![0u8; 16_000];
+    for i in (0..16_000).step_by(8) {
+        scattered.apply_edit(&big_buf, i, 1, &[1]);
+        big_buf[i] = 1;
+    }
+    let scattered_marks = collect_unsaved_scrollbar_marks(&scattered, &line_starts, total_rows, colors, track_height);
+    assert!(scattered_marks.len() <= 100);
+    assert_eq!(scattered_marks.len(), 100);
+}

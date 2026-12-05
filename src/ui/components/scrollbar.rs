@@ -127,18 +127,27 @@ pub fn calculate_scrollbar_geometry(viewport_height: f32, scroll_offset: usize, 
     })
 }
 
+/// An overview tick mark rendered along the vertical scrollbar track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollbarMark {
+    /// Normalized position along the track (`0.0` = top, `1.0` = bottom).
+    pub position: f32,
+    pub color: Hsla,
+}
+
 /// Parameters and builder for painting a vertical scrollbar on a GPUI canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CanvasScrollbar {
+pub struct CanvasScrollbar<'a> {
     pub bounds: Bounds<Pixels>,
     pub scroll_offset: usize,
     pub total_rows: usize,
     pub row_height: f32,
     pub is_dragging: bool,
     pub is_hovered: bool,
+    pub overview_marks: &'a [ScrollbarMark],
 }
 
-impl CanvasScrollbar {
+impl<'a> CanvasScrollbar<'a> {
     /// Creates a new `CanvasScrollbar` with default dragging and hovered state set to false.
     pub fn new(bounds: Bounds<Pixels>, scroll_offset: usize, total_rows: usize, row_height: f32) -> Self {
         Self {
@@ -148,6 +157,7 @@ impl CanvasScrollbar {
             row_height,
             is_dragging: false,
             is_hovered: false,
+            overview_marks: &[],
         }
     }
 
@@ -160,6 +170,12 @@ impl CanvasScrollbar {
     /// Sets whether the mouse is currently hovering over the scrollbar.
     pub fn hovered(mut self, is_hovered: bool) -> Self {
         self.is_hovered = is_hovered;
+        self
+    }
+
+    /// Attaches normalized overview marks to paint along the scrollbar track.
+    pub fn overview_marks(mut self, overview_marks: &'a [ScrollbarMark]) -> Self {
+        self.overview_marks = overview_marks;
         self
     }
 
@@ -189,6 +205,13 @@ impl CanvasScrollbar {
         let mut quad = fill(thumb_bounds, thumb_color);
         quad.corner_radii = Corners::all(thumb_radius);
         window.paint_quad(quad);
+
+        let usable_h = (list_h - 2.0).max(0.0);
+        for mark in self.overview_marks {
+            let y = self.bounds.top() + px(mark.position.clamp(0.0, 1.0) * usable_h);
+            let mark_bounds = Bounds::new(point(bar_x + thumb_inset, y), size(thumb_w, px(2.0)));
+            window.paint_quad(fill(mark_bounds, mark.color));
+        }
     }
 }
 
@@ -277,12 +300,17 @@ mod tests {
     #[test]
     fn test_canvas_scrollbar_builder() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(200.0), px(400.0)));
-        let sb = CanvasScrollbar::new(bounds, 10, 100, 20.0).dragging(true).hovered(true);
+        let marks = [ScrollbarMark {
+            position: 0.5,
+            color: gpui_kit::hsla(0.1, 0.9, 0.5, 1.0),
+        }];
+        let sb = CanvasScrollbar::new(bounds, 10, 100, 20.0).dragging(true).hovered(true).overview_marks(&marks);
 
         assert_eq!(sb.scroll_offset, 10);
         assert_eq!(sb.total_rows, 100);
         assert_eq!(sb.row_height, 20.0);
         assert!(sb.is_dragging);
         assert!(sb.is_hovered);
+        assert_eq!(sb.overview_marks, &marks);
     }
 }

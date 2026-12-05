@@ -1580,7 +1580,22 @@ impl Render for HexView {
                         }
 
                         let theme = cx.theme();
-                        paint_scrollbar(bounds, top_row, total_rows, row_height, is_dragging_scrollbar, scrollbar_hovered, theme, window);
+                        let overview_marks = if show_unsaved_change_markers && !doc.unsaved_changes().is_empty() {
+                            collect_unsaved_scrollbar_marks(doc.unsaved_changes(), &line_starts, total_rows, theme_colors.unsaved_colors, list_h)
+                        } else {
+                            Vec::new()
+                        };
+                        paint_scrollbar(
+                            bounds,
+                            top_row,
+                            total_rows,
+                            row_height,
+                            is_dragging_scrollbar,
+                            scrollbar_hovered,
+                            &overview_marks,
+                            theme,
+                            window,
+                        );
                     },
                 )
                 .size_full()
