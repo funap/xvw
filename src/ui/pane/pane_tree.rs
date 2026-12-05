@@ -20,6 +20,7 @@ pub enum PaneTreeEvent {
     RequestCloseOtherTabs { group_id: usize, keep_tab_id: usize },
     RequestCloseTabsToRight { group_id: usize, target_tab_id: usize },
     RequestCloseSavedTabs { group_id: usize },
+    RequestToggleReadOnly { group_id: usize, tab_id: usize },
 }
 
 type PaneParent = (usize, bool);
@@ -188,6 +189,9 @@ impl PaneTree {
             }
             EditorGroupEvent::RequestCloseSavedTabs => {
                 cx.emit(PaneTreeEvent::RequestCloseSavedTabs { group_id: id });
+            }
+            EditorGroupEvent::RequestToggleReadOnly(tab_id) => {
+                cx.emit(PaneTreeEvent::RequestToggleReadOnly { group_id: id, tab_id: *tab_id });
             }
             EditorGroupEvent::DropTab { drag, target_index } => {
                 this.move_tab(*drag, id, *target_index, window, cx);

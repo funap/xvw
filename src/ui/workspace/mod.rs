@@ -173,6 +173,9 @@ impl Workspace {
             PaneTreeEvent::RequestCloseSavedTabs { group_id } => {
                 this.request_close_saved_tabs_in_group(*group_id, window, cx);
             }
+            PaneTreeEvent::RequestToggleReadOnly { group_id, tab_id } => {
+                this.request_toggle_read_only(*group_id, *tab_id, window, cx);
+            }
         })
         .detach();
 
