@@ -367,6 +367,7 @@ pub struct RowThemeColors {
     pub border_color: Hsla,
     pub border_line_color: Hsla,
     pub bg_color_theme: Hsla,
+    pub unsaved_colors: crate::ui::views::hex_view::paint::UnsavedChangeColors,
 }
 
 impl RowThemeColors {
@@ -386,6 +387,7 @@ impl RowThemeColors {
             border_color: theme.border,
             border_line_color: theme.border,
             bg_color_theme: theme.background,
+            unsaved_colors: crate::ui::views::hex_view::paint::UnsavedChangeColors::from_theme(theme),
         }
     }
 }

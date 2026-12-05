@@ -542,3 +542,282 @@ fn test_column_fade_runs_coalesce_split_and_skip_empty() {
     runs.clear();
     assert!(runs.runs_for(FadeEdgeKind::HexLeft).is_empty());
 }
+
+#[test]
+fn test_unsaved_change_colors_contrast_across_all_embedded_themes() {
+    use super::UnsavedChangeColors;
+    use crate::assets::Assets;
+    use crate::theme::{load_themes_from_assets, theme_names};
+
+    let registry = load_themes_from_assets(&Assets);
+    let names = theme_names(registry.themes());
+    assert!(!names.is_empty());
+
+    for name in names {
+        let config = registry.themes().get(&name).unwrap();
+        let mut theme = Theme::default();
+        theme.apply_config(config);
+
+        let colors = UnsavedChangeColors::from_theme(&theme);
+        let bg = theme.background;
+
+        assert!(
+            contrast_ratio(colors.modified, bg) >= 3.0,
+            "Theme '{}' failed contrast for unsaved modified: {:.2}:1",
+            name,
+            contrast_ratio(colors.modified, bg)
+        );
+        assert!(
+            contrast_ratio(colors.inserted, bg) >= 3.0,
+            "Theme '{}' failed contrast for unsaved inserted: {:.2}:1",
+            name,
+            contrast_ratio(colors.inserted, bg)
+        );
+        assert!(
+            contrast_ratio(colors.deleted, bg) >= 3.0,
+            "Theme '{}' failed contrast for unsaved deleted: {:.2}:1",
+            name,
+            contrast_ratio(colors.deleted, bg)
+        );
+        assert_ne!(colors.modified, colors.inserted, "Theme '{name}' modified vs inserted must differ");
+        assert_ne!(colors.modified, colors.deleted, "Theme '{name}' modified vs deleted must differ");
+        assert_ne!(colors.inserted, colors.deleted, "Theme '{name}' inserted vs deleted must differ");
+    }
+}
+
+#[test]
+fn test_gutter_bar_bounds_fits_inside_left_margin() {
+    use super::gutter_bar_bounds;
+    use crate::core::changes::ChangeKind;
+    use gpui_kit::{Bounds, point, px, size};
+
+    let row_bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(500.0), px(22.0)));
+
+    let mod_b = gutter_bar_bounds(row_bounds, 22.0, ChangeKind::Modified);
+    assert_eq!(mod_b.origin.x, px(12.0));
+    assert_eq!(mod_b.origin.y, px(20.0));
+    assert_eq!(mod_b.size.width, px(3.0));
+    assert_eq!(mod_b.size.height, px(22.0));
+    assert!(mod_b.right() <= row_bounds.left() + px(8.0));
+
+    let ins_b = gutter_bar_bounds(row_bounds, 22.0, ChangeKind::Inserted);
+    assert_eq!(ins_b, mod_b);
+
+    let del_b = gutter_bar_bounds(row_bounds, 22.0, ChangeKind::Deleted);
+    assert!(del_b.left() >= row_bounds.left());
+    assert!(del_b.right() <= row_bounds.left() + px(8.0));
+    assert!(del_b.size.height < px(22.0));
+}
+
+#[test]
+fn test_compute_hex_row_change_markers_endian_radix_and_deletions() {
+    use super::compute_hex_row_change_markers;
+    use crate::core::changes::{ChangeKind, UnsavedChanges};
+    use crate::ui::views::hex_view::layout::{build_hex_text_source, hex_grid_x};
+
+    let cell_w = px(10.0);
+    let origin = px(100.0);
+    let initial = vec![0xAA; 8];
+
+    // 1. 1-byte Hex: modified byte 1, inserted byte 4, deletion at 0, 3, and EOF (after delete)
+    let mut buf = initial.clone();
+    let mut changes = UnsavedChanges::new();
+    // Delete byte 0 -> buf len 7
+    changes.apply_edit(&buf, 0, 1, &[]);
+    buf.remove(0);
+    // Overwrite byte 1 -> Modified(1..2)
+    changes.apply_edit(&buf, 1, 1, &[0xBB]);
+    buf[1] = 0xBB;
+    // Delete at 3 -> Deleted(3), buf len 6 (byte at 3 remains clean 0xAA)
+    changes.apply_edit(&buf, 3, 1, &[]);
+    buf.remove(3);
+    // Insert byte at 4 (one clean byte after Deleted(3)) -> Inserted(4..5), buf len 7
+    changes.apply_edit(&buf, 4, 0, &[0xCC]);
+    buf.insert(4, 0xCC);
+    // Delete at EOF (offset 6) -> buf len 6
+    changes.apply_edit(&buf, 6, 1, &[]);
+    buf.remove(6);
+
+    let src_1b = build_hex_text_source(&buf, 0, DisplayRadix::Hexadecimal, ByteGroupSize::One, false, HexCase::Upper);
+    let markers_1b = compute_hex_row_change_markers(
+        &changes,
+        &src_1b.groups,
+        0,
+        buf.len(),
+        true,
+        DisplayRadix::Hexadecimal,
+        ByteGroupSize::One,
+        false,
+        origin,
+        cell_w,
+    );
+    assert_eq!(
+        markers_1b.underlines,
+        vec![
+            (origin + hex_grid_x(src_1b.groups[1].text_start, cell_w), px(20.0), ChangeKind::Modified),
+            (origin + hex_grid_x(src_1b.groups[4].text_start, cell_w), px(20.0), ChangeKind::Inserted),
+        ]
+    );
+    // Deletions: at 0 (origin), at 3 (midpoint between group 2 and group 3), and at EOF (right of last group + 1px)
+    assert_eq!(markers_1b.deletions.len(), 3);
+    assert_eq!(markers_1b.deletions[0], origin);
+    assert!(markers_1b.deletions[1] > origin + hex_grid_x(src_1b.groups[2].text_end, cell_w));
+    assert!(markers_1b.deletions[1] < origin + hex_grid_x(src_1b.groups[3].text_start, cell_w));
+    assert_eq!(
+        markers_1b.deletions[2],
+        origin + hex_grid_x(src_1b.groups.last().unwrap().text_end, cell_w) + px(1.0)
+    );
+
+    // 2. 4-byte Hex Little Endian vs Big Endian: single modified byte at offset 1 in group [0..4)
+    let buf4 = vec![0x11, 0x22, 0x33, 0x44];
+    let mut ch4 = UnsavedChanges::new();
+    ch4.apply_edit(&buf4, 1, 1, &[0x99]);
+
+    let src_le = build_hex_text_source(&buf4, 0, DisplayRadix::Hexadecimal, ByteGroupSize::Four, false, HexCase::Upper);
+    let markers_le = compute_hex_row_change_markers(
+        &ch4,
+        &src_le.groups,
+        0,
+        4,
+        true,
+        DisplayRadix::Hexadecimal,
+        ByteGroupSize::Four,
+        false,
+        origin,
+        cell_w,
+    );
+    // LE orders bytes [3, 2, 1, 0] -> byte 1 sits at visual slot 2 (char 4..6)
+    assert_eq!(markers_le.underlines, vec![(origin + hex_grid_x(4, cell_w), px(20.0), ChangeKind::Modified)]);
+
+    let src_be = build_hex_text_source(&buf4, 0, DisplayRadix::Hexadecimal, ByteGroupSize::Four, true, HexCase::Upper);
+    let markers_be = compute_hex_row_change_markers(
+        &ch4,
+        &src_be.groups,
+        0,
+        4,
+        true,
+        DisplayRadix::Hexadecimal,
+        ByteGroupSize::Four,
+        true,
+        origin,
+        cell_w,
+    );
+    // BE orders bytes [0, 1, 2, 3] -> byte 1 sits at visual slot 1 (char 2..4)
+    assert_eq!(markers_be.underlines, vec![(origin + hex_grid_x(2, cell_w), px(20.0), ChangeKind::Modified)]);
+
+    // 3. 4-byte Decimal: Modified + Inserted in same group underlines whole group as Modified
+    let mut ch_dec = UnsavedChanges::new();
+    ch_dec.apply_edit(&[0u8; 3], 1, 1, &[5]);
+    ch_dec.apply_edit(&[0u8; 3], 2, 0, &[7]);
+    let buf_dec = vec![0, 5, 7, 0];
+    let src_dec = build_hex_text_source(&buf_dec, 0, DisplayRadix::Decimal, ByteGroupSize::Four, false, HexCase::Upper);
+    let markers_dec = compute_hex_row_change_markers(
+        &ch_dec,
+        &src_dec.groups,
+        0,
+        4,
+        true,
+        DisplayRadix::Decimal,
+        ByteGroupSize::Four,
+        false,
+        origin,
+        cell_w,
+    );
+    let full_w = hex_grid_x(src_dec.groups[0].text_end - src_dec.groups[0].text_start, cell_w);
+    assert_eq!(markers_dec.underlines, vec![(origin, full_w, ChangeKind::Modified)]);
+
+    // 4. Empty file after deleting all bytes still renders deletion tick at `origin`
+    let mut ch_empty = UnsavedChanges::new();
+    ch_empty.apply_edit(b"AB", 0, 2, b"");
+    let markers_empty = compute_hex_row_change_markers(&ch_empty, &[], 0, 0, true, DisplayRadix::Hexadecimal, ByteGroupSize::One, false, origin, cell_w);
+    assert!(markers_empty.underlines.is_empty());
+    assert_eq!(markers_empty.deletions, vec![origin]);
+}
+
+#[test]
+fn test_compute_ascii_row_change_markers_coalesces_underlines_and_deletions() {
+    use super::compute_ascii_row_change_markers;
+    use crate::core::changes::{ChangeKind, UnsavedChanges};
+
+    let origin = px(200.0);
+    let cell_w = 10.0;
+    let mut buf = b"ABCDEFGH".to_vec();
+    let mut changes = UnsavedChanges::new();
+    // Modify 1..3
+    changes.apply_edit(&buf, 1, 2, b"bc");
+    buf[1..3].copy_from_slice(b"bc");
+    // Insert 5..7
+    changes.apply_edit(&buf, 5, 0, b"XY");
+    buf.splice(5..5, b"XY".iter().copied());
+    // Delete at 8 (between 'F' and 'G')
+    changes.apply_edit(&buf, 8, 1, b"");
+    buf.remove(8);
+
+    let markers = compute_ascii_row_change_markers(&changes, 0, buf.len(), true, origin, cell_w);
+    assert_eq!(
+        markers.underlines,
+        vec![
+            (origin + px(10.0), px(20.0), ChangeKind::Modified),
+            (origin + px(50.0), px(20.0), ChangeKind::Inserted),
+        ]
+    );
+    assert_eq!(markers.deletions, vec![origin + px(80.0)]);
+}
+
+#[test]
+fn test_collect_unsaved_scrollbar_marks_positions_priorities_and_bucketing() {
+    use super::{UnsavedChangeColors, collect_unsaved_scrollbar_marks};
+    use crate::core::changes::UnsavedChanges;
+    use crate::core::editor::LineMap;
+
+    let theme = test_theme();
+    let colors = UnsavedChangeColors::from_theme(&theme);
+    let line_starts = LineMap::Standard {
+        total_size: 16_000,
+        bytes_per_row: 16,
+    };
+    let total_rows = 1000;
+    let track_height = 200.0; // 100 buckets (2px each)
+
+    // 1. Empty changes -> empty marks
+    let empty_changes = UnsavedChanges::new();
+    assert!(collect_unsaved_scrollbar_marks(&empty_changes, &line_starts, total_rows, colors, track_height).is_empty());
+
+    // 2. Single hunks at start (row 0 -> bucket 0), middle (row 500 -> bucket 50), end (row 999 -> bucket 99)
+    let buf = vec![0xAA; 16_000];
+    let mut changes = UnsavedChanges::new();
+    changes.apply_edit(&buf, 0, 1, &[0xBB]); // Modified at row 0
+    changes.apply_edit(&buf, 500 * 16, 0, &[0xCC]); // Inserted at row 500
+    let marks = collect_unsaved_scrollbar_marks(&changes, &line_starts, total_rows, colors, track_height);
+    assert_eq!(marks.len(), 2);
+    assert_eq!(marks[0].color, colors.modified);
+    assert!(marks[0].position < 0.02);
+    assert_eq!(marks[1].color, colors.inserted);
+    assert!((marks[1].position - 0.5).abs() < 0.02);
+
+    // 3. Multi-row hunk spans multiple buckets (rows 100..200 -> 10 buckets)
+    let mut multi_changes = UnsavedChanges::new();
+    multi_changes.apply_edit(&buf, 100 * 16, 100 * 16, &vec![0xFF; 100 * 16]);
+    let multi_marks = collect_unsaved_scrollbar_marks(&multi_changes, &line_starts, total_rows, colors, track_height);
+    assert_eq!(multi_marks.len(), 10);
+    assert!(multi_marks.iter().all(|m| m.color == colors.modified));
+
+    // 4. Priority merging inside a single bucket: Inserted + Deleted -> Modified
+    let mut merge_changes = UnsavedChanges::new();
+    merge_changes.apply_edit(&buf, 10 * 16, 0, &[0x11]); // Inserted row 10
+    merge_changes.apply_edit(&buf, 12 * 16, 1, &[]); // Deleted row 12 (same 10-row bucket)
+    let merged_marks = collect_unsaved_scrollbar_marks(&merge_changes, &line_starts, total_rows, colors, track_height);
+    assert_eq!(merged_marks.len(), 1);
+    assert_eq!(merged_marks[0].color, colors.modified);
+
+    // 5. Thousands of scattered edits stay bounded by bucket_count
+    let mut scattered = UnsavedChanges::new();
+    let mut big_buf = vec![0u8; 16_000];
+    for i in (0..16_000).step_by(8) {
+        scattered.apply_edit(&big_buf, i, 1, &[1]);
+        big_buf[i] = 1;
+    }
+    let scattered_marks = collect_unsaved_scrollbar_marks(&scattered, &line_starts, total_rows, colors, track_height);
+    assert!(scattered_marks.len() <= 100);
+    assert_eq!(scattered_marks.len(), 100);
+}

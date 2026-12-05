@@ -452,6 +452,12 @@ impl Workspace {
         })
         .detach();
 
+        cx.observe_global::<crate::core::changes::ShowUnsavedChangeMarkers>(|this, cx| {
+            this.sync_native_menus(cx);
+            cx.notify();
+        })
+        .detach();
+
         let file_tree = left_panel.read(cx).file_tree.clone();
         cx.observe(&file_tree, |this, _, cx| {
             this.sync_native_menus(cx);
@@ -680,6 +686,11 @@ impl Workspace {
                 }),
                 inline_structure_view: ed.structure.show_inline_structure_view,
                 hide_unbookmarked,
+                has_unsaved_changes: ed.has_unsaved_changes(),
+                show_unsaved_change_markers: cx
+                    .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                    .map(|s| s.0)
+                    .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
             }
         } else if let Some(diff) = active_diff {
             let (side_editor, side_hex_view, diff_encoding, has_diff_differences) = {
@@ -732,6 +743,11 @@ impl Workspace {
                 } else {
                     crate::core::radix::ByteOrder::LittleEndian
                 }),
+                has_unsaved_changes: ed.has_unsaved_changes(),
+                show_unsaved_change_markers: cx
+                    .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                    .map(|s| s.0)
+                    .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
                 ..Default::default()
             }
         } else {
@@ -748,6 +764,10 @@ impl Workspace {
                 can_close_right,
                 has_saved,
                 has_scratch,
+                show_unsaved_change_markers: cx
+                    .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                    .map(|s| s.0)
+                    .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
                 ..Default::default()
             }
         }

@@ -4,6 +4,7 @@ mod theme_selector;
 mod tests;
 
 use crate::core::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::core::changes::{DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, ShowUnsavedChangeMarkers};
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
@@ -221,6 +222,10 @@ impl SettingsView {
             cx.notify();
         }));
 
+        subscriptions.push(cx.observe_global::<ShowUnsavedChangeMarkers>(|_, cx| {
+            cx.notify();
+        }));
+
         subscriptions.push(
             cx.subscribe(&font_family_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
                 if let input::InputEvent::Change = event {
@@ -429,6 +434,7 @@ impl SettingsView {
             || *cx.global::<ByteCategoryColors>() != ByteCategoryColors::default()
             || cx.global::<StructureYamlShaThreshold>().0 != crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD
             || cx.global::<StructureYamlIncludeOffsets>().0 != crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS
+            || cx.global::<ShowUnsavedChangeMarkers>().0 != DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS
     }
 
     fn reset_all_to_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -475,6 +481,9 @@ impl SettingsView {
         });
         cx.update_global::<StructureYamlIncludeOffsets, _>(|current, _| {
             current.0 = crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS;
+        });
+        cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
+            current.0 = DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
         });
 
         self.font_family_input.update(cx, |input, cx| {
@@ -1361,6 +1370,60 @@ impl Render for SettingsView {
                     .child(category_panel)
                     .into_any_element(),
             );
+        }
+
+        if matches_settings_filter(
+            &filter_query,
+            "Editor",
+            "Unsaved Change Markers",
+            "Highlight unsaved edits with git-diff style gutter bars, underlines, and scrollbar marks",
+        ) {
+            let show_markers = cx.global::<ShowUnsavedChangeMarkers>().0;
+            let is_modified = show_markers != DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
+            let control = Button::new("show-unsaved-change-markers")
+                .w_full()
+                .label(if show_markers { "Enabled" } else { "Disabled" })
+                .outline()
+                .dropdown_caret(true)
+                .with_size(Size::Small)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                    menu.item(PopupMenuItem::new("Enabled").checked(show_markers).on_click(move |_, _, cx| {
+                        cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
+                            current.0 = true;
+                        });
+                        crate::settings::save_current(cx);
+                    }))
+                    .item(PopupMenuItem::new("Disabled").checked(!show_markers).on_click(move |_, _, cx| {
+                        cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
+                            current.0 = false;
+                        });
+                        crate::settings::save_current(cx);
+                    }))
+                })
+                .into_any_element();
+            let reset = is_modified.then(|| {
+                Button::new("reset-show-unsaved-change-markers")
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip("Reset to default (Enabled)")
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
+                            current.0 = DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
+                        });
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info("Reset Unsaved Change Markers to default"), cx);
+                    }))
+                    .into_any_element()
+            });
+            editor_rows.push(render_setting_row(
+                "Unsaved Change Markers",
+                "Highlight unsaved edits with git-diff style gutter bars, underlines, and scrollbar marks",
+                control,
+                None,
+                reset,
+                &theme,
+            ));
         }
 
         // --- Section 3: Structure Analysis ---

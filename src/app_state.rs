@@ -95,6 +95,7 @@ impl AppState {
         cx.set_global(crate::core::structure::StructureYamlIncludeOffsets(settings.structure_yaml_include_offsets));
         cx.set_global(settings.hex_case);
         cx.set_global(settings.overwrite_delete_behavior);
+        cx.set_global(crate::core::changes::ShowUnsavedChangeMarkers(settings.show_unsaved_change_markers));
         cx.set_global(crate::settings::RecentHistoryState::from_settings(settings));
         cx.set_global(settings.scratchpad.clone());
     }

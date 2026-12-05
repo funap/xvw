@@ -1,6 +1,7 @@
 use crate::actions::*;
 use crate::app_state::InsertModeState;
 use crate::core::appearance::Appearance;
+use crate::core::changes::{ChangeKind, CursorChangeHint, UnsavedChangeSummary};
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::{HexCase, decode_uint_value_with_case, format_binary_repr, format_size_friendly, format_text_repr};
@@ -35,12 +36,81 @@ pub struct StatusBar {
     diff_subscription: Option<Subscription>,
     _insert_mode_subscription: Subscription,
     _hex_case_subscription: Subscription,
+    _unsaved_markers_subscription: Subscription,
 }
 
 /// Resolves the encoding shown in the status bar, giving precedence to an active diff tab
 /// over any fallback background editor.
 pub(crate) fn resolve_status_bar_encoding(diff_encoding: Option<Encoding>, editor_encoding: Option<Encoding>) -> Option<Encoding> {
     diff_encoding.or(editor_encoding)
+}
+
+fn format_unsaved_byte_count(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+pub(crate) fn format_unsaved_summary_parts(summary: UnsavedChangeSummary) -> Vec<(ChangeKind, String)> {
+    let mut parts = Vec::new();
+    if summary.modified_bytes > 0 {
+        parts.push((ChangeKind::Modified, format!("~{}", format_unsaved_byte_count(summary.modified_bytes))));
+    }
+    if summary.inserted_bytes > 0 {
+        parts.push((ChangeKind::Inserted, format!("+{}", format_unsaved_byte_count(summary.inserted_bytes))));
+    }
+    if summary.deleted_bytes > 0 {
+        parts.push((ChangeKind::Deleted, format!("-{}", format_unsaved_byte_count(summary.deleted_bytes))));
+    }
+    parts
+}
+
+fn format_hex_byte(byte: u8, hex_case: HexCase) -> String {
+    match hex_case {
+        HexCase::Lower => format!("{byte:02x}"),
+        HexCase::Upper => format!("{byte:02X}"),
+    }
+}
+
+fn format_hex_bytes(bytes: &[u8], hex_case: HexCase) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(3));
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(&format_hex_byte(byte, hex_case));
+    }
+    out
+}
+
+pub(crate) fn format_unsaved_cursor_hint(hint: &CursorChangeHint, hex_case: HexCase) -> (ChangeKind, String) {
+    match hint {
+        CursorChangeHint::Modified { saved_bytes } => {
+            let text = match saved_bytes.len() {
+                0 => "modified".to_string(),
+                1 => format!("was 0x{}", format_hex_byte(saved_bytes[0], hex_case)),
+                2..=4 => format!("was {}", format_hex_bytes(saved_bytes, hex_case)),
+                n => format!("was {}... ({n} B)", format_hex_bytes(&saved_bytes[..4], hex_case)),
+            };
+            (ChangeKind::Modified, text)
+        }
+        CursorChangeHint::Inserted => (ChangeKind::Inserted, "inserted".to_string()),
+        CursorChangeHint::Deleted { saved_bytes } => {
+            let text = match saved_bytes.len() {
+                0 => "deleted".to_string(),
+                1 => format!("deleted 0x{}", format_hex_byte(saved_bytes[0], hex_case)),
+                2..=4 => format!("deleted {} ({} B)", format_hex_bytes(saved_bytes, hex_case), saved_bytes.len()),
+                n => format!("deleted {n} B"),
+            };
+            (ChangeKind::Deleted, text)
+        }
+    }
 }
 
 impl EventEmitter<StatusBarEvent> for StatusBar {}
@@ -54,6 +124,9 @@ impl StatusBar {
         let _hex_case_subscription = cx.observe_global::<HexCase>(|_, cx| {
             cx.notify();
         });
+        let _unsaved_markers_subscription = cx.observe_global::<crate::core::changes::ShowUnsavedChangeMarkers>(|_, cx| {
+            cx.notify();
+        });
         Self {
             focus_handle,
             active_editor: None,
@@ -62,6 +135,7 @@ impl StatusBar {
             diff_subscription: None,
             _insert_mode_subscription,
             _hex_case_subscription,
+            _unsaved_markers_subscription,
         }
     }
 
@@ -97,7 +171,9 @@ impl StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let unsaved_colors = crate::ui::views::hex_view::paint::UnsavedChangeColors::from_theme(theme);
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+        let insert_mode_enabled = InsertModeState::is_enabled(cx);
         let active_diff_view = self.active_diff_view.as_ref().and_then(|d| d.upgrade());
         let active_editor = active_diff_view
             .as_ref()
@@ -113,7 +189,7 @@ impl Render for StatusBar {
             (None, 0)
         };
 
-        let (current_byte_info, raw_byte_val) = if let Some(editor) = &active_editor {
+        let (current_byte_info, raw_byte_val, unsaved_summary, cursor_change_hint_display) = if let Some(editor) = &active_editor {
             let editor = editor.read(cx);
             let doc = editor.document.read().ok();
 
@@ -128,24 +204,46 @@ impl Render for StatusBar {
                 Some((editor.cursor.offset, editor.options.group_size.byte_count().min(8)))
             };
 
-            if let (Some(d), Some((offset, len))) = (doc, target) {
-                let slice = d.buffer.get_range(offset, len);
-                if slice.len() == len && len > 0 {
-                    let (uint_val, hex_str) = decode_uint_value_with_case(slice, editor.options.is_big_endian, hex_case);
-                    let text_repr = format_text_repr(slice, editor.options.encoding);
-                    let bin_repr = format_binary_repr(uint_val, len);
-                    let display_str = format!("Val: {} ({}, {}, {})", hex_str, uint_val, text_repr, bin_repr);
-                    let copy_str = format!("{} ({})", hex_str, uint_val);
-                    (Some(display_str), Some(copy_str))
+            let hint_target = if editor.has_selection() {
+                editor
+                    .selected_range_or_cursor()
+                    .map(|range| (range.start, range.len().min(8)))
+                    .unwrap_or_else(|| (editor.cursor.offset, editor.options.group_size.byte_count().min(8)))
+            } else if insert_mode_enabled {
+                (editor.insert_cursor_offset(), 1)
+            } else {
+                (editor.cursor.offset, editor.options.group_size.byte_count().min(8))
+            };
+
+            if let Some(d) = doc.as_ref() {
+                let summary = d.unsaved_changes().summary();
+                let hint_display = d
+                    .unsaved_changes()
+                    .cursor_change_hint(hint_target.0, hint_target.1, d.buffer.data())
+                    .map(|hint| format_unsaved_cursor_hint(&hint, hex_case));
+                let val_pair = if let Some((offset, len)) = target {
+                    let slice = d.buffer.get_range(offset, len);
+                    if slice.len() == len && len > 0 {
+                        let (uint_val, hex_str) = decode_uint_value_with_case(slice, editor.options.is_big_endian, hex_case);
+                        let text_repr = format_text_repr(slice, editor.options.encoding);
+                        let bin_repr = format_binary_repr(uint_val, len);
+                        let display_str = format!("Val: {} ({}, {}, {})", hex_str, uint_val, text_repr, bin_repr);
+                        let copy_str = format!("{} ({})", hex_str, uint_val);
+                        (Some(display_str), Some(copy_str))
+                    } else {
+                        (None, None)
+                    }
                 } else {
                     (None, None)
-                }
+                };
+                (val_pair.0, val_pair.1, summary, hint_display)
             } else {
-                (None, None)
+                (None, None, UnsavedChangeSummary::default(), None)
             }
         } else {
-            (None, None)
+            (None, None, UnsavedChangeSummary::default(), None)
         };
+        let unsaved_summary_parts = format_unsaved_summary_parts(unsaved_summary);
 
         let position_info = active_editor.as_ref().map(|editor| {
             let editor = editor.read(cx);
@@ -303,6 +401,16 @@ impl Render for StatusBar {
                         })
                         .child(val_str),
                 )
+            })
+            .when_some(cursor_change_hint_display, |el, (kind, hint_text)| {
+                el.child(div().w_px().h_3().bg(theme.border).flex_shrink_0()).child(
+                    div()
+                        .id("status-unsaved-hint")
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(unsaved_colors.color_for(kind))
+                        .child(hint_text),
+                )
             });
 
         let right_section = div()
@@ -311,6 +419,42 @@ impl Render for StatusBar {
             .flex_shrink_0()
             .gap_2()
             .text_xs()
+            .when(!unsaved_summary_parts.is_empty(), |el| {
+                let next_shortcut = crate::ui::menus::shortcut_for_label("Go", "Next Unsaved Change").unwrap_or("Alt+F5");
+                let tooltip_text: SharedString = format!(
+                    "Unsaved changes ({} modified, {} inserted, {} deleted). Click for next change ({next_shortcut}), right-click for options",
+                    unsaved_summary.modified_bytes, unsaved_summary.inserted_bytes, unsaved_summary.deleted_bytes
+                )
+                .into();
+                let mut pill = div()
+                    .id("status-unsaved-changes-pill")
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.muted))
+                    .tooltip(move |_window, cx| cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())).into())
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.dispatch_action(Box::new(NextUnsavedChange), cx);
+                    })
+                    .context_menu(move |menu, _window, cx| {
+                        let show_markers = cx
+                            .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                            .map(|s| s.0)
+                            .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
+                        menu.menu_with_icon("Next Unsaved Change", IconName::ChevronDown, Box::new(NextUnsavedChange))
+                            .menu_with_icon("Previous Unsaved Change", IconName::ChevronUp, Box::new(PrevUnsavedChange))
+                            .separator()
+                            .menu_with_check("Show Unsaved Change Markers", show_markers, Box::new(ToggleUnsavedChangeMarkers))
+                    });
+                for (kind, text) in unsaved_summary_parts {
+                    pill = pill.child(div().whitespace_nowrap().text_color(unsaved_colors.color_for(kind)).child(text));
+                }
+                el.child(pill)
+            })
             .when_some(total_size, |el, size| {
                 el.child(
                     div()
@@ -481,7 +625,10 @@ impl Render for StatusBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Encoding, resolve_status_bar_encoding};
+    use super::{
+        ChangeKind, CursorChangeHint, Encoding, HexCase, UnsavedChangeSummary, format_unsaved_cursor_hint, format_unsaved_summary_parts,
+        resolve_status_bar_encoding,
+    };
 
     #[test]
     fn test_resolve_status_bar_encoding_prefers_active_diff() {
@@ -496,5 +643,89 @@ mod tests {
     fn test_resolve_status_bar_encoding_falls_back_to_editor_or_none() {
         assert_eq!(resolve_status_bar_encoding(None, Some(Encoding::Utf16Le)), Some(Encoding::Utf16Le));
         assert_eq!(resolve_status_bar_encoding(None, None), None);
+    }
+
+    #[test]
+    fn test_format_unsaved_summary_parts_empty_and_mixed() {
+        assert!(format_unsaved_summary_parts(UnsavedChangeSummary::default()).is_empty());
+
+        let parts = format_unsaved_summary_parts(UnsavedChangeSummary {
+            hunk_count: 3,
+            cluster_count: 2,
+            modified_bytes: 12,
+            inserted_bytes: 4,
+            deleted_bytes: 0,
+        });
+        assert_eq!(
+            parts,
+            vec![(ChangeKind::Modified, "~12 B".to_string()), (ChangeKind::Inserted, "+4 B".to_string()),]
+        );
+
+        let large_parts = format_unsaved_summary_parts(UnsavedChangeSummary {
+            hunk_count: 3,
+            cluster_count: 3,
+            modified_bytes: 1024,
+            inserted_bytes: 2,
+            deleted_bytes: 1536,
+        });
+        assert_eq!(
+            large_parts,
+            vec![
+                (ChangeKind::Modified, "~1.0 KB".to_string()),
+                (ChangeKind::Inserted, "+2 B".to_string()),
+                (ChangeKind::Deleted, "-1.5 KB".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_format_unsaved_cursor_hint_variants_and_hex_case() {
+        assert_eq!(
+            format_unsaved_cursor_hint(&CursorChangeHint::Modified { saved_bytes: vec![0x0a] }, HexCase::Lower),
+            (ChangeKind::Modified, "was 0x0a".to_string())
+        );
+        assert_eq!(
+            format_unsaved_cursor_hint(&CursorChangeHint::Modified { saved_bytes: vec![0x0a] }, HexCase::Upper),
+            (ChangeKind::Modified, "was 0x0A".to_string())
+        );
+        assert_eq!(
+            format_unsaved_cursor_hint(
+                &CursorChangeHint::Modified {
+                    saved_bytes: vec![0x0a, 0x1b, 0x2c, 0x3d]
+                },
+                HexCase::Upper
+            ),
+            (ChangeKind::Modified, "was 0A 1B 2C 3D".to_string())
+        );
+        assert_eq!(
+            format_unsaved_cursor_hint(
+                &CursorChangeHint::Modified {
+                    saved_bytes: vec![0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f]
+                },
+                HexCase::Lower
+            ),
+            (ChangeKind::Modified, "was 0a 1b 2c 3d... (6 B)".to_string())
+        );
+        assert_eq!(
+            format_unsaved_cursor_hint(&CursorChangeHint::Inserted, HexCase::Lower),
+            (ChangeKind::Inserted, "inserted".to_string())
+        );
+        assert_eq!(
+            format_unsaved_cursor_hint(&CursorChangeHint::Deleted { saved_bytes: vec![0xff] }, HexCase::Lower),
+            (ChangeKind::Deleted, "deleted 0xff".to_string())
+        );
+        assert_eq!(
+            format_unsaved_cursor_hint(&CursorChangeHint::Deleted { saved_bytes: vec![0xde, 0xad] }, HexCase::Upper),
+            (ChangeKind::Deleted, "deleted DE AD (2 B)".to_string())
+        );
+        assert_eq!(
+            format_unsaved_cursor_hint(
+                &CursorChangeHint::Deleted {
+                    saved_bytes: vec![1, 2, 3, 4, 5]
+                },
+                HexCase::Lower
+            ),
+            (ChangeKind::Deleted, "deleted 5 B".to_string())
+        );
     }
 }

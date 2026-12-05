@@ -13,8 +13,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::actions::{
-    Copy, Cut, GoToBeginning, GoToEnd, NextDifference, Paste, PrevDifference, Redo, RefreshDiff, SearchNext, SearchPrev, SelectAll, SwapDiffFiles,
-    ToggleEditColumn, ToggleGoToAddress, ToggleReplace, ToggleSearch, ToggleSyncScroll, Undo,
+    Copy, Cut, GoToBeginning, GoToEnd, NextDifference, NextUnsavedChange, Paste, PrevDifference, PrevUnsavedChange, Redo, RefreshDiff, SearchNext, SearchPrev,
+    SelectAll, SwapDiffFiles, ToggleEditColumn, ToggleGoToAddress, ToggleReplace, ToggleSearch, ToggleSyncScroll, Undo,
 };
 use crate::app_state::{AppState, InsertModeState};
 use crate::core::appearance::Appearance;
@@ -1707,6 +1707,42 @@ impl DiffView {
         }
     }
 
+    pub(crate) fn next_unsaved_change(&mut self, _: &NextUnsavedChange, window: &mut Window, cx: &mut Context<Self>) {
+        let active_editor = self.active_side_editor();
+        let target = active_editor.update(cx, |editor, cx| {
+            let offset = editor.next_unsaved_change();
+            if offset.is_some() {
+                cx.notify();
+            }
+            offset
+        });
+        if let Some(offset) = target {
+            self.active_side_hex_view().update(cx, |view, cx| {
+                view.scroll_to_byte_if_needed(offset, cx);
+                view.focus_handle(cx).focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn prev_unsaved_change(&mut self, _: &PrevUnsavedChange, window: &mut Window, cx: &mut Context<Self>) {
+        let active_editor = self.active_side_editor();
+        let target = active_editor.update(cx, |editor, cx| {
+            let offset = editor.prev_unsaved_change();
+            if offset.is_some() {
+                cx.notify();
+            }
+            offset
+        });
+        if let Some(offset) = target {
+            self.active_side_hex_view().update(cx, |view, cx| {
+                view.scroll_to_byte_if_needed(offset, cx);
+                view.focus_handle(cx).focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
     pub(crate) fn toggle_sync_scroll(&mut self, _: &ToggleSyncScroll, _window: &mut Window, cx: &mut Context<Self>) {
         self.sync_scroll = !self.sync_scroll;
         cx.notify();
@@ -2252,6 +2288,8 @@ impl Render for DiffView {
             .on_action(cx.listener(Self::search_prev))
             .on_action(cx.listener(Self::next_difference))
             .on_action(cx.listener(Self::prev_difference))
+            .on_action(cx.listener(Self::next_unsaved_change))
+            .on_action(cx.listener(Self::prev_unsaved_change))
             .on_action(cx.listener(Self::toggle_sync_scroll))
             .on_action(cx.listener(Self::on_action_swap_diff))
             .on_action(cx.listener(Self::on_action_refresh_diff))

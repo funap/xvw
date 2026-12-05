@@ -647,6 +647,18 @@ pub struct ExportIntelHex;
 #[derive(Clone, PartialEq, Action)]
 pub struct ExportRawBinary;
 
+/// Navigates to the next unsaved byte change in the active document.
+#[derive(Clone, PartialEq, Action)]
+pub struct NextUnsavedChange;
+
+/// Navigates to the previous unsaved byte change in the active document.
+#[derive(Clone, PartialEq, Action)]
+pub struct PrevUnsavedChange;
+
+/// Toggles display of git-diff style unsaved change markers.
+#[derive(Clone, PartialEq, Action)]
+pub struct ToggleUnsavedChangeMarkers;
+
 #[cfg(test)]
 mod tests {
     use super::OpenFile;
