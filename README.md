@@ -42,6 +42,8 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
   Memory-mapped I/O (`memmap2`) allows gigabyte-sized files and disk dumps to open immediately with negligible RAM usage and zero lag.
 - 🧬 **Interactive Kaitai Struct Parsing**  
   Load `.ksy` format definitions at runtime to dissect complex binary formats (ZIP, ELF, Mach-O, PNG, etc.) with structured tree navigation, inline color highlights, and parsed values.
+- 📡 **Protocol Buffers (Protobuf) Structure Analysis**  
+  Switch to **Protobuf** mode in the Structure panel to decode raw wire streams from any start offset (or cursor/selection range) with interactive per-field type selection (`int`/`sint`/`uint`/`bool`/`fixed`/`float`/`string`/`bytes`/`message`/`packed`). Load `.proto` schemas (with transitive `import` and built-in Well-Known Types) to automatically populate field names, types, root messages, and enum labels.
 - ✂️ **Custom Logical Line Breaks**  
   Hit `Enter` anywhere to break lines at natural packet or record boundaries instead of being locked into a rigid 16-byte grid. Press `Enter` again at the start of a line to revert the break, or `Shift+Enter` to remove all custom breaks in the selected range. Press `Cmd+J` / `Ctrl+J` to join lines back.
 - 🔍 **Real-Time Data Inspector**  
@@ -67,8 +69,8 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
 
 ## 📸 Feature Showcase
 
-### 🧬 Kaitai Struct Binary Analysis
-Load format definitions on the fly to inspect fields, offsets, and nested data structures directly mapped over raw bytes.
+### 🧬 Kaitai Struct & Protocol Buffers Binary Analysis
+Load Kaitai Struct (`.ksy`) definitions on the fly or decode Protocol Buffers wire streams (with optional `.proto` schemas) to inspect fields, offsets, enum labels, and nested data structures directly mapped over raw bytes.
 
 <p align="center">
   <img src="docs/images/structure.png" alt="Kaitai Struct Parsing" width="850" style="border-radius: 6px;" />

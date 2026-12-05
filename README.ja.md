@@ -42,6 +42,8 @@ Zed の GPUI で構築された、クロスプラットフォーム対応のバ�
   メモリマップドI/O（`memmap2`）により、ギガバイト単位のファイルやディスクダンプでも極小のメモリ消費とゼロ遅延で瞬時にロード可能。
 - 🧬 **インタラクティブなKaitai Struct構造解析**  
   `.ksy` フォーマット定義の動的読み込みにより、複雑なバイナリ形式（ZIP、ELF、Mach-O、PNGなど）を構造化ツリーナビゲーション、インラインカラーハイライト、解析値表示で分析可能。
+- 📡 **Protocol Buffers（Protobuf）構造解析**  
+  Structureパネルの **Protobuf** モードで、任意の開始オフセット（カーソル位置や選択範囲の取り込みにも対応）からWireフォーマットを解析可能。`.proto` 読み込み前は各フィールドの型（`int` / `sint` / `uint` / `bool` / `fixed` / `float` / `string` / `bytes` / `message` / `packed` 等）を解析結果から選択してデコードでき、`.proto` スキーマ（`import` および組み込みWell-Known Types対応）を読み込むとフィールド名・型・ルートメッセージ切替・Enumの文字列ラベルを自動反映。
 - ✂️ **カスタム論理改行**  
   固定された16バイトグリッドに縛られず、任意の場所で `Enter` によるパケットやレコード境界での改行に対応。行頭で再度 `Enter` を押すと改行を元に戻し、`Shift+Enter` で選択範囲内のカスタム改行を一括で解除可能（`Cmd+J` / `Ctrl+J` での行結合も可能）。
 - 🔍 **リアルタイムデータインスペクタ**  
@@ -67,8 +69,8 @@ Zed の GPUI で構築された、クロスプラットフォーム対応のバ�
 
 ## 📸 機能紹介
 
-### 🧬 Kaitai Struct によるバイナリ構造解析
-フォーマット定義の動的読み込みにより、生のバイト列上にマッピングされたフィールド、オフセット、ネストしたデータ構造を直接検査可能。
+### 🧬 Kaitai Struct / Protocol Buffers によるバイナリ構造解析
+Kaitai Struct（`.ksy`）フォーマット定義の動的読み込みや、Protocol Buffers の Wire 解析（任意の `.proto` スキーマ適用対応）により、生のバイト列上にマッピングされたフィールド、オフセット、Enumラベル、ネストしたデータ構造を直接検査可能。
 
 <p align="center">
   <img src="docs/images/structure.png" alt="Kaitai Struct 構造解析" width="850" style="border-radius: 6px;" />
