@@ -194,7 +194,7 @@ impl CompressionPanel {
 
     /// Selects the active compression algorithm before scanning, preserving per-(editor, algorithm) cached results.
     pub fn set_algorithm(&mut self, algorithm: CompressionAlgorithm, cx: &mut Context<Self>) {
-        if self.algorithm == algorithm || self.is_scanning || self.is_decompressing {
+        if !algorithm.supports_scan() || self.algorithm == algorithm || self.is_scanning || self.is_decompressing {
             return;
         }
         self.cache_current_state();
@@ -663,10 +663,12 @@ impl CompressionPanel {
             .bg(theme.muted)
             .items_center()
             .gap_0p5()
-            .children(CompressionAlgorithm::ALL.into_iter().map(|algo| {
+            .children(CompressionAlgorithm::SCANNABLE.into_iter().map(|algo| {
                 let is_active = self.algorithm == algo;
                 let pill_id = match algo {
                     CompressionAlgorithm::Zlib => "seg_algo_zlib",
+                    CompressionAlgorithm::Gzip => "seg_algo_gzip",
+                    CompressionAlgorithm::RawDeflate => "seg_algo_deflate",
                     CompressionAlgorithm::Zstd => "seg_algo_zstd",
                 };
                 let tooltip_text = algo.description();

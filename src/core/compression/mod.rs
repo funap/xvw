@@ -1,7 +1,11 @@
+pub mod deflate;
+pub mod gzip;
 pub mod zlib;
 pub mod zstd;
 
 use crate::core::format::HexCase;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::fmt::{self, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -19,22 +23,36 @@ pub(crate) const CANCEL_CHECK_INTERVAL_MASK: usize = 0x0FFF;
 const STREAM_TEXT_PREVIEW_CHARS: usize = 48;
 const STREAM_HEX_PREVIEW_BYTES: usize = 16;
 
-/// Supported compression algorithms for embedded stream scanning and decompression.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// Supported compression algorithms for embedded stream scanning and selection decompression.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum CompressionAlgorithm {
     #[default]
     Zlib,
+    Gzip,
+    RawDeflate,
     Zstd,
 }
 
 impl CompressionAlgorithm {
     /// All supported compression algorithms in UI presentation order.
-    pub const ALL: [Self; 2] = [Self::Zlib, Self::Zstd];
+    #[allow(dead_code)]
+    pub const ALL: [Self; 4] = [Self::Zlib, Self::Gzip, Self::RawDeflate, Self::Zstd];
+
+    /// Compression algorithms supported by the embedded stream scanner panel.
+    pub const SCANNABLE: [Self; 2] = [Self::Zlib, Self::Zstd];
+
+    /// Returns `true` if `CompressionPanel` supports embedded stream scanning for this algorithm.
+    pub const fn supports_scan(self) -> bool {
+        matches!(self, Self::Zlib | Self::Zstd)
+    }
 
     /// Display label for UI controls and headings.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Zlib => "Zlib",
+            Self::Gzip => "Gzip",
+            Self::RawDeflate => "Raw Deflate",
             Self::Zstd => "Zstd",
         }
     }
@@ -43,6 +61,8 @@ impl CompressionAlgorithm {
     pub const fn tag(self) -> &'static str {
         match self {
             Self::Zlib => "zlib",
+            Self::Gzip => "gzip",
+            Self::RawDeflate => "deflate",
             Self::Zstd => "zstd",
         }
     }
@@ -51,6 +71,8 @@ impl CompressionAlgorithm {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Zlib => "RFC 1950 zlib / Deflate streams",
+            Self::Gzip => "RFC 1952 Gzip streams",
+            Self::RawDeflate => "RFC 1951 raw Deflate streams",
             Self::Zstd => "RFC 8878 Zstandard frames",
         }
     }
@@ -59,6 +81,8 @@ impl CompressionAlgorithm {
     pub const fn scanning_hint(self) -> &'static str {
         match self {
             Self::Zlib => "Searching for valid zlib headers and compressed payloads",
+            Self::Gzip => "Decompresses RFC 1952 gzip byte selections",
+            Self::RawDeflate => "Decompresses RFC 1951 raw deflate byte selections",
             Self::Zstd => "Searching for valid zstd frames and compressed payloads",
         }
     }
@@ -94,6 +118,7 @@ impl fmt::Display for CompressionError {
             Self::PresetDictionaryUnsupported { algorithm } => match algorithm {
                 CompressionAlgorithm::Zlib => write!(f, "Zlib streams with a preset dictionary (FDICT=1) are not supported"),
                 CompressionAlgorithm::Zstd => write!(f, "Zstd streams requiring a preset dictionary are not supported"),
+                other => write!(f, "{} streams requiring a preset dictionary are not supported", other.label()),
             },
             Self::DecompressionFailed { algorithm, message } => write!(f, "{} decompression error: {message}", algorithm.label()),
             Self::OutputLimitExceeded { max_bytes } => write!(f, "Decompressed data exceeds maximum buffer limit of {max_bytes} bytes"),
@@ -194,6 +219,11 @@ pub fn find_compressed_streams_segmented(
     match algorithm {
         CompressionAlgorithm::Zlib => zlib::find_zlib_streams_segmented(data, ranges, max_results, cancel),
         CompressionAlgorithm::Zstd => zstd::find_zstd_streams_segmented(data, ranges, max_results, cancel),
+        CompressionAlgorithm::Gzip | CompressionAlgorithm::RawDeflate => CompressionScanResult {
+            matches: Vec::new(),
+            is_truncated: false,
+            cancelled: false,
+        },
     }
 }
 
@@ -220,6 +250,8 @@ pub fn decompress_stream_at_cancellable(
 ) -> Result<Vec<u8>, CompressionError> {
     match algorithm {
         CompressionAlgorithm::Zlib => zlib::decompress_zlib_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
+        CompressionAlgorithm::Gzip => gzip::decompress_gzip_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
+        CompressionAlgorithm::RawDeflate => deflate::decompress_raw_deflate_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
         CompressionAlgorithm::Zstd => zstd::decompress_zstd_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
     }
 }
@@ -350,16 +382,38 @@ mod tests {
 
     #[test]
     fn algorithm_metadata_and_error_display_are_well_formed() {
-        assert_eq!(CompressionAlgorithm::ALL, [CompressionAlgorithm::Zlib, CompressionAlgorithm::Zstd]);
+        assert_eq!(
+            CompressionAlgorithm::ALL,
+            [
+                CompressionAlgorithm::Zlib,
+                CompressionAlgorithm::Gzip,
+                CompressionAlgorithm::RawDeflate,
+                CompressionAlgorithm::Zstd,
+            ]
+        );
+        assert_eq!(CompressionAlgorithm::SCANNABLE, [CompressionAlgorithm::Zlib, CompressionAlgorithm::Zstd]);
+        assert!(CompressionAlgorithm::Zlib.supports_scan());
+        assert!(CompressionAlgorithm::Zstd.supports_scan());
+        assert!(!CompressionAlgorithm::Gzip.supports_scan());
+        assert!(!CompressionAlgorithm::RawDeflate.supports_scan());
+
         assert_eq!(CompressionAlgorithm::default(), CompressionAlgorithm::Zlib);
         assert_eq!(CompressionAlgorithm::Zlib.label(), "Zlib");
         assert_eq!(CompressionAlgorithm::Zlib.tag(), "zlib");
+        assert_eq!(CompressionAlgorithm::Gzip.label(), "Gzip");
+        assert_eq!(CompressionAlgorithm::Gzip.tag(), "gzip");
+        assert_eq!(CompressionAlgorithm::RawDeflate.label(), "Raw Deflate");
+        assert_eq!(CompressionAlgorithm::RawDeflate.tag(), "deflate");
         assert_eq!(CompressionAlgorithm::Zstd.label(), "Zstd");
         assert_eq!(CompressionAlgorithm::Zstd.tag(), "zstd");
-        assert!(!CompressionAlgorithm::Zlib.description().is_empty());
-        assert!(!CompressionAlgorithm::Zstd.description().is_empty());
-        assert!(!CompressionAlgorithm::Zlib.scanning_hint().is_empty());
-        assert!(!CompressionAlgorithm::Zstd.scanning_hint().is_empty());
+
+        for algo in CompressionAlgorithm::ALL {
+            assert!(!algo.description().is_empty());
+            assert!(!algo.scanning_hint().is_empty());
+            let json = serde_json::to_string(&algo).expect("serialize CompressionAlgorithm");
+            let parsed: CompressionAlgorithm = serde_json::from_str(&json).expect("deserialize CompressionAlgorithm");
+            assert_eq!(parsed, algo);
+        }
 
         assert_eq!(
             CompressionError::PresetDictionaryUnsupported {
@@ -409,6 +463,15 @@ mod tests {
         });
         assert_eq!(next_zlib, PathBuf::from("/tmp/firmware_zlib_0x1040_3.bin"));
 
+        let next_gzip = build_decompressed_document_path_with(CompressionAlgorithm::Gzip, Path::new("/tmp/firmware.bin"), 0x1040, HexCase::Lower, |_| false);
+        assert_eq!(next_gzip, PathBuf::from("/tmp/firmware_gzip_0x1040.bin"));
+
+        let next_deflate =
+            build_decompressed_document_path_with(CompressionAlgorithm::RawDeflate, Path::new("/tmp/firmware.bin"), 0x1040, HexCase::Lower, |_| {
+                false
+            });
+        assert_eq!(next_deflate, PathBuf::from("/tmp/firmware_deflate_0x1040.bin"));
+
         let next_zstd = build_decompressed_document_path_with(CompressionAlgorithm::Zstd, Path::new("/tmp/firmware.bin"), 0x1040, HexCase::Lower, |_| false);
         assert_eq!(next_zstd, PathBuf::from("/tmp/firmware_zstd_0x1040.bin"));
 
@@ -418,13 +481,22 @@ mod tests {
         let empty_zlib = build_decompressed_document_path_with(CompressionAlgorithm::Zlib, Path::new(""), 0, HexCase::Lower, |_| false);
         assert_eq!(empty_zlib, PathBuf::from("zlib_0x0.bin"));
 
+        let empty_gzip = build_decompressed_document_path_with(CompressionAlgorithm::Gzip, Path::new(""), 0, HexCase::Lower, |_| false);
+        assert_eq!(empty_gzip, PathBuf::from("gzip_0x0.bin"));
+
+        let empty_deflate = build_decompressed_document_path_with(CompressionAlgorithm::RawDeflate, Path::new(""), 0, HexCase::Lower, |_| false);
+        assert_eq!(empty_deflate, PathBuf::from("deflate_0x0.bin"));
+
         let empty_zstd = build_decompressed_document_path_with(CompressionAlgorithm::Zstd, Path::new(""), 0, HexCase::Lower, |_| false);
         assert_eq!(empty_zstd, PathBuf::from("zstd_0x0.bin"));
     }
 
     #[test]
-    fn dispatches_scan_and_decompress_for_both_algorithms() {
-        use flate2::{Compression, write::ZlibEncoder};
+    fn dispatches_scan_and_decompress_for_all_algorithms() {
+        use flate2::{
+            Compression,
+            write::{DeflateEncoder, GzEncoder, ZlibEncoder},
+        };
         use std::io::Write as _;
 
         let zlib_payload = b"dispatched zlib payload";
@@ -432,12 +504,26 @@ mod tests {
         encoder.write_all(zlib_payload).unwrap();
         let zlib_bytes = encoder.finish().unwrap();
 
+        let gzip_payload = b"dispatched gzip payload";
+        let mut gz_encoder = GzEncoder::new(Vec::new(), Compression::default());
+        gz_encoder.write_all(gzip_payload).unwrap();
+        let gzip_bytes = gz_encoder.finish().unwrap();
+
+        let deflate_payload = b"dispatched raw deflate payload";
+        let mut deflate_encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        deflate_encoder.write_all(deflate_payload).unwrap();
+        let deflate_bytes = deflate_encoder.finish().unwrap();
+
         let zstd_payload = b"dispatched zstd payload";
         let zstd_bytes = ::zstd::encode_all(&zstd_payload[..], 3).unwrap();
 
         let mut blob = Vec::new();
         let zlib_off = blob.len();
         blob.extend_from_slice(&zlib_bytes);
+        let gzip_off = blob.len();
+        blob.extend_from_slice(&gzip_bytes);
+        let deflate_off = blob.len();
+        blob.extend_from_slice(&deflate_bytes);
         let zstd_off = blob.len();
         blob.extend_from_slice(&zstd_bytes);
 
@@ -446,6 +532,18 @@ mod tests {
         assert_eq!(zlib_matches[0].algorithm, CompressionAlgorithm::Zlib);
         assert_eq!(zlib_matches[0].offset, zlib_off);
         assert_eq!(decompress_stream_at(CompressionAlgorithm::Zlib, &blob, zlib_off, None).unwrap(), zlib_payload);
+
+        assert!(find_compressed_streams(CompressionAlgorithm::Gzip, &blob).is_empty());
+        assert_eq!(
+            decompress_stream_at(CompressionAlgorithm::Gzip, &blob, gzip_off, Some(gzip_bytes.len())).unwrap(),
+            gzip_payload
+        );
+
+        assert!(find_compressed_streams(CompressionAlgorithm::RawDeflate, &blob).is_empty());
+        assert_eq!(
+            decompress_stream_at(CompressionAlgorithm::RawDeflate, &blob, deflate_off, Some(deflate_bytes.len())).unwrap(),
+            deflate_payload
+        );
 
         let zstd_matches = find_compressed_streams(CompressionAlgorithm::Zstd, &blob);
         assert_eq!(zstd_matches.len(), 1);
