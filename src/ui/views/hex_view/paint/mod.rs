@@ -1,3 +1,4 @@
+mod changes;
 mod color;
 mod description;
 mod glyphs;
@@ -9,8 +10,10 @@ mod scrollbar;
 mod tests;
 
 #[cfg(test)]
+pub use changes::{compute_ascii_row_change_markers, compute_hex_row_change_markers, gutter_bar_bounds};
+#[cfg(test)]
 pub use color::highlight_color_for_range;
-pub use color::selection_background_color;
+pub use color::{UnsavedChangeColors, selection_background_color};
 #[cfg(test)]
 pub use description::resolve_structure_row_flags;
 pub use description::{CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, calculate_description_indent_level};

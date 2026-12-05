@@ -1474,6 +1474,11 @@ impl Render for HexView {
                             theme_fg: theme_colors.fg_color,
                         });
 
+                        let show_unsaved_change_markers = cx
+                            .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                            .map(|s| s.0)
+                            .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
+
                         for (k, row_idx) in (top_row..end_row).enumerate() {
                             let row_y = bounds.top() + px((k + top_overscroll_rows) as f32 * row_height);
                             if row_y >= bounds.bottom() {
@@ -1542,6 +1547,7 @@ impl Render for HexView {
                                     active_leaf_field,
                                     has_folded_bookmarks,
                                     has_address_gaps,
+                                    show_unsaved_change_markers,
                                     theme_colors: &theme_colors,
                                     row_cache: &mut cache_borrow,
                                     scratch: &mut scratch_borrow,

@@ -124,6 +124,7 @@ pub struct RowPaintParams<'a> {
     pub active_leaf_field: Option<&'a IndexedField>,
     pub has_folded_bookmarks: bool,
     pub has_address_gaps: bool,
+    pub show_unsaved_change_markers: bool,
     pub theme_colors: &'a RowThemeColors,
     pub row_cache: &'a mut RowRenderCache,
     pub scratch: &'a mut PaintRowScratch,
@@ -619,6 +620,11 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
             window,
             cx,
         );
+        if params.show_unsaved_change_markers
+            && let Some(kind) = params.doc.unsaved_changes().row_gutter_kind(offset, fold_end, fold_end == total_size)
+        {
+            super::changes::paint_unsaved_gutter_bar(params.bounds, row_height, kind, params.theme_colors.unsaved_colors, window);
+        }
         return;
     }
 
@@ -687,6 +693,16 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
     if is_cursor_row && !is_structure_header_row && !is_collapsed_struct_row && active_row_bg.a > 0.0 {
         let row_fill_width = (params.bounds.size.width - px(VERTICAL_SCROLLBAR_WIDTH)).max(px(0.0));
         window.paint_quad(fill(Bounds::new(params.bounds.origin, size(row_fill_width, line_height)), active_row_bg));
+    }
+
+    let unsaved_changes = params.doc.unsaved_changes();
+    let include_end_deletion = (total_size == 0 && params.row_idx == 0) || (chunk_len > 0 && next_offset == total_size);
+    let show_unsaved = params.show_unsaved_change_markers && !unsaved_changes.is_empty();
+    if show_unsaved
+        && !is_structure_header_row
+        && let Some(gutter_kind) = unsaved_changes.row_gutter_kind(offset, next_offset, include_end_deletion)
+    {
+        super::changes::paint_unsaved_gutter_bar(params.bounds, row_height, gutter_kind, params.theme_colors.unsaved_colors, window);
     }
 
     // 1. Draw Left Columns (Address OR Offset)
@@ -1011,6 +1027,29 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                 }
             }
 
+            // 2c-2. Unsaved change byte underlines and deletion boundary ticks
+            if show_unsaved && !is_structure_header_row && !is_collapsed_struct_row {
+                let markers = super::changes::compute_hex_row_change_markers(
+                    unsaved_changes,
+                    &hex_source_ref.groups,
+                    offset,
+                    next_offset,
+                    include_end_deletion,
+                    params.radix,
+                    params.group_size,
+                    params.is_big_endian,
+                    text_origin_x,
+                    params.hex_cell_width,
+                );
+                let unsaved_colors = params.theme_colors.unsaved_colors;
+                for (ul_x, ul_w, kind) in markers.underlines {
+                    super::changes::paint_byte_underline(window, ul_x, ul_w, params.bounds.top(), row_height, unsaved_colors.color_for(kind));
+                }
+                for del_x in markers.deletions {
+                    super::changes::paint_hex_deletion_marker(window, del_x, text_origin_x, params.bounds.top(), row_height, unsaved_colors.deleted);
+                }
+            }
+
             // 2d. Cursor Pass (only evaluated on the cursor row)
             if is_cursor_row && !params.insert_mode && pending_byte_char_start.is_none() {
                 let cursor_border_color = if params.is_focused { caret_color } else { darken_cursor_color(muted_color) };
@@ -1209,8 +1248,13 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
         }
     }
 
-    // 3. ASCII Column (when ASCII view is enabled and row has bytes or holds the EOF cursor)
-    if params.show_ascii && (chunk_len > 0 || (is_cursor_row && is_eof_on_this_row)) && !is_structure_header_row && !is_collapsed_struct_row {
+    // 3. ASCII Column (when ASCII view is enabled and row has bytes, holds the EOF cursor, or has an empty-file deletion marker)
+    let has_empty_file_deletion = show_unsaved && total_size == 0 && include_end_deletion && unsaved_changes.deletion_at(offset).is_some();
+    if params.show_ascii
+        && (chunk_len > 0 || (is_cursor_row && is_eof_on_this_row) || has_empty_file_deletion)
+        && !is_structure_header_row
+        && !is_collapsed_struct_row
+    {
         let ascii_mask_bounds = clip_column_mask(
             scrollable_mask_bounds,
             Bounds::new(point(ascii_start_x, params.bounds.top()), size(px(ascii_width), line_height)),
@@ -1280,6 +1324,32 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                         size(px((sel_end_j - sel_start_j) as f32 * ascii_cell_width), px(row_height - 2.0)),
                     );
                     window.paint_quad(fill(sel_bounds, selection_bg));
+                }
+
+                // Unsaved change byte underlines and deletion boundary ticks in ASCII
+                if show_unsaved {
+                    let markers = super::changes::compute_ascii_row_change_markers(
+                        unsaved_changes,
+                        offset,
+                        next_offset,
+                        include_end_deletion,
+                        ascii_content_start_x,
+                        ascii_cell_width,
+                    );
+                    let unsaved_colors = params.theme_colors.unsaved_colors;
+                    for (ul_x, ul_w, kind) in markers.underlines {
+                        super::changes::paint_byte_underline(window, ul_x, ul_w, params.bounds.top(), row_height, unsaved_colors.color_for(kind));
+                    }
+                    for del_x in markers.deletions {
+                        super::changes::paint_ascii_deletion_marker(
+                            window,
+                            del_x,
+                            ascii_content_start_x,
+                            params.bounds.top(),
+                            row_height,
+                            unsaved_colors.deleted,
+                        );
+                    }
                 }
 
                 // 2. Cursor Border Pass for ASCII Column / Groups (only evaluated on the cursor row)

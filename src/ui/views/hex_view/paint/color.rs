@@ -48,6 +48,40 @@ pub fn selection_background_color(selection_color: Hsla, is_focused: bool, is_da
     selection_color.alpha(alpha)
 }
 
+/// Git-diff-style colors for modified (orange), inserted (green), and deleted (red) unsaved markers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnsavedChangeColors {
+    pub modified: Hsla,
+    pub inserted: Hsla,
+    pub deleted: Hsla,
+}
+
+impl UnsavedChangeColors {
+    pub fn from_theme(theme: &gpui_kit::component::theme::Theme) -> Self {
+        let bg = theme.background;
+        let is_dark = theme.mode.is_dark();
+        let orange_base = if is_dark {
+            hsla(28.0 / 360.0, 0.92, 0.58, 1.0)
+        } else {
+            hsla(26.0 / 360.0, 0.90, 0.44, 1.0)
+        };
+        Self {
+            modified: ensure_contrast(orange_base, bg, 3.0),
+            inserted: ensure_contrast(theme.green, bg, 3.0),
+            deleted: ensure_contrast(theme.red, bg, 3.0),
+        }
+    }
+
+    #[inline]
+    pub fn color_for(self, kind: crate::core::changes::ChangeKind) -> Hsla {
+        match kind {
+            crate::core::changes::ChangeKind::Modified => self.modified,
+            crate::core::changes::ChangeKind::Inserted => self.inserted,
+            crate::core::changes::ChangeKind::Deleted => self.deleted,
+        }
+    }
+}
+
 /// Computes the text color for a hex group item using a supplied contrast resolver.
 #[inline]
 pub(super) fn hex_item_text_color_with(
