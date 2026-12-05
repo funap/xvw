@@ -303,6 +303,22 @@ pub fn init(cx: &mut App) {
             workspace.on_action_prev_difference(&PrevDifference, window, cx);
         });
     });
+    cx.on_action::<NextUnsavedChange>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_next_unsaved_change(&NextUnsavedChange, window, cx);
+        });
+    });
+    cx.on_action::<PrevUnsavedChange>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_prev_unsaved_change(&PrevUnsavedChange, window, cx);
+        });
+    });
+    cx.on_action::<ToggleUnsavedChangeMarkers>(|_, cx| {
+        cx.update_global::<crate::core::changes::ShowUnsavedChangeMarkers, _>(|markers, _| {
+            markers.0 = !markers.0;
+        });
+        crate::settings::save_current(cx);
+    });
     cx.on_action::<ToggleSyncScroll>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_toggle_sync_scroll(&ToggleSyncScroll, window, cx);

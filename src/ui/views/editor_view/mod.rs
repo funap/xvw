@@ -14,11 +14,11 @@ use crate::actions::{
     AddCustomBreak, BookmarkBlue, BookmarkCyan, BookmarkGreen, BookmarkOrange, BookmarkPink, BookmarkPurple, BookmarkRed, BookmarkYellow, ClearAllBookmarks,
     ClearAllCustomBreaks, ClearBookmark, Copy, CopyAsBase64, CopyAsBinary, CopyAsCppArray, CopyAsEscapedString, CopyAsHexDump, CopyAsHexSpaces,
     CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, FocusHexView, GoToBeginning, GoToEnd, HideAllBookmarks, JoinLine,
-    NavigateBack, NavigateForward, Paste, Redo, RemoveCustomBreakBackward, RemoveCustomBreakForward, RemoveCustomBreaksInRange, SearchNext, SearchPrev,
-    SelectAll, SelectToBeginning, SelectToEnd, ShowAllBookmarks, ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan, ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange,
-    ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple, ShowOnlyBookmarkRed, ShowOnlyBookmarkYellow, ToggleBookmarkBlue, ToggleBookmarkCyan, ToggleBookmarkGreen,
-    ToggleBookmarkOrange, ToggleBookmarkPink, ToggleBookmarkPurple, ToggleBookmarkRed, ToggleBookmarkYellow, ToggleEditColumn, ToggleGoToAddress,
-    ToggleHideUnbookmarked, ToggleReplace, ToggleSearch, Undo, UnfoldBookmarkAtCursor,
+    NavigateBack, NavigateForward, NextUnsavedChange, Paste, PrevUnsavedChange, Redo, RemoveCustomBreakBackward, RemoveCustomBreakForward,
+    RemoveCustomBreaksInRange, SearchNext, SearchPrev, SelectAll, SelectToBeginning, SelectToEnd, ShowAllBookmarks, ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan,
+    ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange, ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple, ShowOnlyBookmarkRed, ShowOnlyBookmarkYellow,
+    ToggleBookmarkBlue, ToggleBookmarkCyan, ToggleBookmarkGreen, ToggleBookmarkOrange, ToggleBookmarkPink, ToggleBookmarkPurple, ToggleBookmarkRed,
+    ToggleBookmarkYellow, ToggleEditColumn, ToggleGoToAddress, ToggleHideUnbookmarked, ToggleReplace, ToggleSearch, Undo, UnfoldBookmarkAtCursor,
 };
 use crate::app_state::{AppState, InsertModeState};
 use crate::core::appearance::Appearance;
@@ -1238,6 +1238,40 @@ impl EditorView {
         cx.notify();
     }
 
+    pub fn next_unsaved_change(&mut self, _: &NextUnsavedChange, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.editor.update(cx, |editor: &mut Editor, cx| {
+            let offset = editor.next_unsaved_change();
+            if offset.is_some() {
+                cx.notify();
+            }
+            offset
+        });
+        if let Some(offset) = target {
+            self.hex_view.update(cx, |view, cx| {
+                view.scroll_to_byte_if_needed(offset, cx);
+                view.focus_handle(cx).focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn prev_unsaved_change(&mut self, _: &PrevUnsavedChange, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.editor.update(cx, |editor: &mut Editor, cx| {
+            let offset = editor.prev_unsaved_change();
+            if offset.is_some() {
+                cx.notify();
+            }
+            offset
+        });
+        if let Some(offset) = target {
+            self.hex_view.update(cx, |view, cx| {
+                view.scroll_to_byte_if_needed(offset, cx);
+                view.focus_handle(cx).focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
     pub fn navigate_back(&mut self, _: &NavigateBack, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.editor.update(cx, |editor: &mut Editor, cx| {
             let offset = editor.navigate_back();
@@ -1691,6 +1725,8 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::select_to_end))
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(Self::navigate_forward))
+            .on_action(cx.listener(Self::next_unsaved_change))
+            .on_action(cx.listener(Self::prev_unsaved_change))
             .on_action(cx.listener(Self::toggle_edit_column))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))

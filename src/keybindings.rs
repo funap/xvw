@@ -85,6 +85,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-left", crate::actions::NavigateBack, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("alt-right", crate::actions::NavigateForward, None),
+        // Unsaved change navigation
+        KeyBinding::new("alt-f5", crate::actions::NextUnsavedChange, None),
+        KeyBinding::new("shift-alt-f5", crate::actions::PrevUnsavedChange, None),
         // Compare / Diff
         KeyBinding::new(alt_primary_key!("d"), crate::actions::CompareOpenFiles, None),
         // Standard text input shortcuts on non-macOS platforms

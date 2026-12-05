@@ -45,6 +45,8 @@ pub struct MenuEditorState {
     pub byte_order: Option<ByteOrder>,
     pub inline_structure_view: bool,
     pub hide_unbookmarked: bool,
+    pub has_unsaved_changes: bool,
+    pub show_unsaved_change_markers: bool,
 }
 
 impl MenuEditorState {
@@ -104,6 +106,20 @@ impl MenuItemDef {
             action: Arc::new(move || Box::new(action.clone())),
             is_enabled: Some(is_enabled),
             is_checked: None,
+            os_action: None,
+        }
+    }
+
+    pub fn action_with_check<A, F>(label: impl Into<SharedString>, action: A, is_checked: F) -> Self
+    where
+        A: Action + Clone + 'static + Sync,
+        F: Fn(&MenuEditorState) -> bool + Send + Sync + 'static,
+    {
+        Self::Action {
+            label: label.into(),
+            action: Arc::new(move || Box::new(action.clone())),
+            is_enabled: None,
+            is_checked: Some(Arc::new(is_checked)),
             os_action: None,
         }
     }
@@ -321,6 +337,8 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
             ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
             ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("⇧F3"),
+            ("Go", "Next Unsaved Change") => Some("⌥F5"),
+            ("Go", "Previous Unsaved Change") => Some("⇧⌥F5"),
             ("Analysis", "Load Definition...") => Some("⇧⌘K"),
             ("Analysis", "Toggle Inline Structure View") => Some("⇧⌘V"),
             ("Analysis", "Compare Open Files...") => Some("⌥⌘D"),
@@ -409,6 +427,8 @@ pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static
             ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
             ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
             ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("Shift+F3"),
+            ("Go", "Next Unsaved Change") => Some("Alt+F5"),
+            ("Go", "Previous Unsaved Change") => Some("Shift+Alt+F5"),
             ("Analysis", "Load Definition...") => Some("Ctrl+Shift+K"),
             ("Analysis", "Toggle Inline Structure View") => Some("Ctrl+Shift+V"),
             ("Analysis", "Compare Open Files...") => Some("Alt+Ctrl+D"),
@@ -898,6 +918,10 @@ fn build_view_menu() -> MenuDef {
                     }),
                 ],
             ),
+            MenuItemDef::separator(),
+            MenuItemDef::action_with_check("Show Unsaved Change Markers", crate::actions::ToggleUnsavedChangeMarkers, |s| {
+                s.show_unsaved_change_markers
+            }),
         ],
     }
 }
@@ -919,6 +943,13 @@ fn build_go_menu() -> MenuDef {
             MenuItemDef::separator(),
             MenuItemDef::action_with_condition("Next Difference", crate::actions::NextDifference, |s| s.has_diff && s.has_diff_differences),
             MenuItemDef::action_with_condition("Previous Difference", crate::actions::PrevDifference, |s| s.has_diff && s.has_diff_differences),
+            MenuItemDef::separator(),
+            MenuItemDef::action_with_condition("Next Unsaved Change", crate::actions::NextUnsavedChange, |s| {
+                s.has_document() && s.has_unsaved_changes
+            }),
+            MenuItemDef::action_with_condition("Previous Unsaved Change", crate::actions::PrevUnsavedChange, |s| {
+                s.has_document() && s.has_unsaved_changes
+            }),
         ],
     }
 }
@@ -2171,5 +2202,106 @@ mod tests {
         let enc_items = submenu_items(&view_menu.items, "Encoding");
         assert_eq!(find_action(enc_items, "UTF-8"), (false, true, None));
         assert_eq!(find_action(enc_items, "ASCII"), (false, false, None));
+    }
+
+    #[test]
+    fn test_unsaved_change_menus_and_palette_commands() {
+        use gpui_kit::MenuItem;
+
+        let menus = application_menus();
+        let commands = super::collect_palette_commands(&menus);
+        let find_cmd = |title: &str| {
+            commands
+                .iter()
+                .find(|cmd| cmd.title == title)
+                .unwrap_or_else(|| panic!("missing command palette item: {title}"))
+        };
+
+        let toggle_markers = find_cmd("View: Show Unsaved Change Markers");
+        assert!(toggle_markers.is_executable(&MenuEditorState::default()));
+
+        let next_change = find_cmd("Go: Next Unsaved Change");
+        let prev_change = find_cmd("Go: Previous Unsaved Change");
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(next_change.shortcut.as_deref(), Some("⌥F5"));
+            assert_eq!(prev_change.shortcut.as_deref(), Some("⇧⌥F5"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(next_change.shortcut.as_deref(), Some("Alt+F5"));
+            assert_eq!(prev_change.shortcut.as_deref(), Some("Shift+Alt+F5"));
+        }
+
+        let no_doc = MenuEditorState::default();
+        let clean_doc = MenuEditorState {
+            has_doc: true,
+            has_unsaved_changes: false,
+            ..Default::default()
+        };
+        let dirty_doc = MenuEditorState {
+            has_doc: true,
+            has_unsaved_changes: true,
+            ..Default::default()
+        };
+        let dirty_diff = MenuEditorState {
+            has_diff: true,
+            has_unsaved_changes: true,
+            ..Default::default()
+        };
+
+        assert!(!next_change.is_executable(&no_doc));
+        assert!(!next_change.is_executable(&clean_doc));
+        assert!(next_change.is_executable(&dirty_doc));
+        assert!(next_change.is_executable(&dirty_diff));
+        assert!(!prev_change.is_executable(&no_doc));
+        assert!(!prev_change.is_executable(&clean_doc));
+        assert!(prev_change.is_executable(&dirty_doc));
+        assert!(prev_change.is_executable(&dirty_diff));
+
+        let find_action = |items: &[MenuItem], name: &str| -> (bool, bool) {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MenuItem::Action {
+                        name: item_name,
+                        disabled,
+                        checked,
+                        ..
+                    } if item_name.as_ref() == name => Some((*disabled, *checked)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing menu item {name}"))
+        };
+
+        let menus_checked = super::build_native_menus(
+            &MenuEditorState {
+                has_doc: true,
+                has_unsaved_changes: true,
+                show_unsaved_change_markers: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let view_checked = menus_checked.iter().find(|m| m.name.as_ref() == "View").expect("View menu");
+        let go_enabled = menus_checked.iter().find(|m| m.name.as_ref() == "Go").expect("Go menu");
+        assert_eq!(find_action(&view_checked.items, "Show Unsaved Change Markers"), (false, true));
+        assert_eq!(find_action(&go_enabled.items, "Next Unsaved Change"), (false, false));
+        assert_eq!(find_action(&go_enabled.items, "Previous Unsaved Change"), (false, false));
+
+        let menus_unchecked = super::build_native_menus(
+            &MenuEditorState {
+                has_doc: true,
+                has_unsaved_changes: false,
+                show_unsaved_change_markers: false,
+                ..Default::default()
+            },
+            false,
+        );
+        let view_unchecked = menus_unchecked.iter().find(|m| m.name.as_ref() == "View").expect("View menu");
+        let go_disabled = menus_unchecked.iter().find(|m| m.name.as_ref() == "Go").expect("Go menu");
+        assert_eq!(find_action(&view_unchecked.items, "Show Unsaved Change Markers"), (false, false));
+        assert_eq!(find_action(&go_disabled.items, "Next Unsaved Change"), (true, false));
+        assert_eq!(find_action(&go_disabled.items, "Previous Unsaved Change"), (true, false));
     }
 }

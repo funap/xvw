@@ -124,6 +124,7 @@ pub struct RowPaintParams<'a> {
     pub active_leaf_field: Option<&'a IndexedField>,
     pub has_folded_bookmarks: bool,
     pub has_address_gaps: bool,
+    pub show_unsaved_change_markers: bool,
     pub theme_colors: &'a RowThemeColors,
     pub row_cache: &'a mut RowRenderCache,
     pub scratch: &'a mut PaintRowScratch,
@@ -619,6 +620,11 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
             window,
             cx,
         );
+        if params.show_unsaved_change_markers
+            && let Some(kind) = params.doc.unsaved_changes().row_gutter_kind(offset, fold_end, fold_end == total_size)
+        {
+            super::changes::paint_unsaved_gutter_bar(params.bounds, row_height, kind, params.theme_colors.unsaved_colors, window);
+        }
         return;
     }
 
@@ -682,18 +688,21 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
     let (is_structure_header_row, is_collapsed_struct_row) = cached
         .structure_fields
         .map_or((false, false), |sf| (sf.is_structure_header_row, sf.is_collapsed_struct_row));
-    let row_active_underline: Option<(Range<usize>, Hsla)> = if is_struct_mode && !is_structure_header_row && !is_collapsed_struct_row {
-        active_leaf_field
-            .filter(|af| af.offset < next_offset && af.offset + af.size > offset)
-            .map(|af| (af.offset..af.offset + af.size, af.color.map(Hsla::from).unwrap_or(desc_palette.type_name)))
-    } else {
-        None
-    };
 
     // Subtle full-row tint for the active cursor row (painted beneath text, highlights, and selections)
     if is_cursor_row && !is_structure_header_row && !is_collapsed_struct_row && active_row_bg.a > 0.0 {
         let row_fill_width = (params.bounds.size.width - px(VERTICAL_SCROLLBAR_WIDTH)).max(px(0.0));
         window.paint_quad(fill(Bounds::new(params.bounds.origin, size(row_fill_width, line_height)), active_row_bg));
+    }
+
+    let unsaved_changes = params.doc.unsaved_changes();
+    let include_end_deletion = (total_size == 0 && params.row_idx == 0) || (chunk_len > 0 && next_offset == total_size);
+    let show_unsaved = params.show_unsaved_change_markers && !unsaved_changes.is_empty();
+    if show_unsaved
+        && !is_structure_header_row
+        && let Some(gutter_kind) = unsaved_changes.row_gutter_kind(offset, next_offset, include_end_deletion)
+    {
+        super::changes::paint_unsaved_gutter_bar(params.bounds, row_height, gutter_kind, params.theme_colors.unsaved_colors, window);
     }
 
     // 1. Draw Left Columns (Address OR Offset)
@@ -971,21 +980,6 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
 
     if hex_mask_bounds.size.width > px(0.0) {
         window.with_content_mask(Some(ContentMask { bounds: hex_mask_bounds }), |window| {
-            // 2a. Structure field active underline
-            if let Some((ref af_range, field_hsla)) = row_active_underline {
-                for group in &hex_source_ref.groups {
-                    let item_start_offset = offset + group.chunk_start;
-                    if af_range.contains(&item_start_offset) {
-                        let (group_start_x, group_end_x) = hex_group_x(*group, text_origin_x, params.hex_cell_width);
-                        let underline_bounds = Bounds::new(
-                            point(group_start_x, params.bounds.top() + px(row_height - 2.0)),
-                            size(group_end_x - group_start_x, px(2.0)),
-                        );
-                        window.paint_quad(fill(underline_bounds, field_hsla));
-                    }
-                }
-            }
-
             // 2b. Coalesced highlight (bookmark) background quads
             let mut paint_hl_run = |start: usize, end: usize, color: Hsla| {
                 let start_x = hex_group_x(hex_source_ref.groups[start], text_origin_x, params.hex_cell_width).0;
@@ -1030,6 +1024,29 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                         }
                         _ => {}
                     }
+                }
+            }
+
+            // 2c-2. Unsaved change byte underlines and deletion boundary ticks
+            if show_unsaved && !is_structure_header_row && !is_collapsed_struct_row {
+                let markers = super::changes::compute_hex_row_change_markers(
+                    unsaved_changes,
+                    &hex_source_ref.groups,
+                    offset,
+                    next_offset,
+                    include_end_deletion,
+                    params.radix,
+                    params.group_size,
+                    params.is_big_endian,
+                    text_origin_x,
+                    params.hex_cell_width,
+                );
+                let unsaved_colors = params.theme_colors.unsaved_colors;
+                for (ul_x, ul_w, kind) in markers.underlines {
+                    super::changes::paint_byte_underline(window, ul_x, ul_w, params.bounds.top(), row_height, unsaved_colors.color_for(kind));
+                }
+                for del_x in markers.deletions {
+                    super::changes::paint_hex_deletion_marker(window, del_x, text_origin_x, params.bounds.top(), row_height, unsaved_colors.deleted);
                 }
             }
 
@@ -1231,8 +1248,13 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
         }
     }
 
-    // 3. ASCII Column (when ASCII view is enabled and row has bytes or holds the EOF cursor)
-    if params.show_ascii && (chunk_len > 0 || (is_cursor_row && is_eof_on_this_row)) && !is_structure_header_row && !is_collapsed_struct_row {
+    // 3. ASCII Column (when ASCII view is enabled and row has bytes, holds the EOF cursor, or has an empty-file deletion marker)
+    let has_empty_file_deletion = show_unsaved && total_size == 0 && include_end_deletion && unsaved_changes.deletion_at(offset).is_some();
+    if params.show_ascii
+        && (chunk_len > 0 || (is_cursor_row && is_eof_on_this_row) || has_empty_file_deletion)
+        && !is_structure_header_row
+        && !is_collapsed_struct_row
+    {
         let ascii_mask_bounds = clip_column_mask(
             scrollable_mask_bounds,
             Bounds::new(point(ascii_start_x, params.bounds.top()), size(px(ascii_width), line_height)),
@@ -1295,29 +1317,39 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                 }
                 hl_tracker.finish(&mut paint_ascii_hl);
 
-                // Structure field active underline in ASCII
-                if let Some((ref af_range, field_hsla)) = row_active_underline {
-                    let ul_start = af_range.start.saturating_sub(offset);
-                    let ul_end = af_range.end.saturating_sub(offset).min(chunk.len());
-                    if ul_end > ul_start {
-                        let underline_bounds = Bounds::new(
-                            point(
-                                ascii_content_start_x + px(ul_start as f32 * ascii_cell_width),
-                                params.bounds.top() + px(row_height - 2.0),
-                            ),
-                            size(px((ul_end - ul_start) as f32 * ascii_cell_width), px(2.0)),
-                        );
-                        window.paint_quad(fill(underline_bounds, field_hsla));
-                    }
-                }
-
-                // Translucent selection quad (overlaid on top of highlight & underline)
+                // Translucent selection quad (overlaid on top of highlight)
                 if sel_end_j > sel_start_j && selection_bg.a > 0.0 {
                     let sel_bounds = Bounds::new(
                         point(ascii_content_start_x + px(sel_start_j as f32 * ascii_cell_width), params.bounds.top() + px(1.0)),
                         size(px((sel_end_j - sel_start_j) as f32 * ascii_cell_width), px(row_height - 2.0)),
                     );
                     window.paint_quad(fill(sel_bounds, selection_bg));
+                }
+
+                // Unsaved change byte underlines and deletion boundary ticks in ASCII
+                if show_unsaved {
+                    let markers = super::changes::compute_ascii_row_change_markers(
+                        unsaved_changes,
+                        offset,
+                        next_offset,
+                        include_end_deletion,
+                        ascii_content_start_x,
+                        ascii_cell_width,
+                    );
+                    let unsaved_colors = params.theme_colors.unsaved_colors;
+                    for (ul_x, ul_w, kind) in markers.underlines {
+                        super::changes::paint_byte_underline(window, ul_x, ul_w, params.bounds.top(), row_height, unsaved_colors.color_for(kind));
+                    }
+                    for del_x in markers.deletions {
+                        super::changes::paint_ascii_deletion_marker(
+                            window,
+                            del_x,
+                            ascii_content_start_x,
+                            params.bounds.top(),
+                            row_height,
+                            unsaved_colors.deleted,
+                        );
+                    }
                 }
 
                 // 2. Cursor Border Pass for ASCII Column / Groups (only evaluated on the cursor row)

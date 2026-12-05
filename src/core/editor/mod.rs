@@ -769,6 +769,31 @@ impl Editor {
         Some(self.cursor.offset)
     }
 
+    /// Returns true if the underlying document currently has tracked unsaved byte changes.
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.document.read().map(|d| d.has_unsaved_changes()).unwrap_or(false)
+    }
+
+    /// Jumps to the start of the next unsaved change cluster, wrapping around.
+    pub fn next_unsaved_change(&mut self) -> Option<usize> {
+        let target = {
+            let doc = self.document.read().ok()?;
+            doc.unsaved_changes().next_change_offset(self.cursor.offset, doc.len())?
+        };
+        self.go_to_offset(target, false);
+        Some(self.cursor.offset)
+    }
+
+    /// Jumps to the start of the previous unsaved change cluster, wrapping around.
+    pub fn prev_unsaved_change(&mut self) -> Option<usize> {
+        let target = {
+            let doc = self.document.read().ok()?;
+            doc.unsaved_changes().prev_change_offset(self.cursor.offset, doc.len())?
+        };
+        self.go_to_offset(target, false);
+        Some(self.cursor.offset)
+    }
+
     pub fn page_up(&mut self, visible_rows: usize) {
         let line_map = self.line_starts();
         self.cursor.page_up(visible_rows, &line_map, self.total_size());

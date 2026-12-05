@@ -2901,3 +2901,50 @@ fn test_editor_protobuf_lifecycle_mutual_exclusion_and_start_offset_layout() {
     assert!(editor.protobuf_config().is_none());
     assert!(editor.parse_result().is_none());
 }
+
+#[test]
+fn test_editor_next_and_prev_unsaved_change_navigation_unfolds_and_records_history() {
+    use crate::core::bookmark::{BookmarkColor, BookmarkItem};
+    use crate::core::command::ReplaceRangeCommand;
+
+    let mut editor = create_editor_with_content(&[0xAA; 64]);
+    assert!(!editor.has_unsaved_changes());
+    assert_eq!(editor.next_unsaved_change(), None);
+    assert_eq!(editor.prev_unsaved_change(), None);
+
+    // Create two multi-byte change clusters: 10..14 and 40..43, plus an EOF deletion
+    assert!(editor.execute_command(Box::new(ReplaceRangeCommand::new(10, vec![0xAA; 4], vec![0x11; 4]))));
+    assert!(editor.execute_command(Box::new(ReplaceRangeCommand::new(40, vec![0xAA; 3], vec![0x22; 3]))));
+    assert!(editor.execute_command(Box::new(ReplaceRangeCommand::new(63, vec![0xAA], Vec::new()))));
+    assert!(editor.has_unsaved_changes());
+
+    // Hide a bookmark covering the second cluster (32..48) to verify auto-unfold on jump
+    editor.bookmarks_mut().add(BookmarkItem::new(32, 16, BookmarkColor::Orange, "hidden cluster"));
+    editor.bookmarks_mut().hide_color(BookmarkColor::Orange);
+    assert!(editor.is_folded(40));
+
+    editor.set_cursor_offset_exact(0);
+    // Jump 0 -> 10
+    assert_eq!(editor.next_unsaved_change(), Some(10));
+    assert_eq!(editor.cursor.offset, 10);
+
+    // Jump from inside first cluster (11) -> skips to 40 and unfolds bookmark
+    editor.set_cursor_offset_exact(11);
+    assert_eq!(editor.next_unsaved_change(), Some(40));
+    assert!(!editor.is_folded(40));
+
+    // Jump 40 -> EOF deletion target (last valid byte 62)
+    assert_eq!(editor.next_unsaved_change(), Some(62));
+
+    // Jump 62 -> wraps to 10
+    assert_eq!(editor.next_unsaved_change(), Some(10));
+
+    // Prev 10 -> wraps back to 62 -> 40 -> 10
+    assert_eq!(editor.prev_unsaved_change(), Some(62));
+    assert_eq!(editor.prev_unsaved_change(), Some(40));
+    assert_eq!(editor.prev_unsaved_change(), Some(10));
+
+    // Navigation history recorded jumps
+    assert_eq!(editor.navigate_back(), Some(40));
+    assert_eq!(editor.navigate_back(), Some(62));
+}

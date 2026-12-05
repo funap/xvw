@@ -120,6 +120,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_action_refresh_diff))
             .on_action(cx.listener(Self::on_action_next_difference))
             .on_action(cx.listener(Self::on_action_prev_difference))
+            .on_action(cx.listener(Self::on_action_next_unsaved_change))
+            .on_action(cx.listener(Self::on_action_prev_unsaved_change))
             .on_action(cx.listener(Self::on_action_toggle_sync_scroll))
             .on_action(cx.listener(Self::on_action_toggle_left_panel))
             .on_action(cx.listener(Self::on_action_open_settings))
