@@ -45,6 +45,7 @@ pub struct ProtobufFieldMeta {
 pub struct ProtobufMetadata {
     pub fields_by_tree_path: HashMap<Vec<usize>, ProtobufFieldMeta>,
     pub start_offset: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub parsed_end_offset: usize,
     pub range_end_offset: usize,
 }

@@ -340,6 +340,10 @@ pub struct ShowChecksumTab;
 #[action(namespace = app)]
 pub struct LoadStructureDefinition;
 
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = app)]
+pub struct LoadProtobufSchema;
+
 /// Loads a previously selected structure definition path.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = app)]

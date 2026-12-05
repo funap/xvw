@@ -253,6 +253,11 @@ pub fn init(cx: &mut App) {
             workspace.on_action_load_structure_definition(&LoadStructureDefinition, window, cx);
         });
     });
+    cx.on_action::<LoadProtobufSchema>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_load_protobuf_schema(&LoadProtobufSchema, window, cx);
+        });
+    });
     cx.on_action::<ToggleInlineStructureView>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_toggle_inline_structure_view(&ToggleInlineStructureView, window, cx);

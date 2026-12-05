@@ -1,7 +1,8 @@
 use super::StructTreePanel;
 use super::model::{
-    AUTOFIT_CHAR_WIDTH, AUTOFIT_WIDE_CHAR_WIDTH, StructColumn, StructValueStyle, categorize_field_value, default_yaml_file_name, estimated_text_width,
-    resolve_field_at_path, value_text,
+    AUTOFIT_CHAR_WIDTH, AUTOFIT_WIDE_CHAR_WIDTH, StructColumn, StructValueStyle, StructureMode, categorize_field_value, decode_field_number_path,
+    default_yaml_file_name, encode_field_number_path, estimated_text_width, parse_protobuf_radix_usize, parse_protobuf_range_inputs, resolve_field_at_path,
+    value_text,
 };
 use crate::core::color::RgbaColor;
 use crate::core::format::HexCase;
@@ -313,4 +314,78 @@ fn test_struct_tree_panel_event_focus_editor() {
     let pred_desc = gpui_kit::KeyBindingContextPredicate::parse("StructTreePanel > DataTable").unwrap();
     assert!(pred_desc.eval(&contexts));
     assert_eq!(pred_desc.depth_of(&contexts), Some(2));
+}
+
+#[test]
+fn test_parse_protobuf_radix_usize() {
+    assert_eq!(parse_protobuf_radix_usize("0"), Ok(0));
+    assert_eq!(parse_protobuf_radix_usize(" 42 "), Ok(42));
+    assert_eq!(parse_protobuf_radix_usize("+1_000"), Ok(1000));
+    assert_eq!(parse_protobuf_radix_usize("0x1a_ff"), Ok(0x1aff));
+    assert_eq!(parse_protobuf_radix_usize("0XFF"), Ok(0xff));
+    assert_eq!(parse_protobuf_radix_usize("$DEAD_BEEF"), Ok(0xdead_beef));
+    assert_eq!(parse_protobuf_radix_usize("0b1010_0101"), Ok(0b1010_0101));
+    assert_eq!(parse_protobuf_radix_usize("0o755"), Ok(0o755));
+    assert_eq!(parse_protobuf_radix_usize("0d256"), Ok(256));
+    assert_eq!(parse_protobuf_radix_usize("#128"), Ok(128));
+
+    assert!(parse_protobuf_radix_usize("").is_err());
+    assert!(parse_protobuf_radix_usize("   ").is_err());
+    assert!(parse_protobuf_radix_usize("-1").is_err());
+    assert!(parse_protobuf_radix_usize("0x").is_err());
+    assert!(parse_protobuf_radix_usize("$").is_err());
+    assert!(parse_protobuf_radix_usize("0b").is_err());
+    assert!(parse_protobuf_radix_usize("0o").is_err());
+    assert!(parse_protobuf_radix_usize("0d").is_err());
+    assert!(parse_protobuf_radix_usize("0xZZ").is_err());
+    assert!(parse_protobuf_radix_usize("12abc").is_err());
+}
+
+#[test]
+fn test_parse_protobuf_range_inputs() {
+    // Empty inputs default to start=0, length=None.
+    assert_eq!(parse_protobuf_range_inputs("", "", 64, Some), Ok((0, None)));
+    assert_eq!(parse_protobuf_range_inputs("  ", "\t", 0, Some), Ok((0, None)));
+
+    // Hex offset + decimal/hex length.
+    assert_eq!(parse_protobuf_range_inputs("0x10", "32", 64, Some), Ok((16, Some(32))));
+    assert_eq!(parse_protobuf_range_inputs("$08", "0x10", 64, Some), Ok((8, Some(16))));
+
+    // AddressMap translation (e.g., 0x0800_0000 base address -> buffer offset).
+    let map_addr = |addr: usize| addr.checked_sub(0x0800_0000).filter(|off| *off < 128);
+    assert_eq!(parse_protobuf_range_inputs("0x08000010", "16", 128, map_addr), Ok((16, Some(16))));
+    assert!(parse_protobuf_range_inputs("0x10", "", 128, map_addr).is_err());
+
+    // Bounds & malformed errors.
+    assert!(parse_protobuf_range_inputs("0x40", "", 64, Some).is_err());
+    assert!(parse_protobuf_range_inputs("0x01", "", 0, Some).is_err());
+    assert!(parse_protobuf_range_inputs("invalid", "", 64, Some).is_err());
+    assert!(parse_protobuf_range_inputs("0", "invalid", 64, Some).is_err());
+}
+
+#[test]
+fn test_encode_decode_field_number_path() {
+    let single = [4];
+    let encoded_single = encode_field_number_path(&single);
+    assert_eq!(encoded_single, "4");
+    assert_eq!(decode_field_number_path(&encoded_single), Some(vec![4]));
+
+    let nested = [1, 12, 300];
+    let encoded_nested = encode_field_number_path(&nested);
+    assert_eq!(encoded_nested, "1.12.300");
+    assert_eq!(decode_field_number_path(&encoded_nested), Some(vec![1, 12, 300]));
+
+    assert_eq!(encode_field_number_path(&[]), "");
+    assert_eq!(decode_field_number_path(""), None);
+    assert_eq!(decode_field_number_path("1..2"), None);
+    assert_eq!(decode_field_number_path("1.abc"), None);
+}
+
+#[test]
+fn test_structure_mode_variants() {
+    assert_eq!(StructureMode::ALL, [StructureMode::Kaitai, StructureMode::Protobuf]);
+    assert_eq!(StructureMode::Kaitai.label(), "Kaitai");
+    assert_eq!(StructureMode::Protobuf.label(), "Protobuf");
+    assert!(!StructureMode::Kaitai.description().is_empty());
+    assert!(!StructureMode::Protobuf.description().is_empty());
 }

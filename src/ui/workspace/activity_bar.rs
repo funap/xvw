@@ -33,7 +33,7 @@ pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> &'static s
         }
         Activity::Strings => "Strings",
         Activity::Compression => "Compressed Streams (Zlib / Zstd)",
-        Activity::Structure => "Structure Tree (Kaitai)",
+        Activity::Structure => "Structure Tree (Kaitai / Protobuf)",
         Activity::Inspector => "Data Inspector",
         Activity::Map => "Visual Map",
         Activity::Checksum => "Checksums & Hashes",

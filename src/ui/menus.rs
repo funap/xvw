@@ -928,9 +928,10 @@ fn build_analysis_menu() -> MenuDef {
         name: "Analysis",
         items: vec![
             MenuItemDef::submenu(
-                "Structure (Kaitai Struct)",
+                "Structure",
                 vec![
                     MenuItemDef::action_with_condition("Load Definition...", crate::actions::LoadStructureDefinition, |s| s.has_doc),
+                    MenuItemDef::action_with_condition("Load Protobuf Schema (.proto)...", crate::actions::LoadProtobufSchema, |s| s.has_doc),
                     MenuItemDef::action_with_condition("Clear Definition", crate::actions::ClearStructureDefinition, |s| s.has_doc && s.has_structure),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition_and_check(
@@ -1837,11 +1838,12 @@ mod tests {
             "View: Custom Line Breaks > Reset Custom Breaks",
             "Go: Navigate Back",
             "Go: Navigate Forward",
-            "Analysis: Structure (Kaitai Struct) > Load Definition...",
-            "Analysis: Structure (Kaitai Struct) > Clear Definition",
-            "Analysis: Structure (Kaitai Struct) > Toggle Inline Structure View",
-            "Analysis: Structure (Kaitai Struct) > Expand All",
-            "Analysis: Structure (Kaitai Struct) > Collapse All",
+            "Analysis: Structure > Load Definition...",
+            "Analysis: Structure > Load Protobuf Schema (.proto)...",
+            "Analysis: Structure > Clear Definition",
+            "Analysis: Structure > Toggle Inline Structure View",
+            "Analysis: Structure > Expand All",
+            "Analysis: Structure > Collapse All",
         ] {
             let cmd = find_cmd(title);
             assert!(cmd.is_executable(&doc_only), "{title} must be enabled for EditorView");
@@ -1981,11 +1983,12 @@ mod tests {
             has_structure_result: false,
             ..Default::default()
         };
-        assert!(find_cmd("Analysis: Structure (Kaitai Struct) > Load Definition...").is_executable(&empty_doc));
-        assert!(!find_cmd("Analysis: Structure (Kaitai Struct) > Clear Definition").is_executable(&empty_doc));
-        assert!(find_cmd("Analysis: Structure (Kaitai Struct) > Clear Definition").is_executable(&struct_def_only));
-        assert!(!find_cmd("Analysis: Structure (Kaitai Struct) > Expand All").is_executable(&struct_def_only));
-        assert!(!find_cmd("Analysis: Structure (Kaitai Struct) > Collapse All").is_executable(&struct_def_only));
+        assert!(find_cmd("Analysis: Structure > Load Definition...").is_executable(&empty_doc));
+        assert!(find_cmd("Analysis: Structure > Load Protobuf Schema (.proto)...").is_executable(&empty_doc));
+        assert!(!find_cmd("Analysis: Structure > Clear Definition").is_executable(&empty_doc));
+        assert!(find_cmd("Analysis: Structure > Clear Definition").is_executable(&struct_def_only));
+        assert!(!find_cmd("Analysis: Structure > Expand All").is_executable(&struct_def_only));
+        assert!(!find_cmd("Analysis: Structure > Collapse All").is_executable(&struct_def_only));
 
         // Compare Open Files / Compare Visible Split Panes
         assert!(!find_cmd("Analysis: Compare / Diff > Compare Open Files...").is_executable(&empty));

@@ -179,3 +179,126 @@ pub enum StructTreePanelEvent {
     NavigateTo { offset: usize, size: usize },
     FocusEditor,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StructureMode {
+    #[default]
+    Kaitai,
+    Protobuf,
+}
+
+impl StructureMode {
+    pub const ALL: [Self; 2] = [Self::Kaitai, Self::Protobuf];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Kaitai => "Kaitai",
+            Self::Protobuf => "Protobuf",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Kaitai => "Analyze binary structures using a Kaitai Struct (.ksy) definition",
+            Self::Protobuf => "Decode Protocol Buffers wire data with optional .proto schema",
+        }
+    }
+}
+
+pub(super) fn encode_field_number_path(path: &[u32]) -> String {
+    let mut out = String::new();
+    for (i, num) in path.iter().enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        out.push_str(&num.to_string());
+    }
+    out
+}
+
+pub(super) fn decode_field_number_path(raw: &str) -> Option<Vec<u32>> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let mut path = Vec::new();
+    for part in raw.split('.') {
+        let num = part.parse::<u32>().ok()?;
+        path.push(num);
+    }
+    Some(path)
+}
+
+pub(super) fn parse_protobuf_radix_usize(input: &str) -> Result<usize, String> {
+    let clean: String = input.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect();
+    if clean.is_empty() {
+        return Err("Value is empty".to_string());
+    }
+    if clean.starts_with('-') {
+        return Err("Value cannot be negative".to_string());
+    }
+    let clean = clean.strip_prefix('+').unwrap_or(&clean);
+    let lower = clean.to_ascii_lowercase();
+
+    if let Some(rest) = lower.strip_prefix("0x") {
+        if rest.is_empty() {
+            return Err("Missing digits after 0x".to_string());
+        }
+        return usize::from_str_radix(rest, 16).map_err(|_| format!("Invalid hex value '{clean}'"));
+    }
+    if let Some(rest) = lower.strip_prefix('$') {
+        if rest.is_empty() {
+            return Err("Missing digits after $".to_string());
+        }
+        return usize::from_str_radix(rest, 16).map_err(|_| format!("Invalid hex value '{clean}'"));
+    }
+    if let Some(rest) = lower.strip_prefix("0b") {
+        if rest.is_empty() {
+            return Err("Missing digits after 0b".to_string());
+        }
+        return usize::from_str_radix(rest, 2).map_err(|_| format!("Invalid binary value '{clean}'"));
+    }
+    if let Some(rest) = lower.strip_prefix("0o") {
+        if rest.is_empty() {
+            return Err("Missing digits after 0o".to_string());
+        }
+        return usize::from_str_radix(rest, 8).map_err(|_| format!("Invalid octal value '{clean}'"));
+    }
+    if let Some(rest) = lower.strip_prefix("0d").or_else(|| lower.strip_prefix('#')) {
+        if rest.is_empty() {
+            return Err("Missing digits after decimal prefix".to_string());
+        }
+        return rest.parse::<usize>().map_err(|_| format!("Invalid decimal value '{clean}'"));
+    }
+
+    clean.parse::<usize>().map_err(|_| format!("Invalid number '{clean}'"))
+}
+
+pub(super) fn parse_protobuf_range_inputs(
+    offset_str: &str,
+    length_str: &str,
+    doc_len: usize,
+    address_to_offset: impl Fn(usize) -> Option<usize>,
+) -> Result<(usize, Option<usize>), String> {
+    let start_offset = if offset_str.trim().is_empty() {
+        0
+    } else {
+        let addr = parse_protobuf_radix_usize(offset_str).map_err(|e| format!("Start offset: {e}"))?;
+        address_to_offset(addr).ok_or_else(|| format!("Address 0x{addr:X} is unmapped or out of bounds"))?
+    };
+
+    if doc_len > 0 && start_offset >= doc_len {
+        return Err(format!("Start offset 0x{start_offset:X} is past end of file (0x{doc_len:X})"));
+    }
+    if doc_len == 0 && start_offset > 0 {
+        return Err(format!("Start offset 0x{start_offset:X} exceeds empty file"));
+    }
+
+    let length = if length_str.trim().is_empty() {
+        None
+    } else {
+        let len = parse_protobuf_radix_usize(length_str).map_err(|e| format!("Length: {e}"))?;
+        Some(len)
+    };
+
+    Ok((start_offset, length))
+}

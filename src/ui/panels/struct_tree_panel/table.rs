@@ -1,18 +1,20 @@
 use super::model::{
     AUTOFIT_HORIZONTAL_PADDING, AUTOFIT_MAX_WIDTH, AUTOFIT_MIN_WIDTH, COLUMN_GAP, FlattenedField, StructColumn, StructValueStyle, TREE_INDENT_WIDTH,
-    TREE_INDICATOR_WIDTH, categorize_field_value, estimated_text_width, resolve_field_at_path, value_text,
+    TREE_INDICATOR_WIDTH, categorize_field_value, encode_field_number_path, estimated_text_width, resolve_field_at_path, value_text,
 };
-use super::{CopyFieldName, CopyFieldOffset, CopyFieldValue, StructTreePanel};
+use super::{CopyFieldName, CopyFieldOffset, CopyFieldValue, ResetProtobufFieldType, SetProtobufFieldType, StructTreePanel};
 use crate::core::appearance::Appearance;
 use crate::core::format::format_with_commas;
 use crate::core::radix::{DisplayRadix, HexCase};
+use crate::core::structure::protobuf::decoder::ProtobufFieldMeta;
+use crate::core::structure::protobuf::wire::{PackedElementType, ProtobufDecodeType, WireType};
 use crate::core::structure::{ParseResult, ParsedField};
 use crate::ui::icon::IconName;
 use crate::ui::views::hex_view::paint::DescriptionPalette;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
-use gpui_kit::component::{StyledExt as _, h_flex};
+use gpui_kit::component::{Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -32,6 +34,67 @@ impl StructTreeTableDelegate {
     fn field_at_path<'a>(&'a self, path: &[usize]) -> Option<&'a ParsedField> {
         resolve_field_at_path(&self.parse_result, path)
     }
+
+    fn protobuf_field_meta(&self, path: &[usize]) -> Option<&ProtobufFieldMeta> {
+        self.parse_result
+            .as_ref()
+            .and_then(|res| res.protobuf_meta.as_ref())
+            .and_then(|meta| meta.fields_by_tree_path.get(path))
+            .filter(|meta| !meta.is_packed_element && meta.wire_type != WireType::SGroup)
+    }
+}
+
+fn build_decode_type_menu(
+    menu: PopupMenu,
+    meta: &ProtobufFieldMeta,
+    context_focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let path_key = encode_field_number_path(&meta.field_number_path);
+    let mut menu = menu.action_context(context_focus.clone());
+
+    for opt in ProtobufDecodeType::options_for_wire(meta.wire_type) {
+        let is_checked = meta.active_decode_type == *opt;
+        menu = menu.menu_with_check(
+            opt.label(),
+            is_checked,
+            Box::new(SetProtobufFieldType {
+                field_number_path: path_key.clone(),
+                decode_type: opt.action_key().to_string(),
+            }),
+        );
+    }
+
+    if meta.wire_type == WireType::Len {
+        let active = meta.active_decode_type;
+        let path_for_sub = path_key.clone();
+        let context_focus_sub = context_focus;
+        menu = menu.separator().submenu("Packed Repeated", window, cx, move |sub, _window, _cx| {
+            let mut sub = sub.action_context(context_focus_sub.clone());
+            for elem in PackedElementType::ALL {
+                let is_checked = active == ProtobufDecodeType::Packed(elem);
+                sub = sub.menu_with_check(
+                    elem.packed_label(),
+                    is_checked,
+                    Box::new(SetProtobufFieldType {
+                        field_number_path: path_for_sub.clone(),
+                        decode_type: elem.action_key().to_string(),
+                    }),
+                );
+            }
+            sub
+        });
+    }
+
+    if meta.is_overridden {
+        let reset_label = if meta.has_schema_type { "Reset to schema" } else { "Reset to default" };
+        menu = menu
+            .separator()
+            .menu(reset_label, Box::new(ResetProtobufFieldType { field_number_path: path_key }));
+    }
+
+    menu
 }
 
 impl TableDelegate for StructTreeTableDelegate {
@@ -141,6 +204,7 @@ impl TableDelegate for StructTreeTableDelegate {
         let Some(parsed_field) = self.field_at_path(&field.path) else {
             return menu;
         };
+        let pb_meta = self.protobuf_field_meta(&field.path).cloned();
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let field_id = parsed_field.id.clone();
         let field_offset = parsed_field.offset;
@@ -164,7 +228,8 @@ impl TableDelegate for StructTreeTableDelegate {
         let can_collapse_all = self.flattened_fields.iter().any(|f| f.has_children && !f.is_collapsed);
         let copy_value_disabled = field_value.is_empty();
 
-        menu.action_context(context_focus)
+        let mut popup = menu
+            .action_context(context_focus.clone())
             .menu_with_icon(
                 format!("Go to Offset ({})", offset_hex),
                 IconName::ChevronRight,
@@ -191,7 +256,16 @@ impl TableDelegate for StructTreeTableDelegate {
                 Box::new(CopyFieldOffset { offset: offset_hex }),
             )
             .separator()
-            .item(gpui_kit::component::menu::PopupMenuItem::submenu("Value format", value_format_submenu))
+            .item(gpui_kit::component::menu::PopupMenuItem::submenu("Value format", value_format_submenu));
+
+        if let Some(meta) = pb_meta {
+            let decode_submenu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                build_decode_type_menu(menu, &meta, context_focus.clone(), window, cx)
+            });
+            popup = popup.item(gpui_kit::component::menu::PopupMenuItem::submenu("Decode as", decode_submenu));
+        }
+
+        popup
             .separator()
             .menu_with_icon("Copy Structure Analysis", IconName::Copy, Box::new(crate::actions::CopyStructureResult))
             .menu_with_icon(
@@ -308,15 +382,40 @@ impl TableDelegate for StructTreeTableDelegate {
                 } else {
                     parsed_field.field_type.as_str()
                 };
-                let type_label = SharedString::from(type_name.to_string());
-                div()
-                    .text_xs()
-                    .font_family(font_family)
-                    .text_color(palette.type_name)
-                    .truncate()
-                    .whitespace_nowrap()
-                    .child(type_label)
-                    .into_any_element()
+                if let Some(meta) = self.protobuf_field_meta(&field.path).cloned() {
+                    let context_focus = self.focus_handle.clone();
+                    let type_color = if meta.is_overridden { theme.primary } else { palette.type_name };
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .child(
+                            Button::new(("proto-type-btn", row_ix))
+                                .ghost()
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .h(px(20.0))
+                                .px_1()
+                                .font_family(font_family)
+                                .text_xs()
+                                .text_color(type_color)
+                                .label(format!("{type_name} ▾"))
+                                .tooltip("Click to choose decode type")
+                                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
+                                    build_decode_type_menu(menu, &meta, context_focus.clone(), window, cx)
+                                }),
+                        )
+                        .into_any_element()
+                } else {
+                    let type_label = SharedString::from(type_name.to_string());
+                    div()
+                        .text_xs()
+                        .font_family(font_family)
+                        .text_color(palette.type_name)
+                        .truncate()
+                        .whitespace_nowrap()
+                        .child(type_label)
+                        .into_any_element()
+                }
             }
             StructColumn::Size => div()
                 .text_xs()

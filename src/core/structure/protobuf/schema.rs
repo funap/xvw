@@ -191,6 +191,7 @@ pub struct ProtoSchema {
 
 impl ProtoSchema {
     /// Parses and resolves a standalone `.proto` source string (falling back to built-in Well-Known Types for imports).
+    #[cfg(test)]
     pub fn from_source(source_name: impl Into<String>, source: &str) -> Result<Self, String> {
         Self::from_source_with_imports(source_name, source, |_| Ok(None))
     }

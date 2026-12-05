@@ -222,7 +222,6 @@ pub fn load_ksy_for_ui(path: &std::path::Path) -> Result<KsyDefinition, KsyLoadE
 }
 
 /// Errors returned while loading a `.proto` structure definition from disk.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub enum ProtoLoadError {
     Read(std::io::Error),
@@ -238,7 +237,6 @@ impl std::fmt::Display for ProtoLoadError {
     }
 }
 
-#[allow(dead_code)]
 fn find_proto_disk_import(base_dir: &std::path::Path, import_key: &str) -> Option<std::path::PathBuf> {
     let rel = import_key.trim_start_matches('/');
     for anc in base_dir.ancestors() {
@@ -252,7 +250,6 @@ fn find_proto_disk_import(base_dir: &std::path::Path, import_key: &str) -> Optio
 
 /// Loads a `.proto` schema from `path`, resolving companion disk imports relative to `path` and ancestors
 /// and falling back to built-in Well-Known Types when not present on disk.
-#[allow(dead_code)]
 pub fn load_proto_for_ui(path: &std::path::Path) -> Result<ProtoSchema, ProtoLoadError> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let contents = std::fs::read_to_string(&canonical).map_err(ProtoLoadError::Read)?;
