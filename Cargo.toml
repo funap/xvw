@@ -27,7 +27,7 @@ memmap2 = "0.9.12"
 flate2 = "1.1.11"
 zstd = { version = "0.14.5", default-features = false }
 image = "0.25.10"
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 encoding_rs = "0.8.44"
 getrandom = "0.4.3"
 lsp-types = "0.97.0"
