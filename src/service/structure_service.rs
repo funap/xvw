@@ -1,5 +1,7 @@
 use crate::core::buffer::Buffer;
 use crate::core::editor::Editor;
+use crate::core::structure::protobuf::decoder::{ProtobufParseConfig, decode_protobuf_buffer};
+use crate::core::structure::protobuf::schema::ProtoSchema;
 use crate::core::structure::types::ParseProgress;
 use crate::core::structure::{KaitaiInterpreter, KaitaiStream, KsyDefinition, ParseResult, ParsedField};
 use gpui_kit::{App, BackgroundExecutor, Entity};
@@ -219,6 +221,57 @@ pub fn load_ksy_for_ui(path: &std::path::Path) -> Result<KsyDefinition, KsyLoadE
     Ok(ksy)
 }
 
+/// Errors returned while loading a `.proto` structure definition from disk.
+#[allow(dead_code)]
+#[derive(Debug)]
+pub enum ProtoLoadError {
+    Read(std::io::Error),
+    Parse(String),
+}
+
+impl std::fmt::Display for ProtoLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(err) => write!(f, "{err}"),
+            Self::Parse(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn find_proto_disk_import(base_dir: &std::path::Path, import_key: &str) -> Option<std::path::PathBuf> {
+    let rel = import_key.trim_start_matches('/');
+    for anc in base_dir.ancestors() {
+        let candidate = anc.join(rel);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Loads a `.proto` schema from `path`, resolving companion disk imports relative to `path` and ancestors
+/// and falling back to built-in Well-Known Types when not present on disk.
+#[allow(dead_code)]
+pub fn load_proto_for_ui(path: &std::path::Path) -> Result<ProtoSchema, ProtoLoadError> {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let contents = std::fs::read_to_string(&canonical).map_err(ProtoLoadError::Read)?;
+    let base_dir = canonical.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let source_name = canonical
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| canonical.display().to_string());
+
+    ProtoSchema::from_source_with_imports(source_name, &contents, |import_key| {
+        let Some(target) = find_proto_disk_import(base_dir, import_key) else {
+            return Ok(None);
+        };
+        let text = std::fs::read_to_string(&target).map_err(|e| format!("Failed to read {}: {e}", target.display()))?;
+        Ok(Some(text))
+    })
+    .map_err(ProtoLoadError::Parse)
+}
+
 /// Service managing asynchronous structure parsing, progress streaming,
 /// and background object lifecycle management.
 #[derive(Debug, Clone, Default)]
@@ -370,6 +423,65 @@ impl StructureService {
         })
         .detach();
     }
+
+    /// Initiates asynchronous Protocol Buffers decoding for `editor_entity` without wiping
+    /// the previous parse result prematurely, ensuring smooth updates on type overrides.
+    pub fn start_protobuf_parse(&self, editor_entity: &Entity<Editor>, config: Arc<ProtobufParseConfig>, cx: &mut App) {
+        let cancel_token = Arc::new(AtomicBool::new(false));
+        let cancel_token_clone = cancel_token.clone();
+
+        let (doc_arc, doc_path, generation) = editor_entity.update(cx, |editor, cx| {
+            let (total, path) = {
+                let doc = editor.document.read().expect("document read lock");
+                (doc.buffer.len(), doc.path().to_path_buf())
+            };
+            editor.structure.start_async_parse(total, cancel_token.clone());
+            editor.set_protobuf_config(config.clone());
+            editor.invalidate_line_map();
+            cx.notify();
+            (editor.document.clone(), Some(path), editor.structure.generation)
+        });
+
+        if let Some(ref path) = doc_path {
+            let service = crate::app_state::AppState::global(cx).document_service.clone();
+            service.notify_document_changed(path, cx);
+        }
+
+        let buffer = doc_arc.read().map(|doc| doc.buffer.clone()).unwrap_or_else(|_| Buffer::empty());
+        let editor_entity = editor_entity.clone();
+        let parse_task = cx.background_executor().spawn(async move {
+            let total_size = buffer.len();
+            let result = decode_protobuf_buffer(buffer.data(), &config, Some(&cancel_token_clone));
+            if cancel_token_clone.load(Ordering::Relaxed) {
+                return None;
+            }
+            Some(Arc::new(result.with_structure_line_map(total_size)))
+        });
+
+        cx.spawn(async move |cx| {
+            let Some(res) = parse_task.await else {
+                return;
+            };
+            let changed_path = editor_entity.update(cx, |editor, cx| {
+                if editor.structure.generation != generation || cancel_token.load(Ordering::Relaxed) {
+                    return None;
+                }
+                editor.set_parse_result_arc(res);
+                editor.structure.finish_parse();
+                editor.structure.cancel_token = None;
+                cx.notify();
+                editor.document.read().ok().map(|doc| doc.path().to_path_buf())
+            });
+
+            if let Some(path) = changed_path {
+                cx.update(|cx| {
+                    let service = crate::app_state::AppState::global(cx).document_service.clone();
+                    service.notify_document_changed(&path, cx);
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 #[cfg(test)]
@@ -463,6 +575,51 @@ mod tests {
         assert!(res.errors.is_empty(), "disk import errors: {:?}", res.errors);
         assert_eq!(res.fields[0].children[0].value.to_i64(), 0x12);
         assert_eq!(res.fields[1].children[0].value.to_i64(), 0x34);
+
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn test_load_proto_for_ui_with_imports_and_wkt_fallback() {
+        let unique = format!(
+            "xvw_proto_import_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root_dir = std::env::temp_dir().join(unique);
+        let common_dir = root_dir.join("common");
+        let sub_dir = root_dir.join("services");
+        std::fs::create_dir_all(&common_dir).unwrap();
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        std::fs::write(
+            common_dir.join("types.proto"),
+            "syntax = \"proto3\";\npackage acme.common;\nenum Kind { KIND_UNSPECIFIED = 0; KIND_EVENT = 1; }\n",
+        )
+        .unwrap();
+        let main_path = sub_dir.join("event.proto");
+        std::fs::write(
+            &main_path,
+            r#"syntax = "proto3";
+package acme.events;
+import "common/types.proto";
+import "google/protobuf/timestamp.proto";
+
+message Event {
+  acme.common.Kind kind = 1;
+  google.protobuf.Timestamp occurred_at = 2;
+}
+"#,
+        )
+        .unwrap();
+
+        let schema = load_proto_for_ui(&main_path).unwrap();
+        assert_eq!(schema.default_root_message(), Some("acme.events.Event"));
+        assert!(schema.enums.contains_key("acme.common.Kind"));
+        assert!(schema.messages.contains_key("google.protobuf.Timestamp"));
 
         let _ = std::fs::remove_dir_all(&root_dir);
     }

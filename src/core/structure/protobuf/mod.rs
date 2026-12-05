@@ -10,4 +10,4 @@ pub mod wire;
 #[cfg(test)]
 mod tests;
 
-pub use decoder::ProtobufMetadata;
+pub use decoder::{ProtobufMetadata, ProtobufParseConfig};

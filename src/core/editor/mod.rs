@@ -883,6 +883,10 @@ impl Editor {
         self.document.read().expect("document read lock").metadata.ksy_definition.clone()
     }
 
+    pub fn protobuf_config(&self) -> Option<Arc<crate::core::structure::protobuf::ProtobufParseConfig>> {
+        self.document.read().expect("document read lock").metadata.protobuf_config.clone()
+    }
+
     pub fn replace_range(&mut self, range: Range<usize>, replacement: Vec<u8>) -> bool {
         let total = self.total_size();
         let start = range.start.min(total);
@@ -1387,18 +1391,50 @@ impl Editor {
         self.structure.is_async = false;
         self.structure.sync_reparse_on_edit = true;
         self.structure.reparse_requested = false;
-        {
+        let old_proto = {
             let mut doc = self.document.write().expect("document write lock");
             doc.bump_layout_version();
             doc.metadata.ksy_definition = Some(ksy);
+            doc.metadata.protobuf_config.take()
+        };
+        if let Some(old_proto) = old_proto {
+            crate::core::dealloc::discard_in_background(old_proto);
         }
         self.reparse_structure();
     }
 
+    #[cfg(test)]
+    pub fn set_protobuf_analysis(&mut self, config: Arc<crate::core::structure::protobuf::ProtobufParseConfig>) {
+        self.cancel_structure_parsing();
+        self.structure.is_async = false;
+        self.structure.sync_reparse_on_edit = true;
+        self.structure.reparse_requested = false;
+        self.set_protobuf_config(config);
+        self.reparse_structure();
+    }
+
     pub fn set_ksy_definition(&mut self, ksy: Arc<crate::core::structure::KsyDefinition>) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.ksy_definition = Some(ksy);
+        let old_proto = {
+            let mut doc = self.document.write().expect("document write lock");
+            doc.bump_layout_version();
+            doc.metadata.ksy_definition = Some(ksy);
+            doc.metadata.protobuf_config.take()
+        };
+        if let Some(old_proto) = old_proto {
+            crate::core::dealloc::discard_in_background(old_proto);
+        }
+    }
+
+    pub fn set_protobuf_config(&mut self, config: Arc<crate::core::structure::protobuf::ProtobufParseConfig>) {
+        let old_ksy = {
+            let mut doc = self.document.write().expect("document write lock");
+            doc.bump_layout_version();
+            doc.metadata.protobuf_config = Some(config);
+            doc.metadata.ksy_definition.take()
+        };
+        if let Some(old_ksy) = old_ksy {
+            crate::core::dealloc::discard_in_background(old_ksy);
+        }
     }
 
     fn replace_parse_result_arc(&self, next: Arc<ParseResult>) {
@@ -1485,6 +1521,11 @@ impl Editor {
             let interpreter = crate::core::structure::KaitaiInterpreter::new(ksy_clone);
             let result = interpreter.parse(&mut stream);
             self.set_parse_result(result);
+        } else if let Some(proto_cfg) = self.protobuf_config() {
+            let buffer = self.document.read().expect("document read lock").buffer.clone();
+            let result =
+                crate::core::structure::protobuf::decoder::decode_protobuf_buffer(buffer.data(), &proto_cfg, None).with_structure_line_map(buffer.len());
+            self.set_parse_result(result);
         }
     }
 
@@ -1493,13 +1534,14 @@ impl Editor {
     /// The UI uses the generation as a debounce token. A request remains
     /// pending until [`Self::take_structure_reparse_request`] starts it, so a
     /// newer edit can invalidate an older timer without racing the parser.
-    pub fn pending_structure_reparse(&self) -> Option<(Arc<crate::core::structure::KsyDefinition>, usize)> {
-        self.structure.pending_reparse(self.ksy_definition().as_ref())
+    pub fn pending_structure_reparse(&self) -> Option<(crate::core::editor::structure_state::StructureReparseTarget, usize)> {
+        self.structure.pending_reparse(self.ksy_definition().as_ref(), self.protobuf_config().as_ref())
     }
 
     /// Takes a deferred edit request if it still belongs to `generation`.
-    pub fn take_structure_reparse_request(&mut self, generation: usize) -> Option<Arc<crate::core::structure::KsyDefinition>> {
-        self.structure.take_reparse_request(generation, self.ksy_definition().as_ref())
+    pub fn take_structure_reparse_request(&mut self, generation: usize) -> Option<crate::core::editor::structure_state::StructureReparseTarget> {
+        self.structure
+            .take_reparse_request(generation, self.ksy_definition().as_ref(), self.protobuf_config().as_ref())
     }
 
     fn document_changed(&mut self) {
@@ -1522,6 +1564,13 @@ impl Editor {
             self.structure.progress_offset = 0;
             self.structure.total_size = self.total_size();
             self.begin_partial_parse_result(definition_id);
+        } else if self.protobuf_config().is_some() {
+            self.cancel_structure_parsing();
+            self.structure.is_async = true;
+            self.structure.reparse_requested = true;
+            self.structure.set_parsing();
+            self.structure.progress_offset = 0;
+            self.structure.total_size = self.total_size();
         }
     }
 
@@ -1537,13 +1586,17 @@ impl Editor {
             self.structure.sync_reparse_on_edit = false;
         }
         self.structure.reparse_requested = false;
-        let (old_definition, old) = {
+        let (old_definition, old_protobuf, old) = {
             let mut doc = self.document.write().expect("document write lock");
             doc.bump_layout_version();
-            (doc.metadata.ksy_definition.take(), doc.metadata.parse_result.take())
+            (
+                doc.metadata.ksy_definition.take(),
+                doc.metadata.protobuf_config.take(),
+                doc.metadata.parse_result.take(),
+            )
         };
-        if old_definition.is_some() || old.is_some() {
-            crate::core::dealloc::discard_in_background((old_definition, old));
+        if old_definition.is_some() || old_protobuf.is_some() || old.is_some() {
+            crate::core::dealloc::discard_in_background((old_definition, old_protobuf, old));
         }
         self.structure.reset_progress();
         self.layout.invalidate();

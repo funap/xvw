@@ -2834,3 +2834,70 @@ fn test_editor_replace_current_and_replace_all_with_atomic_undo_and_readonly_gua
     assert!(editor.redo());
     assert_eq!(editor.document.read().unwrap().buffer.data(), b"ALPHA BAR ALPHA baz ALPHA");
 }
+
+#[test]
+fn test_editor_protobuf_lifecycle_mutual_exclusion_and_start_offset_layout() {
+    use crate::core::editor::structure_state::StructureReparseTarget;
+    use crate::core::structure::KsyDefinition;
+    use crate::core::structure::protobuf::decoder::ProtobufParseConfig;
+
+    // 40-byte buffer:
+    //   0..20: outer prefix (20 bytes)
+    //  20..22: field #1 varint = 42 (2 bytes)
+    //  22..26: field #2 string "hi" (4 bytes)
+    //  26..40: trailing bytes (14 bytes)
+    let mut data = vec![0xAAu8; 40];
+    data[20..26].copy_from_slice(&[0x08, 0x2A, 0x12, 0x02, b'h', b'i']);
+
+    let mut editor = create_editor_with_content(&data);
+    let cfg = Arc::new(ProtobufParseConfig {
+        start_offset: 20,
+        length: Some(6),
+        ..Default::default()
+    });
+
+    editor.set_protobuf_analysis(cfg.clone());
+    assert!(editor.protobuf_config().is_some());
+    assert!(editor.ksy_definition().is_none());
+
+    let res = editor.parse_result().expect("protobuf parse result");
+    assert_eq!(res.fields.len(), 2);
+    assert_eq!(res.fields.get(0).unwrap().offset, 20);
+    assert_eq!(res.fields.get(1).unwrap().offset, 22);
+
+    // Line layout before start_offset uses standard 16-byte rows, breaks cleanly at 20, 22, 26, then standard after.
+    assert_eq!(editor.line_starts(), vec![0, 16, 20, 22, 26]);
+
+    // Sync reparse on edit updates parsed result when sync_reparse_on_edit is active.
+    assert!(editor.replace_range(21..22, vec![0x2B]));
+    assert_eq!(editor.parse_result().unwrap().fields.get(0).unwrap().value.to_i64(), 43);
+
+    // Async edit triggers pending_structure_reparse for Protobuf without wiping existing parse result.
+    editor.structure.is_async = true;
+    editor.structure.sync_reparse_on_edit = false;
+    assert!(editor.replace_range(21..22, vec![0x2C]));
+    let (target, generation) = editor.pending_structure_reparse().expect("protobuf reparse requested");
+    assert!(matches!(target, StructureReparseTarget::Protobuf(_)));
+    assert!(editor.parse_result().is_some());
+    assert!(matches!(
+        editor.take_structure_reparse_request(generation),
+        Some(StructureReparseTarget::Protobuf(_))
+    ));
+    assert!(editor.pending_structure_reparse().is_none());
+
+    // Mutual exclusion with KSY definition: setting KSY clears protobuf_config.
+    let ksy: KsyDefinition = serde_yaml::from_str("meta:\n  id: tiny\nseq:\n  - id: b\n    type: u1\n").unwrap();
+    editor.set_ksy_definition(Arc::new(ksy));
+    assert!(editor.ksy_definition().is_some());
+    assert!(editor.protobuf_config().is_none());
+
+    // Setting protobuf_config clears KSY definition, and clear_structure_definition clears both.
+    editor.set_protobuf_config(cfg);
+    assert!(editor.ksy_definition().is_none());
+    assert!(editor.protobuf_config().is_some());
+
+    editor.clear_structure_definition();
+    assert!(editor.ksy_definition().is_none());
+    assert!(editor.protobuf_config().is_none());
+    assert!(editor.parse_result().is_none());
+}
