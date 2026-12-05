@@ -50,8 +50,8 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
   Inspect any byte or selection decoded simultaneously into `i8`–`i64`, `u8`–`u64` (Little/Big Endian), `f32`/`f64`, Unix timestamps, binary bits, and character representations.
 - 📊 **2D Visual Map & Entropy View**  
   Render byte values as a 2D bitmap with grayscale, byte-category, and rainbow color modes to visually identify code segments, compressed sections, and encrypted payloads.
-- 📦 **Embedded Compressed Stream Search & Extraction (Zlib & Zstd)**  
-  Select **Zlib** or **Zstd** in the Compression panel to scan binaries for embedded compressed streams (with Adler-32 / XXH64 checksum verification), sort results by address, size, or preview, jump straight to each stream, and open the decompressed payload in a new editable document tab.
+- 📦 **Compressed Stream Search & Selection Extraction (Zlib, Gzip, Raw Deflate & Zstd)**  
+  Select **Zlib** or **Zstd** in the Compression panel to scan binaries for embedded compressed streams (with Adler-32 / XXH64 checksum verification), sort results by address, size, or preview, jump straight to each stream, and open the decompressed payload in a new editable document tab — or right-click any selected byte range (or open the **Analysis** menu) and choose **Decompress Selection** (**Zlib**, **Gzip**, **Raw Deflate**, or **Zstd**) to extract it directly into a new buffer tab.
 - ⚖️ **Synchronized Side-by-Side Diff**  
   Compare two binary files side by side with synchronized scrolling, difference counters, and clear delta highlights.
 - 📝 **Integrated Scratchpad**  
