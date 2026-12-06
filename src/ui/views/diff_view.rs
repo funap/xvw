@@ -802,22 +802,9 @@ impl DiffView {
         }
     }
 
-    /// Captures display metadata and live diff stats for the HTML export options modal.
+    /// Captures active display metadata for the HTML export options modal.
     pub fn export_dialog_context(&self, cx: &App) -> DiffHtmlExportDialogContext {
-        let left_len = self.left_document.read().map(|d| d.buffer.len()).unwrap_or(0);
-        let right_len = self.right_document.read().map(|d| d.buffer.len()).unwrap_or(0);
-        let current_states = (document_state_id(&self.left_document), document_state_id(&self.right_document));
-        let consistent_diff = if !self.is_computing && current_states == self.last_state_ids {
-            self.diff_result.clone()
-        } else {
-            None
-        };
         DiffHtmlExportDialogContext {
-            left_name: file_display_name(&self.left_document, "Left"),
-            right_name: file_display_name(&self.right_document, "Right"),
-            left_len,
-            right_len,
-            diff_result: consistent_diff,
             view_display: self.current_display_config(cx),
         }
     }

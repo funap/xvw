@@ -9,25 +9,17 @@ use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, IndexPath, Select
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::core::diff::DiffResult;
 use crate::core::diff_export::{
-    DiffHtmlDisplayConfig, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, MAX_DIFF_HTML_CONTEXT_ROWS, MAX_DIFF_HTML_MAX_ROWS, estimate_diff_html_plan,
-    resolve_effective_display,
+    DiffHtmlDisplayConfig, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, MAX_DIFF_HTML_CONTEXT_ROWS, MAX_DIFF_HTML_MAX_ROWS,
 };
-use crate::core::format::format_with_commas;
 use crate::ui::icon::IconName;
 use crate::ui::notification;
 
 pub fn init(_cx: &mut App) {}
 
-/// Snapshot metadata passed from `DiffView` into the Diff HTML export options modal.
+/// Active display configuration passed from `DiffView` into the Diff HTML export options modal.
 #[derive(Clone, Debug)]
 pub struct DiffHtmlExportDialogContext {
-    pub left_name: String,
-    pub right_name: String,
-    pub left_len: usize,
-    pub right_len: usize,
-    pub diff_result: Option<DiffResult>,
     pub view_display: DiffHtmlDisplayConfig,
 }
 
@@ -56,52 +48,6 @@ pub(crate) fn parse_max_rows_input(value: &str) -> Result<usize, String> {
         Err(format!("Max rows must be at most {}", MAX_DIFF_HTML_MAX_ROWS))
     } else {
         Ok(parsed)
-    }
-}
-
-pub(crate) fn format_diff_export_estimate_text(ctx: &DiffHtmlExportDialogContext, settings: &DiffHtmlExportSettings) -> (String, bool) {
-    let Some(diff) = ctx.diff_result.as_ref() else {
-        return ("Diff calculation in progress — final comparison will be computed on export.".to_string(), false);
-    };
-
-    let display = resolve_effective_display(ctx.view_display, settings);
-    let plan = estimate_diff_html_plan(ctx.left_len, ctx.right_len, diff, settings, display.bytes_per_row);
-
-    if plan.total_diff_bytes == 0 {
-        return (
-            format!(
-                "Identical ({} B · {} rows planned)",
-                format_with_commas(ctx.left_len.max(ctx.right_len)),
-                format_with_commas(plan.exported_rows)
-            ),
-            false,
-        );
-    }
-
-    let chunk_word = if plan.diff_chunk_count == 1 { "chunk" } else { "chunks" };
-    if plan.truncated {
-        let omitted_word = if plan.omitted_diff_chunks == 1 { "chunk" } else { "chunks" };
-        (
-            format!(
-                "{} {chunk_word} ({} B differ) · Export capped at {} / {} planned rows ({} {omitted_word} omitted)",
-                format_with_commas(plan.diff_chunk_count),
-                format_with_commas(plan.total_diff_bytes),
-                format_with_commas(plan.exported_rows),
-                format_with_commas(plan.planned_rows),
-                format_with_commas(plan.omitted_diff_chunks),
-            ),
-            true,
-        )
-    } else {
-        (
-            format!(
-                "{} differing {chunk_word} ({} B) · ~{} rows to export",
-                format_with_commas(plan.diff_chunk_count),
-                format_with_commas(plan.total_diff_bytes),
-                format_with_commas(plan.exported_rows),
-            ),
-            false,
-        )
     }
 }
 
@@ -328,7 +274,6 @@ impl DiffHtmlExportModal {
 impl Render for DiffHtmlExportModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (estimate_text, is_truncated) = format_diff_export_estimate_text(&self.context, &self.settings);
 
         let view_disp = &self.context.view_display;
         let view_disp_summary = format!(
@@ -343,37 +288,10 @@ impl Render for DiffHtmlExportModal {
         let current_max = self.parsed_max_rows.as_ref().ok().copied();
         let master_interactive = self.settings.interactive;
 
-        let body = v_flex()
+        v_flex()
+            .w_full()
             .gap_3()
-            // Live Estimate Banner
-            .child(
-                v_flex()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if is_truncated { theme.warning } else { theme.border })
-                    .bg(if is_truncated {
-                        theme.warning.opacity(0.10)
-                    } else {
-                        theme.muted.opacity(0.5)
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .truncate()
-                            .child(format!("{} ↔ {}", self.context.left_name, self.context.right_name)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(if is_truncated { theme.warning } else { theme.muted_foreground })
-                            .child(estimate_text),
-                    ),
-            )
+            .pt_1()
             // Range & Limits
             .child(
                 v_flex()
@@ -639,9 +557,7 @@ impl Render for DiffHtmlExportModal {
                             })),
                         None,
                     )),
-            );
-
-        div().id("diff-html-export-scroll").max_h(px(560.0)).overflow_y_scroll().pr_1().child(body)
+            )
     }
 }
 
@@ -700,10 +616,7 @@ pub fn open_diff_html_export_dialog(
                             .child("Export Diff as HTML"),
                     ),
             )
-            .content({
-                let view = view_for_content.clone();
-                move |content, _window, _cx| content.child(view.clone())
-            })
+            .child(view_for_content.clone())
             .footer(
                 DialogFooter::new()
                     .child(h_flex().flex_1().min_w_0().child(if let Some(err) = error_msg {
@@ -767,12 +680,9 @@ pub fn open_diff_html_export_dialog(
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTEXT_ROW_PRESETS, DiffHtmlDisplayConfig, DiffHtmlExportDialogContext, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, MAX_ROW_PRESETS,
-        display_mode_to_radio_index, format_diff_export_estimate_text, layout_to_radio_index, parse_context_rows_input, parse_max_rows_input,
-        radio_index_to_display_mode, radio_index_to_layout, radio_index_to_scope, scope_to_radio_index,
+        CONTEXT_ROW_PRESETS, DiffHtmlLayout, DiffHtmlScope, MAX_ROW_PRESETS, display_mode_to_radio_index, layout_to_radio_index, parse_context_rows_input,
+        parse_max_rows_input, radio_index_to_display_mode, radio_index_to_layout, radio_index_to_scope, scope_to_radio_index,
     };
-    use crate::core::diff::compute_simple_diff;
-    use crate::core::format::HexCase;
 
     #[test]
     fn test_modal_row_validators() {
@@ -816,59 +726,5 @@ mod tests {
         for &(_, _, _, val) in MAX_ROW_PRESETS {
             assert_eq!(parse_max_rows_input(&val.to_string()), Ok(val));
         }
-    }
-
-    #[test]
-    fn test_format_diff_export_estimate_text() {
-        let mut left = vec![0u8; 16 * 10];
-        let mut right = vec![0u8; 16 * 10];
-
-        // 1. Identical
-        let ctx_identical = DiffHtmlExportDialogContext {
-            left_name: "a.bin".into(),
-            right_name: "b.bin".into(),
-            left_len: left.len(),
-            right_len: right.len(),
-            diff_result: Some(compute_simple_diff(&left, &right)),
-            view_display: DiffHtmlDisplayConfig::standard_hex(HexCase::Lower),
-        };
-        let (msg_id, trunc_id) = format_diff_export_estimate_text(&ctx_identical, &DiffHtmlExportSettings::default());
-        assert!(!trunc_id);
-        assert!(msg_id.contains("Identical"));
-
-        // 2. Differing without truncation
-        left[0] = 1;
-        right[0] = 2;
-        left[150] = 3;
-        right[150] = 4;
-        let ctx_diff = DiffHtmlExportDialogContext {
-            left_name: "a.bin".into(),
-            right_name: "b.bin".into(),
-            left_len: left.len(),
-            right_len: right.len(),
-            diff_result: Some(compute_simple_diff(&left, &right)),
-            view_display: DiffHtmlDisplayConfig::standard_hex(HexCase::Lower),
-        };
-        let (msg_diff, trunc_diff) = format_diff_export_estimate_text(&ctx_diff, &DiffHtmlExportSettings::default());
-        assert!(!trunc_diff);
-        assert!(msg_diff.contains("2 differing chunks"));
-
-        // 3. Truncated at max_rows = 3 with scope = All
-        let settings = DiffHtmlExportSettings {
-            scope: DiffHtmlScope::All,
-            max_rows: 3,
-            ..Default::default()
-        };
-        let (msg_trunc, trunc_flag) = format_diff_export_estimate_text(&ctx_diff, &settings);
-        assert!(trunc_flag);
-        assert!(msg_trunc.contains("Export capped at 3 / 10 planned rows"));
-        assert!(msg_trunc.contains("1 chunk omitted"));
-
-        // 4. Computing (None)
-        let mut ctx_pending = ctx_diff;
-        ctx_pending.diff_result = None;
-        let (msg_pending, trunc_pending) = format_diff_export_estimate_text(&ctx_pending, &settings);
-        assert!(!trunc_pending);
-        assert!(msg_pending.contains("Diff calculation in progress"));
     }
 }
