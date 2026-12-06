@@ -344,6 +344,30 @@ pub fn palette_from_gpui_theme(theme: &Theme) -> DiffHtmlPalette {
     let warn_bd = opaque_over(bg, theme.warning);
     let warn_fg = ensure_contrast(opaque_over(warn_bg, theme.warning), warn_bg, best_contrast_pole(warn_bg), 4.5);
 
+    let btn_bg = opaque_over(surface, theme.button);
+    let btn_fg = ensure_contrast(opaque_over(btn_bg, theme.button_foreground), btn_bg, best_contrast_pole(btn_bg), 4.5);
+    let mut btn_hover_bg = opaque_over(surface, theme.button_hover);
+    if rgba_to_hex(btn_hover_bg) == rgba_to_hex(btn_bg) {
+        btn_hover_bg = opaque_over(surface, theme.secondary_hover);
+    }
+    if rgba_to_hex(btn_hover_bg) == rgba_to_hex(btn_bg) {
+        btn_hover_bg = blend_rgba(btn_bg, fg, 0.08);
+    }
+    let btn_hover_fg = ensure_contrast(btn_fg, btn_hover_bg, best_contrast_pole(btn_hover_bg), 4.5);
+
+    let btn_active_bg = opaque_over(surface, theme.button_primary);
+    let btn_active_fg = ensure_contrast(
+        opaque_over(btn_active_bg, theme.button_primary_foreground),
+        btn_active_bg,
+        best_contrast_pole(btn_active_bg),
+        4.5,
+    );
+    let mut btn_active_hover_bg = opaque_over(surface, theme.button_primary_hover);
+    if rgba_to_hex(btn_active_hover_bg) == rgba_to_hex(btn_active_bg) {
+        btn_active_hover_bg = blend_rgba(btn_active_bg, bg, 0.14);
+    }
+    let btn_active_hover_fg = ensure_contrast(btn_active_fg, btn_active_hover_bg, best_contrast_pole(btn_active_hover_bg), 4.5);
+
     let row_diff_bg = rgba_to_css_alpha(yellow, if is_dark { 0.08 } else { 0.14 });
     let hover_bg = rgba_to_css_alpha(accent, if is_dark { 0.24 } else { 0.16 });
 
@@ -356,6 +380,14 @@ pub fn palette_from_gpui_theme(theme: &Theme) -> DiffHtmlPalette {
         fg: rgba_to_hex(fg),
         muted: rgba_to_hex(muted),
         accent: rgba_to_hex(accent),
+        btn_bg: rgba_to_hex(btn_bg),
+        btn_fg: rgba_to_hex(btn_fg),
+        btn_hover_bg: rgba_to_hex(btn_hover_bg),
+        btn_hover_fg: rgba_to_hex(btn_hover_fg),
+        btn_active_bg: rgba_to_hex(btn_active_bg),
+        btn_active_fg: rgba_to_hex(btn_active_fg),
+        btn_active_hover_bg: rgba_to_hex(btn_active_hover_bg),
+        btn_active_hover_fg: rgba_to_hex(btn_active_hover_fg),
         ok_bg: rgba_to_hex(add_bg),
         ok_fg: rgba_to_hex(add_fg),
         mod_bg: rgba_to_hex(mod_bg),
@@ -661,6 +693,20 @@ mod tests {
             let ok_fg = parse_css_hex(&palette.ok_fg);
             let warn_bg = parse_css_hex(&palette.warn_bg);
             let warn_fg = parse_css_hex(&palette.warn_fg);
+            let btn_bg = parse_css_hex(&palette.btn_bg);
+            let btn_fg = parse_css_hex(&palette.btn_fg);
+            let btn_hover_bg = parse_css_hex(&palette.btn_hover_bg);
+            let btn_hover_fg = parse_css_hex(&palette.btn_hover_fg);
+            let btn_active_bg = parse_css_hex(&palette.btn_active_bg);
+            let btn_active_fg = parse_css_hex(&palette.btn_active_fg);
+            let btn_active_hover_bg = parse_css_hex(&palette.btn_active_hover_bg);
+            let btn_active_hover_fg = parse_css_hex(&palette.btn_active_hover_fg);
+
+            assert_ne!(palette.btn_hover_bg, palette.btn_bg, "Theme '{name}' btn_hover_bg matches btn_bg");
+            assert_ne!(
+                palette.btn_active_hover_bg, palette.btn_active_bg,
+                "Theme '{name}' btn_active_hover_bg matches btn_active_bg"
+            );
 
             for (pair, c1, c2) in [
                 ("fg/bg", fg, bg),
@@ -672,6 +718,10 @@ mod tests {
                 ("add_fg/add_bg", add_fg, add_bg),
                 ("ok_fg/ok_bg", ok_fg, ok_bg),
                 ("warn_fg/warn_bg", warn_fg, warn_bg),
+                ("btn_fg/btn_bg", btn_fg, btn_bg),
+                ("btn_hover_fg/btn_hover_bg", btn_hover_fg, btn_hover_bg),
+                ("btn_active_fg/btn_active_bg", btn_active_fg, btn_active_bg),
+                ("btn_active_hover_fg/btn_active_hover_bg", btn_active_hover_fg, btn_active_hover_bg),
             ] {
                 let ratio = contrast_ratio_rgba(c1, c2);
                 assert!(ratio >= 4.4, "Theme '{name}' pair '{pair}' contrast {ratio:.2}:1 is below WCAG AA");

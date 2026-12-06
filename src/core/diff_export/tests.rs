@@ -92,6 +92,16 @@ fn test_embedded_palette_and_no_html_theme_switcher() {
     assert!(html_light.contains("data-theme-mode=\"light\""));
     assert!(html_light.contains("color-scheme: light;"));
     assert!(html_light.contains("--bg: #fafafa;"));
+    assert!(html_light.contains("--btn-bg:"));
+    assert!(html_light.contains("--btn-fg:"));
+    assert!(html_light.contains("--btn-hover-bg:"));
+    assert!(html_light.contains("--btn-hover-fg:"));
+    assert!(html_light.contains("--btn-active-bg:"));
+    assert!(html_light.contains("--btn-active-fg:"));
+    assert!(html_light.contains("--btn-active-hover-bg:"));
+    assert!(html_light.contains("--btn-active-hover-fg:"));
+    assert!(html_light.contains(".tb-btn:hover:not(:disabled):not(.is-active)"));
+    assert!(html_light.contains(".tb-btn.is-active:hover:not(:disabled)"));
     assert!(html_light.contains("data-set-layout=\"side-by-side\""));
     assert!(!html_light.contains("data-set-theme"));
     assert!(!html_light.contains("prefers-color-scheme: dark"));

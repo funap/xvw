@@ -83,6 +83,14 @@ fn write_palette_css_root<W: Write>(w: &mut W, palette: &DiffHtmlPalette) -> std
         ("--fg", palette.fg.as_str()),
         ("--muted", palette.muted.as_str()),
         ("--accent", palette.accent.as_str()),
+        ("--btn-bg", palette.btn_bg.as_str()),
+        ("--btn-fg", palette.btn_fg.as_str()),
+        ("--btn-hover-bg", palette.btn_hover_bg.as_str()),
+        ("--btn-hover-fg", palette.btn_hover_fg.as_str()),
+        ("--btn-active-bg", palette.btn_active_bg.as_str()),
+        ("--btn-active-fg", palette.btn_active_fg.as_str()),
+        ("--btn-active-hover-bg", palette.btn_active_hover_bg.as_str()),
+        ("--btn-active-hover-fg", palette.btn_active_hover_fg.as_str()),
         ("--ok-bg", palette.ok_bg.as_str()),
         ("--ok-fg", palette.ok_fg.as_str()),
         ("--mod-bg", palette.mod_bg.as_str()),
@@ -1027,16 +1035,29 @@ body {
 .tb-nav { margin-left: auto; }
 .tb-btn {
   appearance: none;
-  background: var(--bg);
-  color: var(--fg);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
   border: 1px solid var(--border);
   border-radius: 5px;
   padding: 3px 9px;
   font-size: 12px;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
-.tb-btn:hover:not(:disabled) { background: var(--surface-2); }
-.tb-btn.is-active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.tb-btn:hover:not(:disabled):not(.is-active) {
+  background: var(--btn-hover-bg);
+  color: var(--btn-hover-fg);
+}
+.tb-btn.is-active {
+  background: var(--btn-active-bg);
+  color: var(--btn-active-fg);
+  border-color: var(--btn-active-bg);
+}
+.tb-btn.is-active:hover:not(:disabled) {
+  background: var(--btn-active-hover-bg);
+  color: var(--btn-active-hover-fg);
+  border-color: var(--btn-active-hover-bg);
+}
 .tb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .nav-status { font-family: var(--font-mono); font-size: 11px; color: var(--muted); padding: 0 4px; }
 .kbd-hint { font-family: var(--font-mono); font-size: 10px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
