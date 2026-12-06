@@ -1,4 +1,5 @@
 use crate::core::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::core::diff_export::DiffHtmlExportSettings;
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
@@ -36,6 +37,41 @@ where
 {
     let value = toml::Value::deserialize(deserializer)?;
     Ok(T::deserialize(value).unwrap_or_default())
+}
+
+fn table_field_or<T>(table: &toml::map::Map<String, toml::Value>, key: &str, default: T) -> T
+where
+    T: for<'de> Deserialize<'de>,
+{
+    table.get(key).cloned().and_then(|v| T::deserialize(v).ok()).unwrap_or(default)
+}
+
+fn deserialize_diff_html_export<'de, D>(deserializer: D) -> Result<DiffHtmlExportSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let Some(table) = value.as_table() else {
+        return Ok(DiffHtmlExportSettings::default());
+    };
+    let d = DiffHtmlExportSettings::default();
+    Ok(DiffHtmlExportSettings {
+        scope: table_field_or(table, "scope", d.scope),
+        context_rows: table_field_or(table, "context_rows", d.context_rows),
+        max_rows: table_field_or(table, "max_rows", d.max_rows),
+        layout: table_field_or(table, "layout", d.layout),
+        theme: table_field_or(table, "theme", d.theme),
+        inherit_view_display: table_field_or(table, "inherit_view_display", d.inherit_view_display),
+        include_text_column: table_field_or(table, "include_text_column", d.include_text_column),
+        include_checksums: table_field_or(table, "include_checksums", d.include_checksums),
+        include_full_paths: table_field_or(table, "include_full_paths", d.include_full_paths),
+        open_after_export: table_field_or(table, "open_after_export", d.open_after_export),
+        interactive: table_field_or(table, "interactive", d.interactive),
+        interactive_navigation: table_field_or(table, "interactive_navigation", d.interactive_navigation),
+        interactive_view_toggles: table_field_or(table, "interactive_view_toggles", d.interactive_view_toggles),
+        interactive_inspector: table_field_or(table, "interactive_inspector", d.interactive_inspector),
+    }
+    .sanitized())
 }
 
 fn deserialize_bytes_per_row<'de, D>(deserializer: D) -> Result<usize, D::Error>
@@ -135,6 +171,8 @@ pub struct Settings {
     pub recent_files: Vec<RecentFileEntry>,
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub scratchpad: ScratchpadSettings,
+    #[serde(default, deserialize_with = "deserialize_diff_html_export")]
+    pub diff_html_export: DiffHtmlExportSettings,
 }
 
 pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
@@ -282,6 +320,7 @@ impl Default for Settings {
             recent_file_paths: Vec::new(),
             recent_files: Vec::new(),
             scratchpad: ScratchpadSettings::default(),
+            diff_html_export: DiffHtmlExportSettings::default(),
         }
     }
 }
@@ -354,6 +393,7 @@ impl Settings {
             recent_file_paths: recent_history.files.paths(),
             recent_files: recent_history.files.entries().to_vec(),
             scratchpad: cx.try_global::<ScratchpadSettings>().cloned().unwrap_or_default(),
+            diff_html_export: cx.try_global::<DiffHtmlExportSettings>().cloned().unwrap_or_default(),
         }
     }
 
@@ -440,6 +480,7 @@ impl Settings {
         if !self.scratchpad.panel_width.is_finite() || !(MIN_SCRATCHPAD_PANEL_WIDTH..=MAX_SCRATCHPAD_PANEL_WIDTH).contains(&self.scratchpad.panel_width) {
             self.scratchpad.panel_width = DEFAULT_SCRATCHPAD_PANEL_WIDTH;
         }
+        self.diff_html_export.sanitize();
         self
     }
 }
@@ -590,6 +631,22 @@ mod tests {
                 split_width: Some(240.0),
                 panel_width: 380.0,
                 last_open_file: Some(PathBuf::from("/tmp/saved_scratch.md")),
+            },
+            diff_html_export: DiffHtmlExportSettings {
+                scope: crate::core::diff_export::DiffHtmlScope::All,
+                context_rows: 8,
+                max_rows: 25_000,
+                layout: crate::core::diff_export::DiffHtmlLayout::Unified,
+                theme: crate::core::diff_export::DiffHtmlTheme::Custom("Tokyo Night".to_string()),
+                inherit_view_display: false,
+                include_text_column: false,
+                include_checksums: false,
+                include_full_paths: true,
+                open_after_export: true,
+                interactive: false,
+                interactive_navigation: false,
+                interactive_view_toggles: false,
+                interactive_inspector: false,
             },
         };
 
@@ -1013,5 +1070,76 @@ panel_width = "wide"
         settings.save_to(&file.path).expect("save settings");
         let loaded_true = Settings::load_from(&file.path).expect("load settings");
         assert!(loaded_true.show_unsaved_change_markers);
+    }
+
+    #[test]
+    fn diff_html_export_defaults_partial_and_invalid_fallback() {
+        use crate::core::diff_export::{DEFAULT_DIFF_HTML_CONTEXT_ROWS, DEFAULT_DIFF_HTML_MAX_ROWS, DiffHtmlLayout, DiffHtmlScope, DiffHtmlTheme};
+
+        let defaults = Settings::default().diff_html_export;
+        assert_eq!(defaults.scope, DiffHtmlScope::Context);
+        assert_eq!(defaults.context_rows, DEFAULT_DIFF_HTML_CONTEXT_ROWS);
+        assert_eq!(defaults.max_rows, DEFAULT_DIFF_HTML_MAX_ROWS);
+        assert_eq!(defaults.layout, DiffHtmlLayout::SideBySide);
+        assert_eq!(defaults.theme, DiffHtmlTheme::FollowApp);
+        assert!(defaults.inherit_view_display);
+        assert!(defaults.include_text_column);
+        assert!(defaults.include_checksums);
+        assert!(!defaults.include_full_paths);
+        assert!(!defaults.open_after_export);
+        assert!(defaults.interactive);
+        assert!(defaults.interactive_navigation);
+        assert!(defaults.interactive_view_toggles);
+        assert!(defaults.interactive_inspector);
+
+        // Partial table preserves defaults (especially true defaults!) and supports custom theme names
+        let partial = TestSettingsFile::new("diff-html-partial");
+        fs::write(
+            &partial.path,
+            r#"
+[diff_html_export]
+layout = "unified"
+theme = "Tokyo Night"
+include_full_paths = true
+interactive_inspector = false
+"#,
+        )
+        .expect("write partial settings");
+        let loaded_partial = Settings::load_from(&partial.path).expect("load partial");
+        assert_eq!(loaded_partial.diff_html_export.layout, DiffHtmlLayout::Unified);
+        assert_eq!(loaded_partial.diff_html_export.theme, DiffHtmlTheme::Custom("Tokyo Night".to_string()));
+        assert!(loaded_partial.diff_html_export.include_full_paths);
+        assert!(!loaded_partial.diff_html_export.interactive_inspector);
+        assert!(loaded_partial.diff_html_export.interactive);
+        assert!(loaded_partial.diff_html_export.interactive_navigation);
+        assert!(loaded_partial.diff_html_export.include_checksums);
+        assert_eq!(loaded_partial.diff_html_export.context_rows, DEFAULT_DIFF_HTML_CONTEXT_ROWS);
+
+        // Legacy theme values ("auto" / "light" / "dark") map cleanly
+        assert_eq!(DiffHtmlTheme::from_setting_str("auto"), DiffHtmlTheme::FollowApp);
+        assert_eq!(DiffHtmlTheme::from_setting_str("light"), DiffHtmlTheme::Custom("Default Light".to_string()));
+        assert_eq!(DiffHtmlTheme::from_setting_str("dark"), DiffHtmlTheme::Custom("Default Dark".to_string()));
+
+        // Invalid fields / out-of-range numbers fall back cleanly without breaking Settings::load_from
+        let invalid = TestSettingsFile::new("diff-html-invalid");
+        fs::write(
+            &invalid.path,
+            r#"
+light_theme = "Nord Light"
+
+[diff_html_export]
+scope = "unknown-scope"
+layout = 123
+theme = 123
+context_rows = 999
+max_rows = 99999999
+interactive = "yes"
+include_checksums = "nope"
+"#,
+        )
+        .expect("write invalid diff_html_export settings");
+        let loaded_invalid = Settings::load_from(&invalid.path).expect("load invalid with fallback");
+        assert_eq!(loaded_invalid.light_theme, "Nord Light");
+        assert_eq!(loaded_invalid.diff_html_export, DiffHtmlExportSettings::default());
     }
 }

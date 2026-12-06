@@ -299,6 +299,11 @@ pub fn init(cx: &mut App) {
             workspace.on_action_refresh_diff(&RefreshDiff, window, cx);
         });
     });
+    cx.on_action::<ExportDiffHtml>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_export_diff_html(&ExportDiffHtml, window, cx);
+        });
+    });
     cx.on_action::<NextDifference>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_next_difference(&NextDifference, window, cx);

@@ -13,12 +13,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::actions::{
-    Copy, Cut, GoToBeginning, GoToEnd, NextDifference, NextUnsavedChange, Paste, PrevDifference, PrevUnsavedChange, Redo, RefreshDiff, SearchNext, SearchPrev,
-    SelectAll, SwapDiffFiles, ToggleEditColumn, ToggleGoToAddress, ToggleReplace, ToggleSearch, ToggleSyncScroll, Undo,
+    Copy, Cut, ExportDiffHtml, GoToBeginning, GoToEnd, NextDifference, NextUnsavedChange, Paste, PrevDifference, PrevUnsavedChange, Redo, RefreshDiff,
+    SearchNext, SearchPrev, SelectAll, SwapDiffFiles, ToggleEditColumn, ToggleGoToAddress, ToggleReplace, ToggleSearch, ToggleSyncScroll, Undo,
 };
 use crate::app_state::{AppState, InsertModeState};
 use crate::core::appearance::Appearance;
 use crate::core::diff::{DiffChunk, DiffResult};
+use crate::core::diff_export::{DiffHtmlDisplayConfig, DiffHtmlExportConfig, DiffHtmlExportSettings, current_utc_timestamp, resolve_effective_display};
 use crate::core::document::Document;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
@@ -26,7 +27,9 @@ use crate::core::format::{HexCase, format_size_friendly};
 use crate::core::radix::{ByteGroupSize, ByteOrder, DisplayRadix};
 use crate::core::search::{SearchMode, TextSearchFlags, compile_search, parse_replacement_bytes};
 use crate::service::DocumentService;
+use crate::service::diff_service::{DiffExportRequest, DiffExportSideSnapshot};
 use crate::service::search_service::LimitedSearchQuery;
+use crate::ui::dialogs::diff_html_export_modal::DiffHtmlExportDialogContext;
 use crate::ui::icon::IconName;
 use crate::ui::notification;
 use crate::ui::views::editor_view::{
@@ -784,6 +787,73 @@ impl DiffView {
     pub fn toggle_byte_order(&mut self, cx: &mut Context<Self>) {
         let next_big_endian = !self.left_editor.read(cx).options.is_big_endian;
         self.set_is_big_endian(next_big_endian, cx);
+    }
+
+    fn current_display_config(&self, cx: &App) -> DiffHtmlDisplayConfig {
+        let ed = self.left_editor.read(cx);
+        let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+        DiffHtmlDisplayConfig {
+            bytes_per_row: ed.bytes_per_row(),
+            encoding: ed.options.encoding,
+            radix: ed.options.radix,
+            group_size: ed.options.group_size,
+            is_big_endian: ed.options.is_big_endian,
+            hex_case,
+        }
+    }
+
+    /// Captures active display metadata for the HTML export options modal.
+    pub fn export_dialog_context(&self, cx: &App) -> DiffHtmlExportDialogContext {
+        DiffHtmlExportDialogContext {
+            view_display: self.current_display_config(cx),
+        }
+    }
+
+    /// Snapshots both compared documents and display state for off-thread HTML export.
+    pub fn export_snapshot(&self, settings: DiffHtmlExportSettings, output_path: PathBuf, cx: &App) -> DiffExportRequest {
+        let settings = settings.sanitized();
+        let display = resolve_effective_display(self.current_display_config(cx), &settings);
+        let palette = crate::theme::resolve_diff_html_palette_for_app(&settings.theme, cx);
+        let current_states = (document_state_id(&self.left_document), document_state_id(&self.right_document));
+        let diff_result = if !self.is_computing && current_states == self.last_state_ids {
+            self.diff_result.clone()
+        } else {
+            None
+        };
+
+        let left_snapshot = {
+            let doc = self.left_document.read().expect("left document read lock");
+            DiffExportSideSnapshot {
+                path: doc.path().to_path_buf(),
+                buffer: doc.buffer.clone(),
+                address_map: doc.address_map.clone(),
+                is_dirty: doc.is_dirty(),
+                is_read_only: doc.is_read_only(),
+            }
+        };
+        let right_snapshot = {
+            let doc = self.right_document.read().expect("right document read lock");
+            DiffExportSideSnapshot {
+                path: doc.path().to_path_buf(),
+                buffer: doc.buffer.clone(),
+                address_map: doc.address_map.clone(),
+                is_dirty: doc.is_dirty(),
+                is_read_only: doc.is_read_only(),
+            }
+        };
+
+        DiffExportRequest {
+            left: left_snapshot,
+            right: right_snapshot,
+            diff_result,
+            config: DiffHtmlExportConfig {
+                settings,
+                display,
+                palette,
+                generated_at_utc: current_utc_timestamp(),
+            },
+            output_path,
+        }
     }
 
     /// Returns the focus handle of whichever diff pane (`left_view` or `right_view`) was most recently focused.
@@ -2118,6 +2188,18 @@ impl Render for DiffView {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_search(&ToggleSearch, window, cx);
                         })),
+                    )
+                    .child(div().w_px().h_4().bg(theme.border))
+                    .child(
+                        Button::new("diff-export-html")
+                            .icon(IconName::FileCode)
+                            .ghost()
+                            .small()
+                            .label("Export HTML")
+                            .tooltip("Export Diff Report as HTML...")
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(ExportDiffHtml), cx);
+                            })),
                     )
                     .child(div().flex_1().min_w_0())
                     .child(if is_computing {

@@ -609,6 +609,86 @@ impl Workspace {
         );
     }
 
+    pub(crate) fn on_action_export_diff_html(&mut self, _: &ExportDiffHtml, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(diff_view) = self.active_diff_view(cx) else {
+            return;
+        };
+
+        let (context, left_path, right_path) = {
+            let view = diff_view.read(cx);
+            (view.export_dialog_context(cx), view.left_path(), view.right_path())
+        };
+        let defaults = cx.try_global::<crate::core::diff_export::DiffHtmlExportSettings>().cloned().unwrap_or_default();
+
+        let workspace = cx.entity().clone();
+        crate::ui::dialogs::diff_html_export_modal::open_diff_html_export_dialog(context, defaults, window, cx, move |chosen_settings, window, cx| {
+            let left_path = left_path.clone();
+            let right_path = right_path.clone();
+            let diff_view = diff_view.clone();
+
+            workspace.update(cx, |_, cx| {
+                let parent_dir = left_path
+                    .parent()
+                    .filter(|p| p.exists())
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+                let default_name = crate::core::diff_export::default_diff_html_filename(&left_path, &right_path);
+
+                let prompt = cx.prompt_for_new_path(&parent_dir, Some(&default_name));
+                cx.spawn_in(window, async move |_, window| {
+                    let Some(mut path) = prompt.await.ok().and_then(|result| result.ok()).flatten() else {
+                        return;
+                    };
+                    if path.extension().is_none() {
+                        path.set_extension("html");
+                    }
+
+                    let open_after = chosen_settings.open_after_export;
+                    let task_opt = window
+                        .update(|_, cx| {
+                            let request = diff_view.read(cx).export_snapshot(chosen_settings, path.clone(), cx);
+                            let service = AppState::global(cx).diff_service.clone();
+                            service.export_diff_html(request, cx)
+                        })
+                        .ok();
+
+                    let Some(task) = task_opt else {
+                        return;
+                    };
+
+                    match task.await {
+                        Ok(res) => {
+                            let file_name = res.output_path.file_name().and_then(|n| n.to_str()).unwrap_or("report.html").to_string();
+                            let rows_str = crate::core::format::format_with_commas(res.summary.exported_rows);
+                            let msg = if res.summary.truncated {
+                                format!(
+                                    "Exported Diff HTML to {file_name} ({rows_str} rows; truncated at row cap, {} chunk(s) omitted)",
+                                    crate::core::format::format_with_commas(res.summary.omitted_diff_chunks)
+                                )
+                            } else {
+                                format!("Exported Diff HTML to {file_name} ({rows_str} rows)")
+                            };
+
+                            if open_after {
+                                crate::service::diff_service::open_file_in_browser(&res.output_path);
+                            }
+
+                            let _ = window.update(|window, cx| {
+                                window.push_notification(notification::info(msg), cx);
+                            });
+                        }
+                        Err(e) => {
+                            let _ = window.update(|window, cx| {
+                                window.push_notification(notification::error(format!("Failed to export Diff HTML: {e}")), cx);
+                            });
+                        }
+                    }
+                })
+                .detach();
+            });
+        });
+    }
+
     pub(crate) fn on_action_load_structure_definition(&mut self, _: &LoadStructureDefinition, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_editor(cx).is_none() {
             return;

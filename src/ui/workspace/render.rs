@@ -118,6 +118,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_action_compare_visible_panes))
             .on_action(cx.listener(Self::on_action_swap_diff_files))
             .on_action(cx.listener(Self::on_action_refresh_diff))
+            .on_action(cx.listener(Self::on_action_export_diff_html))
             .on_action(cx.listener(Self::on_action_next_difference))
             .on_action(cx.listener(Self::on_action_prev_difference))
             .on_action(cx.listener(Self::on_action_next_unsaved_change))

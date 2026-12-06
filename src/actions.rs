@@ -123,6 +123,9 @@ pub struct SwapDiffFiles;
 pub struct RefreshDiff;
 
 #[derive(Clone, PartialEq, Action)]
+pub struct ExportDiffHtml;
+
+#[derive(Clone, PartialEq, Action)]
 pub struct NextDifference;
 
 #[derive(Clone, PartialEq, Action)]

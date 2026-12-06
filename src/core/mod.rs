@@ -31,6 +31,7 @@ pub mod search;
 pub mod checksum;
 pub mod compression;
 pub mod diff;
+pub mod diff_export;
 pub mod entropy;
 pub mod inspector;
 pub mod strings;
