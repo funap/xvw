@@ -53,7 +53,7 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
 - 📦 **Compressed Stream Search & Selection Extraction (Zlib, Gzip, Raw Deflate & Zstd)**  
   Select **Zlib** or **Zstd** in the Compression panel to scan binaries for embedded compressed streams (with Adler-32 / XXH64 checksum verification), sort results by address, size, or preview, jump straight to each stream, and open the decompressed payload in a new editable document tab — or right-click any selected byte range (or open the **Analysis** menu) and choose **Decompress Selection** (**Zlib**, **Gzip**, **Raw Deflate**, or **Zstd**) to extract it directly into a new buffer tab.
 - ⚖️ **Synchronized Side-by-Side Diff & HTML Report Export**  
-  Compare two binary files side by side with synchronized scrolling, difference counters, and clear delta highlights, and export comparisons as self-contained HTML5 diff reports via an options modal (with persistent defaults in **Settings → DIFF HTML EXPORT**), supporting Side-by-Side/Unified layouts, Auto/Light/Dark themes, toggleable inline interactive JS features, SHA-256/CRC32 checksums, and print stylesheets.
+  Compare two binary files side by side with synchronized scrolling, difference counters, and clear delta highlights, and export comparisons as self-contained HTML5 diff reports via an options modal (with persistent defaults in **Settings → DIFF HTML EXPORT**), supporting Side-by-Side/Unified layouts, Follow App or any embedded `xvw` theme, toggleable inline interactive JS features (navigation, layout switcher, byte inspector), SHA-256/CRC32 checksums, and print stylesheets.
 - 📝 **Integrated Scratchpad**  
   Jot down thoughts, track findings, and take notes directly alongside binary data without leaving your analysis workspace.
 - 🌐 **40+ Text Encodings**  
@@ -84,7 +84,7 @@ Spot byte patterns, compression boundaries, and encryption blocks with 2D heatma
 </p>
 
 ### ⚖️ Side-by-Side Binary Comparison (Diff) & HTML Export
-Verify firmware patches, inspect file mutations, and track binary deltas with synchronized dual-pane diffing, or generate shareable self-contained HTML reports (GUI modal or headless CLI) with configurable context folding, layouts, themes, checksums, and toggleable interactive controls.
+Verify firmware patches, inspect file mutations, and track binary deltas with synchronized dual-pane diffing, or generate shareable self-contained HTML reports (GUI modal or headless CLI) with configurable context folding, layouts, app-linked or custom `xvw` themes, checksums, and toggleable interactive controls.
 
 <p align="center">
   <img src="docs/images/diff.png" alt="Binary Diff View" width="850" style="border-radius: 6px;" />
@@ -167,9 +167,9 @@ xvw --diff original.bin patched.bin
 # Export a self-contained HTML diff report headlessly (inherits Settings defaults)
 xvw --diff original.bin patched.bin --export-html diff-report.html
 
-# Export a pure static unified dark-theme HTML report without embedded JavaScript
+# Export a pure static unified Tokyo Night HTML report without embedded JavaScript
 xvw --diff a.bin b.bin --export-html report.html \
-  --diff-layout unified --diff-theme dark --diff-no-interactive
+  --diff-layout unified --diff-theme "Tokyo Night" --diff-no-interactive
 
 # Open a file directly with a specific sidebar panel
 # (Options: files, strings, compression (or zlib/zstd), structure, inspector, map, checksum, bookmarks)
@@ -182,8 +182,8 @@ xvw --help
 Common headless Diff HTML flags (defaulting to **Settings → DIFF HTML EXPORT**):
 - `--export-html <OUT.html>` / `--diff-html <OUT.html>`: write report headlessly without launching the GUI
 - `--diff-scope context|all`, `--diff-context <N>`, `--diff-max-rows <N>` (`0` = unlimited)
-- `--diff-layout side-by-side|unified`, `--diff-theme auto|light|dark`
-- `--diff-interactive` / `--diff-no-interactive`, `--diff-navigation` / `--diff-no-navigation`, `--diff-view-toggles` / `--diff-no-view-toggles`, `--diff-inspector` / `--diff-no-inspector`
+- `--diff-layout side-by-side|unified`, `--diff-theme follow-app|<THEME_NAME>` (any embedded `xvw` theme, e.g. `"Tokyo Night"`, `"Catppuccin Mocha"`, or `light`/`dark`)
+- `--diff-interactive` / `--diff-no-interactive`, `--diff-navigation` / `--diff-no-navigation`, `--diff-view-toggles` / `--diff-no-view-toggles` (layout switcher), `--diff-inspector` / `--diff-no-inspector`
 - `--diff-checksums` / `--diff-no-checksums`, `--diff-text` / `--diff-no-text`, `--diff-full-paths` / `--diff-no-full-paths`, `--diff-inherit-display` / `--diff-standard-hex`, `--diff-encoding <NAME>`, `--diff-bytes-per-row <N>`, `--diff-open` / `--diff-no-open`
 
 ---
