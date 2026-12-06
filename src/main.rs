@@ -22,13 +22,35 @@ use ui::workspace::Workspace;
 fn main() {
     init_panic_hook();
 
+    let launch_args = LaunchArgs::parse();
+
+    if launch_args.show_help {
+        println!("{}", launch_args::cli_help_text());
+        return;
+    }
+
+    if launch_args.wants_headless_diff_export() {
+        let settings = settings::Settings::load();
+        match execute_headless_diff_html_export(&launch_args, &settings) {
+            Ok((res, summary, open_after)) => {
+                println!("{summary}");
+                if open_after {
+                    service::diff_service::open_file_in_browser(&res.output_path);
+                }
+                return;
+            }
+            Err(err) => {
+                eprintln!("xvw: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("initialize tokio runtime");
     let _guard = rt.enter();
-
-    let launch_args = LaunchArgs::parse();
 
     let app = gpui_kit::application().with_assets(Assets);
 
@@ -36,6 +58,43 @@ fn main() {
         init_app(cx);
         Workspace::open_window(cx, launch_args).detach();
     });
+}
+
+fn execute_headless_diff_html_export(
+    launch_args: &LaunchArgs,
+    app_settings: &settings::Settings,
+) -> Result<(service::diff_service::DiffHtmlExportResult, String, bool), String> {
+    let plan = launch_args
+        .resolve_headless_diff_export(app_settings)?
+        .ok_or_else(|| "headless diff export was not requested".to_string())?;
+
+    let open_after = plan.config.settings.open_after_export;
+    let scope_cli = plan.config.settings.scope.cli_value();
+    let layout_cli = plan.config.settings.layout.cli_value();
+    let theme_cli = plan.config.settings.theme.cli_value();
+    let interactive = plan.config.settings.has_any_interactive_script();
+
+    let res = service::diff_service::export_diff_html_from_paths(&plan.left_path, &plan.right_path, &plan.output_path, plan.config)
+        .map_err(|e| format!("failed to export diff HTML: {e}"))?;
+
+    let rows_str = crate::core::format::format_with_commas(res.summary.exported_rows);
+    let bytes_written_usize = usize::try_from(res.bytes_written).unwrap_or(usize::MAX);
+    let size_str = crate::core::format::format_size_friendly(bytes_written_usize);
+    let chunks_str = crate::core::format::format_with_commas(res.summary.stats.diff_chunk_count);
+
+    let mut summary = format!(
+        "Exported diff HTML to {} ({size_str}, {rows_str} rows, {chunks_str} differing chunk(s); scope={scope_cli}, layout={layout_cli}, theme={theme_cli}, interactive={interactive})",
+        res.output_path.display()
+    );
+    if res.summary.truncated {
+        summary.push_str(&format!(
+            "\nWarning: report truncated at row cap ({rows_str} / {} planned rows; {} differing chunk(s) omitted)",
+            crate::core::format::format_with_commas(res.summary.planned_rows),
+            crate::core::format::format_with_commas(res.summary.omitted_diff_chunks),
+        ));
+    }
+
+    Ok((res, summary, open_after))
 }
 
 /// Sets up a global panic hook with backtrace logging to a safe application data path.
@@ -69,4 +128,71 @@ fn init_app(cx: &mut App) {
     settings::register_quit_handler(cx);
     keybindings::init(cx);
     ui::init(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_execute_headless_diff_html_export_interactive_and_static() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let temp_dir = std::env::temp_dir().join(format!("xvw_headless_cli_test_{}_{}", std::process::id(), nanos));
+        std::fs::create_dir_all(&temp_dir).expect("create temp test dir");
+
+        let left_path = temp_dir.join("left.bin");
+        let right_path = temp_dir.join("right.bin");
+        std::fs::write(&left_path, b"HELLO_WORLD_0001\x00\x01\x02\x03").expect("write left");
+        std::fs::write(&right_path, b"HELLO_X_RLD_0001\x00\x01\xff\x03").expect("write right");
+
+        let settings = settings::Settings::default();
+
+        // 1. Default interactive export
+        let interactive_out = temp_dir.join("interactive.html");
+        let args_interactive = LaunchArgs::parse_from_args([
+            "--diff",
+            &left_path.to_string_lossy(),
+            &right_path.to_string_lossy(),
+            "--export-html",
+            &interactive_out.to_string_lossy(),
+        ]);
+        let (res_int, summary_int, open_after_int) = execute_headless_diff_html_export(&args_interactive, &settings).expect("interactive headless export");
+        assert!(!open_after_int);
+        assert!(res_int.bytes_written > 0);
+        assert!(summary_int.contains("scope=context"));
+        assert!(summary_int.contains("interactive=true"));
+        let html_int = std::fs::read_to_string(&interactive_out).expect("read interactive html");
+        assert!(html_int.contains("<!DOCTYPE html>"));
+        assert!(html_int.contains("<script"));
+        assert!(html_int.contains("data-layout=\"side-by-side\""));
+
+        // 2. Static unified dark export
+        let static_out = temp_dir.join("static.html");
+        let args_static = LaunchArgs::parse_from_args([
+            "--diff",
+            &left_path.to_string_lossy(),
+            &right_path.to_string_lossy(),
+            "--export-html",
+            &static_out.to_string_lossy(),
+            "--diff-no-interactive",
+            "--diff-layout",
+            "unified",
+            "--diff-theme",
+            "dark",
+        ]);
+        let (res_stat, summary_stat, open_after_stat) = execute_headless_diff_html_export(&args_static, &settings).expect("static headless export");
+        assert!(!open_after_stat);
+        assert!(res_stat.bytes_written > 0);
+        assert!(summary_stat.contains("layout=unified"));
+        assert!(summary_stat.contains("theme=dark"));
+        assert!(summary_stat.contains("interactive=false"));
+        let html_stat = std::fs::read_to_string(&static_out).expect("read static html");
+        assert!(html_stat.contains("<!DOCTYPE html>"));
+        assert!(html_stat.contains("data-layout=\"unified\""));
+        assert!(html_stat.contains("data-theme=\"dark\""));
+        assert!(!html_stat.contains("<script"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }
