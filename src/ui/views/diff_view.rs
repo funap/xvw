@@ -139,6 +139,23 @@ pub(crate) fn step_diff_index(current_index: usize, diff_count: usize, forward: 
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffSide {
+    Left,
+    Right,
+}
+
+/// Resolves which pane should receive synchronized scroll updates from `source_id`.
+pub(crate) fn resolve_sync_peer_side<Id: PartialEq>(source_id: Id, left_id: Id, right_id: Id) -> Option<DiffSide> {
+    if source_id == left_id {
+        Some(DiffSide::Right)
+    } else if source_id == right_id {
+        Some(DiffSide::Left)
+    } else {
+        None
+    }
+}
+
 /// Builds sorted highlight ranges from a `DiffResult`, highlighting the active chunk distinctly.
 pub(crate) fn collect_diff_highlights(result: &DiffResult, current_index: usize, passive_color: Hsla, active_color: Hsla) -> Vec<(Range<usize>, Hsla)> {
     let mut highlights = Vec::new();
@@ -462,62 +479,12 @@ impl DiffView {
             this.on_editor_updated(cx);
         }));
 
-        subscriptions.push(cx.subscribe_in(&left_view, window, |this, _left_view, event, _window, cx| {
-            if matches!(event, HexViewEvent::EscapePressed) {
-                this.dismiss_active_overlay(cx);
-                return;
-            }
-            if this.sync_scroll && !this.is_syncing {
-                this.is_syncing = true;
-                match event {
-                    HexViewEvent::Scrolled(offset) => {
-                        this.right_view.update(cx, |view, cx| {
-                            view.scroll_to_row(*offset, cx);
-                        });
-                    }
-                    HexViewEvent::HorizontalScrolled { target, progress }
-                        if matches!(
-                            target,
-                            HorizontalScrollTarget::View | HorizontalScrollTarget::Column(ScrollColumn::Hex | ScrollColumn::Ascii)
-                        ) =>
-                    {
-                        this.right_view.update(cx, |view, cx| {
-                            view.set_horizontal_scroll(*target, *progress, cx);
-                        });
-                    }
-                    _ => {}
-                }
-                this.is_syncing = false;
-            }
+        subscriptions.push(cx.subscribe_in(&left_view, window, |this, source_view, event, _window, cx| {
+            this.handle_pane_hex_view_event(source_view.entity_id(), event, cx);
         }));
 
-        subscriptions.push(cx.subscribe_in(&right_view, window, |this, _right_view, event, _window, cx| {
-            if matches!(event, HexViewEvent::EscapePressed) {
-                this.dismiss_active_overlay(cx);
-                return;
-            }
-            if this.sync_scroll && !this.is_syncing {
-                this.is_syncing = true;
-                match event {
-                    HexViewEvent::Scrolled(offset) => {
-                        this.left_view.update(cx, |view, cx| {
-                            view.scroll_to_row(*offset, cx);
-                        });
-                    }
-                    HexViewEvent::HorizontalScrolled { target, progress }
-                        if matches!(
-                            target,
-                            HorizontalScrollTarget::View | HorizontalScrollTarget::Column(ScrollColumn::Hex | ScrollColumn::Ascii)
-                        ) =>
-                    {
-                        this.left_view.update(cx, |view, cx| {
-                            view.set_horizontal_scroll(*target, *progress, cx);
-                        });
-                    }
-                    _ => {}
-                }
-                this.is_syncing = false;
-            }
+        subscriptions.push(cx.subscribe_in(&right_view, window, |this, source_view, event, _window, cx| {
+            this.handle_pane_hex_view_event(source_view.entity_id(), event, cx);
         }));
 
         subscriptions.push(cx.observe_global::<Appearance>(|this, cx| {
@@ -1813,8 +1780,67 @@ impl DiffView {
         }
     }
 
+    fn sync_peer_view(&self, source_view_id: EntityId) -> Option<&Entity<HexView>> {
+        match resolve_sync_peer_side(source_view_id, self.left_view.entity_id(), self.right_view.entity_id()) {
+            Some(DiffSide::Left) => Some(&self.left_view),
+            Some(DiffSide::Right) => Some(&self.right_view),
+            None => None,
+        }
+    }
+
+    fn sync_scroll_from_active_side(&mut self, cx: &mut Context<Self>) {
+        if !self.sync_scroll || self.is_syncing {
+            return;
+        }
+        let source_view = self.active_side_hex_view();
+        let Some(target_view) = self.sync_peer_view(source_view.entity_id()).cloned() else {
+            return;
+        };
+        let target_row = source_view.read(cx).current_scroll_top_row();
+        self.is_syncing = true;
+        target_view.update(cx, |view, cx| {
+            view.scroll_to_row(target_row, cx);
+        });
+        self.is_syncing = false;
+    }
+
+    fn handle_pane_hex_view_event(&mut self, source_view_id: EntityId, event: &HexViewEvent, cx: &mut Context<Self>) {
+        if matches!(event, HexViewEvent::EscapePressed) {
+            self.dismiss_active_overlay(cx);
+            return;
+        }
+        if self.sync_scroll && !self.is_syncing {
+            let Some(target_view) = self.sync_peer_view(source_view_id).cloned() else {
+                return;
+            };
+            self.is_syncing = true;
+            match event {
+                HexViewEvent::Scrolled(offset) => {
+                    target_view.update(cx, |view, cx| {
+                        view.scroll_to_row(*offset, cx);
+                    });
+                }
+                HexViewEvent::HorizontalScrolled { target, progress }
+                    if matches!(
+                        target,
+                        HorizontalScrollTarget::View | HorizontalScrollTarget::Column(ScrollColumn::Hex | ScrollColumn::Ascii)
+                    ) =>
+                {
+                    target_view.update(cx, |view, cx| {
+                        view.set_horizontal_scroll(*target, *progress, cx);
+                    });
+                }
+                _ => {}
+            }
+            self.is_syncing = false;
+        }
+    }
+
     pub(crate) fn toggle_sync_scroll(&mut self, _: &ToggleSyncScroll, _window: &mut Window, cx: &mut Context<Self>) {
         self.sync_scroll = !self.sync_scroll;
+        if self.sync_scroll {
+            self.sync_scroll_from_active_side(cx);
+        }
         cx.notify();
     }
 
@@ -1825,6 +1851,7 @@ impl DiffView {
         std::mem::swap(&mut self._left_lease, &mut self._right_lease);
         self.last_state_ids = (self.last_state_ids.1, self.last_state_ids.0);
         self.update_top_overlay_state(cx);
+        self.update_highlights(cx);
         self.schedule_diff_recompute(false, true, cx);
     }
 
@@ -2105,9 +2132,8 @@ impl Render for DiffView {
                             Button::new("sync-scroll").icon(IconName::Minus).ghost().small().label("Sync")
                         }
                         .tooltip(sync_tooltip)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.sync_scroll = !this.sync_scroll;
-                            cx.notify();
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sync_scroll(&ToggleSyncScroll, window, cx);
                         })),
                     )
                     .child(
@@ -2447,10 +2473,25 @@ impl crate::ui::pane::WorkspaceTab for Entity<DiffView> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Hsla, Rgba, blend_opaque, clamp_diff_index, collect_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla,
-        merge_diff_and_search_highlights, modified_chunk_at, modified_chunk_count, step_diff_index,
+        DiffSide, Hsla, Rgba, blend_opaque, clamp_diff_index, collect_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla,
+        merge_diff_and_search_highlights, modified_chunk_at, modified_chunk_count, resolve_sync_peer_side, step_diff_index,
     };
     use crate::core::diff::compute_simple_diff;
+
+    #[test]
+    fn test_resolve_sync_peer_side_before_and_after_swap() {
+        let view_a = 1usize;
+        let view_b = 2usize;
+
+        // Before swap: left = view_a, right = view_b
+        assert_eq!(resolve_sync_peer_side(view_a, view_a, view_b), Some(DiffSide::Right));
+        assert_eq!(resolve_sync_peer_side(view_b, view_a, view_b), Some(DiffSide::Left));
+
+        // After swap: left = view_b, right = view_a
+        assert_eq!(resolve_sync_peer_side(view_a, view_b, view_a), Some(DiffSide::Left));
+        assert_eq!(resolve_sync_peer_side(view_b, view_b, view_a), Some(DiffSide::Right));
+        assert_eq!(resolve_sync_peer_side(99, view_b, view_a), None);
+    }
 
     #[test]
     fn test_step_and_clamp_diff_index() {
