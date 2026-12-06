@@ -52,8 +52,8 @@ Zed の GPUI で構築された、クロスプラットフォーム対応のバ�
   バイト値をグレースケール、バイトカテゴリ、レインボーなどのカラーモードで2Dビットマップ可視化。コード領域、圧縮領域、暗号化ペイロードなどを視覚的に識別可能。
 - 📦 **圧縮ストリーム検索＆選択範囲展開（Zlib / Gzip / Raw Deflate / Zstd）**  
   Compressionパネルでアルゴリズム（**Zlib** または **Zstd**）を指定してバイナリ内の埋め込み圧縮ストリーム（Adler-32 / XXH64チェックサム検証済み）をスキャンし、アドレス・サイズ・プレビューでのソート、該当領域へのジャンプ、および展開結果の新規ドキュメントタブ作成が可能。さらに、任意の選択範囲を右クリックメニュー（または **Analysis** メニュー）の **Decompress Selection** から **Zlib** / **Gzip** / **Raw Deflate** / **Zstd** として新しい編集可能バッファタブに直接展開可能。
-- ⚖️ **2画面同期バイナリDiff（差分比較）**  
-  2つのバイナリファイルを左右に並べて比較。同期スクロール、差分カウンター、明確な差分ハイライト機能を搭載。
+- ⚖️ **2画面同期バイナリDiff（差分比較）＆ HTMLレポート出力**  
+  2つのバイナリファイルを左右に並べて比較（同期スクロール、差分カウンター、差分ハイライト）できるほか、比較結果を自己完結型 HTML5 レポートとして出力可能。出力モーダルや **Settings → DIFF HTML EXPORT** のデフォルト設定から、レイアウト（Side-by-Side / Unified）、テーマ（Auto / Light / Dark）、コンテキスト折り畳み、SHA-256/CRC32 チェックサム、HTML内のインタラクティブJS機能の有無、印刷用スタイルを柔軟に設定可能。
 - 📝 **統合スクラッチパッド**  
   外部ツールを行き来することなく、バイナリ解析と並行してメモや調査ログ、アイデアを手軽に書き留められる作業用ノート環境。
 - 🌐 **40種類以上の文字コードに対応**  
@@ -83,8 +83,8 @@ Kaitai Struct（`.ksy`）フォーマット定義の動的読み込みや、Prot
   <img src="docs/images/visual_map.png" alt="2Dビジュアルマップ" width="850" style="border-radius: 6px;" />
 </p>
 
-### ⚖️ 2画面同期バイナリ比較（Diff）
-同期スクロール付きデュアルペインDiffによる、ファームウェアのパッチ検証、ファイルの変更点確認、バイナリ差分追跡。
+### ⚖️ 2画面同期バイナリ比較（Diff）＆ HTMLエクスポート
+同期スクロール付きデュアルペインDiffによるファームウェアのパッチ検証・差分追跡に加え、GUIモーダルやヘッドレスCLIから設定可能な自己完結型 HTML 差分レポートを出力可能。コンテキスト行数・レイアウト・テーマ・チェックサム表示・インタラクティブJS機能の切り替えに対応。
 
 <p align="center">
   <img src="docs/images/diff.png" alt="バイナリDiff表示" width="850" style="border-radius: 6px;" />
@@ -149,7 +149,7 @@ cargo run --release
 
 ### コマンドラインでの使用方法
 
-目的の解析ワークフローを直接起動可能なCLIインターフェース:
+目的の解析ワークフローの直接起動や、GUIを起動しないヘッドレスでのHTML差分レポート出力に対応したCLIインターフェース:
 
 ```bash
 # 特定バイナリファイルのオープン
@@ -164,10 +164,27 @@ xvw firmware.bin --ksy specs/firmware.ksy
 # 2つのバイナリファイルの左右比較（Diff）
 xvw --diff original.bin patched.bin
 
+# GUIを起動せずヘッドレスで自己完結型HTML差分レポートを出力（Settingsのデフォルト値を継承）
+xvw --diff original.bin patched.bin --export-html diff-report.html
+
+# Unifiedレイアウト・Darkテーマ・JavaScript無しの静的HTMLとして出力
+xvw --diff a.bin b.bin --export-html report.html \
+  --diff-layout unified --diff-theme dark --diff-no-interactive
+
 # 特定サイドバーパネルの初期表示指定
 # (指定可能: files, strings, compression (zlib/zstdも可), structure, inspector, map, checksum, bookmarks)
 xvw binary.bin --panel map
+
+# 全CLIオプション・Diff HTMLエクスポート用フラグの一覧表示
+xvw --help
 ```
+
+主なヘッドレス Diff HTML エクスポート用フラグ（未指定項目は **Settings → DIFF HTML EXPORT** のデフォルト値を使用）:
+- `--export-html <OUT.html>` / `--diff-html <OUT.html>`: GUIを起動せずHTMLレポートを生成
+- `--diff-scope context|all`、`--diff-context <N>`、`--diff-max-rows <N>`（`0` で上限解除）
+- `--diff-layout side-by-side|unified`、`--diff-theme auto|light|dark`
+- `--diff-interactive` / `--diff-no-interactive`、`--diff-navigation` / `--diff-no-navigation`、`--diff-view-toggles` / `--diff-no-view-toggles`、`--diff-inspector` / `--diff-no-inspector`
+- `--diff-checksums` / `--diff-no-checksums`、`--diff-text` / `--diff-no-text`、`--diff-full-paths` / `--diff-no-full-paths`、`--diff-inherit-display` / `--diff-standard-hex`、`--diff-encoding <NAME>`、`--diff-bytes-per-row <N>`、`--diff-open` / `--diff-no-open`
 
 ---
 
