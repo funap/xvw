@@ -35,7 +35,7 @@ use crate::ui::notification;
 use crate::ui::views::editor_view::{
     GotoBarEvent, GotoOffsetBar, SearchBar, SearchBarEvent, SearchMatchStatus, find_index_containing_offset, format_selection_for_find,
 };
-use crate::ui::views::hex_view::{HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn};
+use crate::ui::views::hex_view::{HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn, ensure_contrast};
 
 const CONTEXT: &str = "DiffView";
 const LIVE_DIFF_DEBOUNCE_MS: u64 = 60;
@@ -183,6 +183,25 @@ impl DiffHighlightColors {
             removed_active,
             added_passive: blend_opaque(theme.background, added_active, PASSIVE_DIFF_BLEND_ALPHA),
             added_active,
+        }
+    }
+
+    /// Resolves vivid, contrast-checked diff colors for scrollbar overview marks.
+    pub fn for_scrollbar(theme: &Theme) -> Self {
+        let resolve = |c: Hsla| {
+            let opaque = if c.a >= 1.0 { c } else { blend_opaque(theme.background, c, c.a) };
+            ensure_contrast(opaque, theme.background, 3.0)
+        };
+        let modified = resolve(theme.yellow);
+        let removed = resolve(theme.danger);
+        let added = resolve(theme.success);
+        Self {
+            modified_passive: modified,
+            modified_active: modified,
+            removed_passive: removed,
+            removed_active: removed,
+            added_passive: added,
+            added_active: added,
         }
     }
 }
@@ -1763,6 +1782,7 @@ impl DiffView {
     fn update_highlights(&mut self, cx: &mut Context<Self>) {
         let theme = cx.theme();
         let colors = DiffHighlightColors::from_theme(theme);
+        let sb_colors = DiffHighlightColors::for_scrollbar(theme);
         let left_len = self.left_document.read().map(|d| d.buffer.len()).unwrap_or(0);
         let right_len = self.right_document.read().map(|d| d.buffer.len()).unwrap_or(0);
         let left_diff_highlights = self
@@ -1775,30 +1795,48 @@ impl DiffView {
             .as_ref()
             .map(|result| collect_side_diff_highlights(result, left_len, right_len, DiffSide::Right, self.current_diff_index, colors))
             .unwrap_or_default();
+        let left_sb_highlights = Arc::new(
+            self.diff_result
+                .as_ref()
+                .map(|result| collect_side_diff_highlights(result, left_len, right_len, DiffSide::Left, self.current_diff_index, sb_colors))
+                .unwrap_or_default(),
+        );
+        let right_sb_highlights = Arc::new(
+            self.diff_result
+                .as_ref()
+                .map(|result| collect_side_diff_highlights(result, left_len, right_len, DiffSide::Right, self.current_diff_index, sb_colors))
+                .unwrap_or_default(),
+        );
 
         let search_highlights = self.active_side_search_highlights(cx);
         if search_highlights.is_empty() {
             self.left_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(left_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
             });
             self.right_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(right_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
             });
         } else if self.is_left_focused() {
             let merged_left = Arc::new(merge_diff_and_search_highlights(&left_diff_highlights, &search_highlights));
             self.left_view.update(cx, |view, cx| {
                 view.set_highlights_arc(merged_left, cx);
+                view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
             });
             self.right_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(right_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
             });
         } else {
             let merged_right = Arc::new(merge_diff_and_search_highlights(&right_diff_highlights, &search_highlights));
             self.left_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(left_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
             });
             self.right_view.update(cx, |view, cx| {
                 view.set_highlights_arc(merged_right, cx);
+                view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
             });
         }
     }
@@ -2677,6 +2715,23 @@ mod tests {
         assert_ne!(colors.modified_active, colors.removed_active);
         assert_ne!(colors.modified_active, colors.added_active);
         assert_ne!(colors.removed_active, colors.added_active);
+    }
+
+    #[test]
+    fn test_diff_highlight_colors_for_scrollbar_ensures_contrast_and_uniform_marks() {
+        let mut light_theme = Theme::default();
+        light_theme.background = hsla(0.0, 0.0, 1.0, 1.0);
+        // Very bright yellow on white would fail 3:1 contrast without adjustment
+        light_theme.yellow = hsla(50.0 / 360.0, 0.95, 0.72, 1.0);
+        light_theme.danger = hsla(0.0, 0.8, 0.5, 1.0);
+        light_theme.success = hsla(130.0 / 360.0, 0.7, 0.45, 1.0);
+
+        let sb = DiffHighlightColors::for_scrollbar(&light_theme);
+        assert_eq!(sb.modified_passive, sb.modified_active);
+        assert_eq!(sb.removed_passive, sb.removed_active);
+        assert_eq!(sb.added_passive, sb.added_active);
+        assert!(sb.modified_active.l < light_theme.yellow.l);
+        assert_eq!(sb.modified_active.a, 1.0);
     }
 
     #[test]

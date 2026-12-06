@@ -27,7 +27,7 @@ pub use layout::{
 };
 #[cfg(test)]
 pub use layout::{hex_grid_width, hex_grid_x};
-pub use paint::{CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, calculate_description_indent_level};
+pub use paint::{CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, calculate_description_indent_level, ensure_contrast};
 pub use types::*;
 
 use crate::app_state::InsertModeState;
@@ -73,6 +73,9 @@ pub struct HexView {
     highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     highlights_version: u64,
     effective_highlights_cache: std::rc::Rc<std::cell::RefCell<EffectiveHighlightsCache>>,
+    scrollbar_highlights: Arc<Vec<(Range<usize>, Hsla)>>,
+    scrollbar_highlights_version: u64,
+    cached_scrollbar_marks: std::rc::Rc<std::cell::RefCell<paint::CachedScrollbarMarks>>,
     show_offset: bool,
     show_header: bool,
     show_ascii: bool,
@@ -144,6 +147,7 @@ impl HexView {
         let row_cache = std::rc::Rc::new(std::cell::RefCell::new(RowRenderCache::default()));
         let paint_row_scratch = std::rc::Rc::new(std::cell::RefCell::new(PaintRowScratch::default()));
         let effective_highlights_cache = std::rc::Rc::new(std::cell::RefCell::new(EffectiveHighlightsCache::default()));
+        let cached_scrollbar_marks = std::rc::Rc::new(std::cell::RefCell::new(paint::CachedScrollbarMarks::default()));
         let font_size_prop = px(14.0);
         let hex_col_width = 0.0;
         let focus_handle = cx.focus_handle();
@@ -310,6 +314,9 @@ impl HexView {
             highlights: Arc::new(Vec::new()),
             highlights_version: 0,
             effective_highlights_cache,
+            scrollbar_highlights: Arc::new(Vec::new()),
+            scrollbar_highlights_version: 0,
+            cached_scrollbar_marks,
             show_offset: true,
             show_header: true,
             show_ascii: true,
@@ -1224,6 +1231,15 @@ impl HexView {
         }
         self.highlights = highlights;
         self.highlights_version = self.highlights_version.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn set_scrollbar_highlights_arc(&mut self, highlights: Arc<Vec<(Range<usize>, Hsla)>>, cx: &mut Context<Self>) {
+        if Arc::ptr_eq(&self.scrollbar_highlights, &highlights) || self.scrollbar_highlights.as_ref() == highlights.as_ref() {
+            return;
+        }
+        self.scrollbar_highlights = highlights;
+        self.scrollbar_highlights_version = self.scrollbar_highlights_version.wrapping_add(1);
         cx.notify();
     }
 
