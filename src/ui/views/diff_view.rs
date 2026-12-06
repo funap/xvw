@@ -862,7 +862,6 @@ impl DiffView {
                 settings,
                 display,
                 generated_at_utc: current_utc_timestamp(),
-                app_version: env!("CARGO_PKG_VERSION"),
             },
             output_path,
         }

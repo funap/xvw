@@ -25,7 +25,6 @@ fn default_config() -> DiffHtmlExportConfig {
         settings: DiffHtmlExportSettings::default(),
         display: DiffHtmlDisplayConfig::standard_hex(HexCase::Lower),
         generated_at_utc: "2026-12-05 12:00:00 UTC".to_string(),
-        app_version: "0.15.0",
     }
 }
 
@@ -42,6 +41,36 @@ fn test_identical_files_report_shows_identical_badge_and_100_percent() {
     assert!(html.contains("100.00% identical"));
     assert!(html.contains("64 identical bytes omitted"));
     assert!(!html.contains("Difference Index"));
+}
+
+#[test]
+fn test_header_decluttered_generated_top_right_and_subgrid_alignment() {
+    let left_data = b"ABCDEFGH";
+    let right_data = b"ABXXEFGH";
+    let diff = compute_simple_diff(left_data, right_data);
+    let map = AddressMap::single_segment(0x1000, left_data.len());
+    let mut cfg = default_config();
+    cfg.display.encoding = Encoding::Utf8;
+
+    let html = render_diff_html_to_string(&side("left.bin", left_data, &map), &side("right.bin", right_data, &map), &diff, &cfg);
+
+    // Clutter metadata pills are removed
+    assert!(!html.contains("xvw v"));
+    assert!(!html.contains("Encoding:"));
+    assert!(!html.contains("B/row"));
+    assert!(!html.contains("HEX /"));
+    assert!(!html.contains("Scope:"));
+    assert!(!html.contains("Address Map:"));
+    assert!(!html.contains("class=\"meta-pills\""));
+
+    // Quiet top-right Generated timestamp
+    assert!(html.contains("<div class=\"header-top\">"));
+    assert!(html.contains("<div class=\"generated-at\">Generated: 2026-12-05 12:00:00 UTC</div>"));
+
+    // Shared grid + subgrid column alignment for Offset / Left / Right headers and rows
+    assert!(html.contains("grid-template-columns: subgrid;"));
+    assert!(html.contains("--gutter-w: calc("));
+    assert!(html.contains("side-hdr-unified"));
 }
 
 #[test]

@@ -260,7 +260,6 @@ pub struct DiffHtmlExportConfig {
     pub settings: DiffHtmlExportSettings,
     pub display: DiffHtmlDisplayConfig,
     pub generated_at_utc: String,
-    pub app_version: &'static str,
 }
 
 /// One side (left or right) supplied to [`write_diff_html`].

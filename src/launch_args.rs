@@ -365,7 +365,6 @@ impl LaunchArgs {
                 settings: export_settings,
                 display: effective_display,
                 generated_at_utc: current_utc_timestamp(),
-                app_version: env!("CARGO_PKG_VERSION"),
             },
         }))
     }

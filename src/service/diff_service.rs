@@ -265,7 +265,6 @@ mod tests {
             settings,
             display: DiffHtmlDisplayConfig::standard_hex(HexCase::Lower),
             generated_at_utc: "2026-12-05 12:00:00 UTC".to_string(),
-            app_version: "0.15.0",
         }
     }
 

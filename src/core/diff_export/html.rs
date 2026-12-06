@@ -10,7 +10,7 @@ use crate::core::radix::{ByteGroupSize, digit_count, format_group_into};
 
 use super::{
     ByteDiffState, DEFAULT_DIFF_HTML_MAX_INDEX_CHUNKS, DiffByteStats, DiffHtmlDisplayConfig, DiffHtmlExportConfig, DiffHtmlExportSummary, DiffHtmlLayout,
-    DiffHtmlPlanEstimate, DiffHtmlScope, DiffHtmlSideInput, DiffHtmlTheme, collect_modified_chunks, compute_diff_byte_stats, estimate_diff_html_plan,
+    DiffHtmlPlanEstimate, DiffHtmlSideInput, DiffHtmlTheme, collect_modified_chunks, compute_diff_byte_stats, estimate_diff_html_plan,
     resolve_effective_display,
 };
 
@@ -422,38 +422,16 @@ pub fn write_diff_html<W: Write>(
 
     // Header
     writeln!(writer, "<header class=\"report-header\">")?;
-    writeln!(writer, "<div class=\"header-title-row\">")?;
-    write!(writer, "<h1>Binary Diff Report: ")?;
+    writeln!(writer, "<div class=\"header-top\">")?;
+    write!(writer, "<h1>")?;
     write_escaped_str(writer, left.display_name)?;
     write!(writer, " <span class=\"arrow\">&harr;</span> ")?;
     write_escaped_str(writer, right.display_name)?;
     writeln!(writer, "</h1>")?;
-    write!(writer, "<div class=\"meta-pills\">")?;
-    write!(writer, "<span class=\"pill\">Generated: ")?;
+    write!(writer, "<div class=\"generated-at\">Generated: ")?;
     write_escaped_str(writer, &config.generated_at_utc)?;
-    write!(writer, "</span>")?;
-    write!(writer, "<span class=\"pill\">xvw v")?;
-    write_escaped_str(writer, config.app_version)?;
-    write!(writer, "</span>")?;
-    write!(writer, "<span class=\"pill\">Encoding: ")?;
-    write_escaped_str(writer, display.encoding.label())?;
-    write!(writer, "</span>")?;
-    write!(writer, "<span class=\"pill\">{bpr} B/row</span>")?;
-    write!(
-        writer,
-        "<span class=\"pill\">{} / {} / {}</span>",
-        display.radix.short_label(),
-        display.group_size.short_label(),
-        if display.is_big_endian { "BE" } else { "LE" }
-    )?;
-    match settings.scope {
-        DiffHtmlScope::Context => write!(writer, "<span class=\"pill\">Scope: Context ({} rows)</span>", settings.context_rows)?,
-        DiffHtmlScope::All => write!(writer, "<span class=\"pill\">Scope: All Rows</span>")?,
-    }
-    if has_custom_addr {
-        write!(writer, "<span class=\"pill pill-accent\">Address Map: Custom</span>")?;
-    }
-    writeln!(writer, "</div></div>")?;
+    writeln!(writer, "</div>")?;
+    writeln!(writer, "</div>")?;
 
     // Summary Cards Grid
     writeln!(writer, "<div class=\"summary-grid\">")?;
@@ -606,17 +584,30 @@ pub fn write_diff_html<W: Write>(
     let text_col_attr = if settings.include_text_column { "true" } else { "false" };
     writeln!(
         writer,
-        "<main id=\"diff-main\" class=\"diff-main\" data-layout=\"{layout_attr}\" data-diff-only=\"false\" data-custom-addr=\"{custom_addr_attr}\" data-text-col=\"{text_col_attr}\">"
+        "<main id=\"diff-main\" class=\"diff-main\" data-layout=\"{layout_attr}\" data-diff-only=\"false\" data-custom-addr=\"{custom_addr_attr}\" data-text-col=\"{text_col_attr}\" style=\"--gutter-w: calc({addr_width}ch + 22px);\">"
     )?;
     writeln!(writer, "<div class=\"diff-table\" id=\"diff-table\">")?;
 
     // Header row
     writeln!(writer, "<div class=\"diff-header-row\">")?;
     writeln!(writer, "<div class=\"row-gutter\">Offset</div>")?;
-    write!(writer, "<div class=\"side-hdr side-left\">Left (-): ")?;
+    write!(writer, "<div class=\"side-hdr side-left\" title=\"Left (-): ")?;
+    write_escaped_str(writer, left.display_name)?;
+    write!(writer, "\">Left (-): ")?;
     write_escaped_str(writer, left.display_name)?;
     writeln!(writer, "</div>")?;
-    write!(writer, "<div class=\"side-hdr side-right\">Right (+): ")?;
+    write!(writer, "<div class=\"side-hdr side-right\" title=\"Right (+): ")?;
+    write_escaped_str(writer, right.display_name)?;
+    write!(writer, "\">Right (+): ")?;
+    write_escaped_str(writer, right.display_name)?;
+    writeln!(writer, "</div>")?;
+    write!(writer, "<div class=\"side-hdr side-hdr-unified\" title=\"Left (-): ")?;
+    write_escaped_str(writer, left.display_name)?;
+    write!(writer, " / Right (+): ")?;
+    write_escaped_str(writer, right.display_name)?;
+    write!(writer, "\">Left (-): ")?;
+    write_escaped_str(writer, left.display_name)?;
+    write!(writer, " <span class=\"arrow\">/</span> Right (+): ")?;
     write_escaped_str(writer, right.display_name)?;
     writeln!(writer, "</div>")?;
     writeln!(writer, "</div>")?;
@@ -973,20 +964,29 @@ body {
 .muted { color: var(--muted); }
 .page { max-width: 1680px; margin: 0 auto; padding: 16px 20px; }
 
-.report-header h1 { margin: 0 0 8px 0; font-size: 18px; font-weight: 600; word-break: break-word; }
-.report-header .arrow { color: var(--muted); margin: 0 4px; }
-.meta-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
-.pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--muted);
+.header-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
 }
-.pill-accent { color: var(--accent); border-color: var(--accent); }
+.report-header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  word-break: break-word;
+  min-width: 0;
+}
+.report-header .arrow { color: var(--muted); margin: 0 4px; }
+.generated-at {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.78;
+  white-space: nowrap;
+  text-align: right;
+}
 
 .summary-grid {
   display: grid;
@@ -1095,16 +1095,20 @@ body {
   background: var(--bg);
 }
 .diff-table {
-  display: table;
-  width: 100%;
+  display: grid;
+  grid-template-columns: max-content minmax(max-content, 1fr) minmax(max-content, 1fr);
+  width: max-content;
+  min-width: 100%;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
   font-variant-numeric: tabular-nums;
 }
 .diff-header-row, .diff-row {
+  grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: auto 1fr 1fr;
+  grid-template-columns: var(--gutter-w, 10ch) 1fr 1fr;
+  grid-template-columns: subgrid;
   align-items: stretch;
   border-bottom: 1px solid var(--border);
 }
@@ -1115,7 +1119,20 @@ body {
   font-size: 12px;
   color: var(--muted);
 }
-.diff-header-row .row-gutter, .diff-header-row .side-hdr { padding: 6px 10px; }
+.diff-header-row .row-gutter {
+  padding: 6px 10px;
+  font-family: var(--font-sans);
+}
+.diff-header-row .side-hdr {
+  padding: 6px 10px;
+  font-family: var(--font-sans);
+  width: 0;
+  min-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-header-row .side-hdr-unified { display: none; }
 .diff-header-row .side-left { border-right: 1px solid var(--border); }
 
 .diff-row.is-diff { background: var(--row-diff-bg); }
@@ -1163,6 +1180,7 @@ body {
 .cell.is-pin { outline: 2px solid var(--accent); }
 
 .gap-row {
+  grid-column: 1 / -1;
   padding: 5px 12px;
   text-align: center;
   font-family: var(--font-sans);
@@ -1173,16 +1191,26 @@ body {
 }
 
 /* Unified layout */
-.diff-main[data-layout="unified"] .diff-header-row {
-  grid-template-columns: auto 1fr;
+.diff-main[data-layout="unified"] .diff-table {
+  grid-template-columns: max-content minmax(max-content, 1fr);
 }
-.diff-main[data-layout="unified"] .diff-header-row .side-right { display: none; }
-.diff-main[data-layout="unified"] .diff-header-row .side-left { border-right: none; }
+.diff-main[data-layout="unified"] .diff-header-row,
 .diff-main[data-layout="unified"] .diff-row {
-  grid-template-columns: auto 1fr;
+  grid-template-columns: var(--gutter-w, 10ch) 1fr;
+  grid-template-columns: subgrid;
+}
+.diff-main[data-layout="unified"] .diff-header-row .side-left,
+.diff-main[data-layout="unified"] .diff-header-row .side-right {
+  display: none;
+}
+.diff-main[data-layout="unified"] .diff-header-row .side-hdr-unified {
+  display: block;
+  grid-column: 2;
+}
+.diff-main[data-layout="unified"] .diff-row {
   grid-template-rows: auto auto;
 }
-.diff-main[data-layout="unified"] .diff-row .row-gutter { grid-row: 1 / span 2; }
+.diff-main[data-layout="unified"] .diff-row .row-gutter { grid-column: 1; grid-row: 1 / span 2; }
 .diff-main[data-layout="unified"] .diff-row .side-left { grid-column: 2; grid-row: 1; border-right: none; }
 .diff-main[data-layout="unified"] .diff-row .side-right { grid-column: 2; grid-row: 2; border-top: 1px dashed var(--border); }
 .diff-main[data-layout="unified"] .diff-row.is-equal { grid-template-rows: auto; }
