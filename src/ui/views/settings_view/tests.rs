@@ -194,7 +194,10 @@ fn test_theme_list_delegate_is_item_checked() {
 
 #[test]
 fn test_settings_input_validators() {
-    use super::{validate_bytes_per_row, validate_font_family, validate_font_size, validate_yaml_sha_threshold};
+    use super::{
+        validate_bytes_per_row, validate_diff_html_context_rows, validate_diff_html_max_rows, validate_font_family, validate_font_size,
+        validate_yaml_sha_threshold,
+    };
 
     assert_eq!(validate_font_family(" JetBrains Mono "), Ok("JetBrains Mono".to_string()));
     assert!(validate_font_family("   ").is_err());
@@ -212,6 +215,17 @@ fn test_settings_input_validators() {
     assert_eq!(validate_yaml_sha_threshold("0"), Ok(0));
     assert_eq!(validate_yaml_sha_threshold("32"), Ok(32));
     assert!(validate_yaml_sha_threshold("not-a-num").is_err());
+
+    assert_eq!(validate_diff_html_context_rows("0"), Ok(0));
+    assert_eq!(validate_diff_html_context_rows(" 64 "), Ok(64));
+    assert!(validate_diff_html_context_rows("65").is_err());
+    assert!(validate_diff_html_context_rows("-1").is_err());
+
+    assert_eq!(validate_diff_html_max_rows("0"), Ok(0));
+    assert_eq!(validate_diff_html_max_rows("10000"), Ok(10_000));
+    assert_eq!(validate_diff_html_max_rows("1000000"), Ok(1_000_000));
+    assert!(validate_diff_html_max_rows("1000001").is_err());
+    assert!(validate_diff_html_max_rows("abc").is_err());
 }
 
 #[test]
@@ -222,4 +236,10 @@ fn test_matches_settings_filter() {
     assert!(matches_settings_filter("  font size  ", "Editor", "Font Size", "points"));
     assert!(matches_settings_filter("editor points", "Editor", "Font Size", "points"));
     assert!(!matches_settings_filter("radix", "Editor", "Font Size", "points"));
+    assert!(matches_settings_filter(
+        "html interactive",
+        "Diff HTML Export",
+        "Interactive Features",
+        "inline JavaScript"
+    ));
 }

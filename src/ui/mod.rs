@@ -22,6 +22,7 @@ impl gpui_kit::Global for crate::core::structure::StructureYamlShaThreshold {}
 impl gpui_kit::Global for crate::core::structure::StructureYamlIncludeOffsets {}
 impl gpui_kit::Global for crate::core::editor::OverwriteDeleteBehavior {}
 impl gpui_kit::Global for crate::core::changes::ShowUnsavedChangeMarkers {}
+impl gpui_kit::Global for crate::core::diff_export::DiffHtmlExportSettings {}
 
 /// Initializes all UI panels, dialogs, views, and menus.
 pub fn init(cx: &mut gpui_kit::App) {

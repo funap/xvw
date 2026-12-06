@@ -5,6 +5,10 @@ mod tests;
 
 use crate::core::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::core::changes::{DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, ShowUnsavedChangeMarkers};
+use crate::core::diff_export::{
+    DEFAULT_DIFF_HTML_CONTEXT_ROWS, DEFAULT_DIFF_HTML_MAX_ROWS, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, DiffHtmlTheme,
+    MAX_DIFF_HTML_CONTEXT_ROWS, MAX_DIFF_HTML_MAX_ROWS,
+};
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
@@ -82,6 +86,30 @@ pub(crate) fn validate_yaml_sha_threshold(value: &str) -> Result<usize, String> 
     }
 }
 
+pub(crate) fn validate_diff_html_context_rows(value: &str) -> Result<usize, String> {
+    let parsed = value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format!("Enter an integer (0–{})", MAX_DIFF_HTML_CONTEXT_ROWS))?;
+    if parsed > MAX_DIFF_HTML_CONTEXT_ROWS {
+        Err(format!("Must be at most {}", MAX_DIFF_HTML_CONTEXT_ROWS))
+    } else {
+        Ok(parsed)
+    }
+}
+
+pub(crate) fn validate_diff_html_max_rows(value: &str) -> Result<usize, String> {
+    let parsed = value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format!("Enter an integer (0–{})", MAX_DIFF_HTML_MAX_ROWS))?;
+    if parsed > MAX_DIFF_HTML_MAX_ROWS {
+        Err(format!("Must be at most {}", MAX_DIFF_HTML_MAX_ROWS))
+    } else {
+        Ok(parsed)
+    }
+}
+
 pub(crate) fn matches_settings_filter(query: &str, section: &str, label: &str, description: &str) -> bool {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -99,10 +127,14 @@ pub struct SettingsView {
     font_size_input: Entity<InputState>,
     bytes_per_row_input: Entity<InputState>,
     structure_yaml_sha_threshold_input: Entity<InputState>,
+    diff_html_context_rows_input: Entity<InputState>,
+    diff_html_max_rows_input: Entity<InputState>,
     font_family_error: Option<String>,
     font_size_error: Option<String>,
     bytes_per_row_error: Option<String>,
     yaml_sha_threshold_error: Option<String>,
+    diff_html_context_rows_error: Option<String>,
+    diff_html_max_rows_error: Option<String>,
     theme_preview_state: Rc<RefCell<ThemePreviewState>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -131,17 +163,22 @@ impl SettingsView {
                 .max(MAX_BYTES_PER_ROW as f64)
         });
         let structure_yaml_sha_threshold_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_STRUCTURE_YAML_SHA_THRESHOLD as f64));
+        let diff_html_context_rows_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_DIFF_HTML_CONTEXT_ROWS as f64));
+        let diff_html_max_rows_input = cx.new(|cx| InputState::new(window, cx).step(500.0).min(0.0).max(MAX_DIFF_HTML_MAX_ROWS as f64));
 
         // The global must be retrieved after the entities have been created.
-        let (family, size, bytes_per_row, yaml_sha_threshold) = {
+        let (family, size, bytes_per_row, yaml_sha_threshold, diff_ctx_rows, diff_max_rows) = {
             let appearance = cx.global::<Appearance>();
             let bytes_per_row = cx.global::<BytesPerRow>().0;
             let yaml_sha_threshold = cx.global::<StructureYamlShaThreshold>().0;
+            let diff_export = cx.global::<DiffHtmlExportSettings>();
             (
                 appearance.font_family.clone(),
                 appearance.font_size.to_string(),
                 bytes_per_row.to_string(),
                 yaml_sha_threshold.to_string(),
+                diff_export.context_rows.to_string(),
+                diff_export.max_rows.to_string(),
             )
         };
 
@@ -160,6 +197,14 @@ impl SettingsView {
 
         structure_yaml_sha_threshold_input.update(cx, |input: &mut InputState, cx| {
             input.set_value(yaml_sha_threshold, window, cx);
+        });
+
+        diff_html_context_rows_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(diff_ctx_rows, window, cx);
+        });
+
+        diff_html_max_rows_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(diff_max_rows, window, cx);
         });
 
         let mut subscriptions = Vec::new();
@@ -223,6 +268,11 @@ impl SettingsView {
         }));
 
         subscriptions.push(cx.observe_global::<ShowUnsavedChangeMarkers>(|_, cx| {
+            cx.notify();
+        }));
+
+        subscriptions.push(cx.observe_global_in::<DiffHtmlExportSettings>(window, |this, window, cx| {
+            this.sync_inputs_from_globals(window, cx);
             cx.notify();
         }));
 
@@ -311,6 +361,49 @@ impl SettingsView {
             },
         ));
 
+        subscriptions.push(cx.subscribe(
+            &diff_html_context_rows_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
+                if let input::InputEvent::Change = event {
+                    let value = input.read(cx).value().to_string();
+                    match validate_diff_html_context_rows(&value) {
+                        Ok(rows) => {
+                            this.diff_html_context_rows_error = None;
+                            cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
+                                current.context_rows = rows;
+                            });
+                            crate::settings::save_current(cx);
+                        }
+                        Err(err) => {
+                            this.diff_html_context_rows_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+            },
+        ));
+
+        subscriptions.push(
+            cx.subscribe(&diff_html_max_rows_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
+                if let input::InputEvent::Change = event {
+                    let value = input.read(cx).value().to_string();
+                    match validate_diff_html_max_rows(&value) {
+                        Ok(rows) => {
+                            this.diff_html_max_rows_error = None;
+                            cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
+                                current.max_rows = rows;
+                            });
+                            crate::settings::save_current(cx);
+                        }
+                        Err(err) => {
+                            this.diff_html_max_rows_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+            }),
+        );
+
         subscriptions.push(cx.subscribe(&theme_select, |this, _, event: &SelectEvent<ThemeListDelegate>, cx| {
             if let SelectEvent::Confirm(Some(theme_name)) = event {
                 this.theme_preview_state.borrow_mut().confirm();
@@ -365,10 +458,14 @@ impl SettingsView {
             font_size_input,
             bytes_per_row_input,
             structure_yaml_sha_threshold_input,
+            diff_html_context_rows_input,
+            diff_html_max_rows_input,
             font_family_error: None,
             font_size_error: None,
             bytes_per_row_error: None,
             yaml_sha_threshold_error: None,
+            diff_html_context_rows_error: None,
+            diff_html_max_rows_error: None,
             theme_preview_state,
             _subscriptions: subscriptions,
         }
@@ -380,6 +477,9 @@ impl SettingsView {
         let size_str = appearance.font_size.to_string();
         let bytes_per_row_str = cx.global::<BytesPerRow>().0.to_string();
         let yaml_sha_threshold_str = cx.global::<StructureYamlShaThreshold>().0.to_string();
+        let diff_export = cx.global::<DiffHtmlExportSettings>();
+        let diff_ctx_str = diff_export.context_rows.to_string();
+        let diff_max_str = diff_export.max_rows.to_string();
 
         let active_theme = cx.theme().theme_name().clone();
         self.theme_select.update(cx, |select, cx| {
@@ -408,10 +508,22 @@ impl SettingsView {
                 input.set_value(yaml_sha_threshold_str, window, cx);
             }
         });
+        self.diff_html_context_rows_input.update(cx, |input, cx| {
+            if input.value() != diff_ctx_str.as_str() {
+                input.set_value(diff_ctx_str, window, cx);
+            }
+        });
+        self.diff_html_max_rows_input.update(cx, |input, cx| {
+            if input.value() != diff_max_str.as_str() {
+                input.set_value(diff_max_str, window, cx);
+            }
+        });
         self.font_family_error = None;
         self.font_size_error = None;
         self.bytes_per_row_error = None;
         self.yaml_sha_threshold_error = None;
+        self.diff_html_context_rows_error = None;
+        self.diff_html_max_rows_error = None;
     }
 
     fn has_any_modified_setting(&self, cx: &App) -> bool {
@@ -435,6 +547,7 @@ impl SettingsView {
             || cx.global::<StructureYamlShaThreshold>().0 != crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD
             || cx.global::<StructureYamlIncludeOffsets>().0 != crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS
             || cx.global::<ShowUnsavedChangeMarkers>().0 != DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS
+            || *cx.global::<DiffHtmlExportSettings>() != DiffHtmlExportSettings::default()
     }
 
     fn reset_all_to_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,6 +598,9 @@ impl SettingsView {
         cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
             current.0 = DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
         });
+        cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
+            *current = DiffHtmlExportSettings::default();
+        });
 
         self.font_family_input.update(cx, |input, cx| {
             input.set_value(default_appearance.font_family, window, cx);
@@ -498,10 +614,18 @@ impl SettingsView {
         self.structure_yaml_sha_threshold_input.update(cx, |input, cx| {
             input.set_value(crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD.to_string(), window, cx);
         });
+        self.diff_html_context_rows_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_DIFF_HTML_CONTEXT_ROWS.to_string(), window, cx);
+        });
+        self.diff_html_max_rows_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_DIFF_HTML_MAX_ROWS.to_string(), window, cx);
+        });
         self.font_family_error = None;
         self.font_size_error = None;
         self.bytes_per_row_error = None;
         self.yaml_sha_threshold_error = None;
+        self.diff_html_context_rows_error = None;
+        self.diff_html_max_rows_error = None;
 
         crate::settings::save_current(cx);
         window.push_notification(Notification::info("Reset all settings to defaults"), cx);
@@ -533,7 +657,7 @@ impl SettingsView {
                             .py_2()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Restore Theme, Editor, Byte Coloring, and Structure Analysis preferences to their default values?"),
+                            .child("Restore Theme, Editor, Byte Coloring, Structure Analysis, and Diff HTML Export preferences to their default values?"),
                     )
                 })
                 .footer(
@@ -1534,10 +1658,376 @@ impl Render for SettingsView {
             ));
         }
 
+        // --- Section 4: Diff HTML Export ---
+        let mut diff_html_rows: Vec<AnyElement> = Vec::new();
+        let diff_export = cx.global::<DiffHtmlExportSettings>().clone();
+        let diff_defaults = DiffHtmlExportSettings::default();
+
+        if matches_settings_filter(
+            &filter_query,
+            "Diff HTML Export",
+            "Default Scope",
+            "Default row coverage when exporting Diff reports as HTML",
+        ) {
+            let current = diff_export.scope;
+            let is_modified = current != diff_defaults.scope;
+            let control = Button::new("diff-html-scope")
+                .w_full()
+                .label(current.label())
+                .outline()
+                .dropdown_caret(true)
+                .with_size(Size::Small)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                    DiffHtmlScope::ALL.into_iter().fold(menu, |menu, choice| {
+                        menu.item(PopupMenuItem::new(choice.label()).checked(choice == current).on_click(move |_, _, cx| {
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.scope = choice);
+                            crate::settings::save_current(cx);
+                        }))
+                    })
+                })
+                .into_any_element();
+            let reset = is_modified.then(|| {
+                Button::new("reset-diff-html-scope")
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip("Reset to default (Diff with Context)")
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.scope = DiffHtmlScope::default());
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info("Reset Default Scope to default"), cx);
+                    }))
+                    .into_any_element()
+            });
+            diff_html_rows.push(render_setting_row(
+                "Default Scope",
+                "Export differing rows with surrounding context or all rows",
+                control,
+                None,
+                reset,
+                &theme,
+            ));
+        }
+
+        if matches_settings_filter(
+            &filter_query,
+            "Diff HTML Export",
+            "Context Rows",
+            "Number of unchanged context rows before and after each differing chunk",
+        ) {
+            let is_modified = diff_export.context_rows != DEFAULT_DIFF_HTML_CONTEXT_ROWS;
+            let control = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().min_w_0().child(NumberInput::new(&self.diff_html_context_rows_input).small()))
+                .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("rows"))
+                .into_any_element();
+            let reset = is_modified.then(|| {
+                Button::new("reset-diff-html-context-rows")
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip("Reset to default (4 rows)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.diff_html_context_rows_error = None;
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.context_rows = DEFAULT_DIFF_HTML_CONTEXT_ROWS);
+                        this.diff_html_context_rows_input.update(cx, |input, cx| {
+                            input.set_value(DEFAULT_DIFF_HTML_CONTEXT_ROWS.to_string(), window, cx);
+                        });
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info("Reset Context Rows to default"), cx);
+                    }))
+                    .into_any_element()
+            });
+            diff_html_rows.push(render_setting_row(
+                "Context Rows",
+                "Unchanged rows shown before and after each diff chunk (0–64)",
+                control,
+                self.diff_html_context_rows_error.as_deref(),
+                reset,
+                &theme,
+            ));
+        }
+
+        if matches_settings_filter(
+            &filter_query,
+            "Diff HTML Export",
+            "Max Exported Rows",
+            "Safety cap on maximum rows written to HTML (0 for unlimited)",
+        ) {
+            let is_modified = diff_export.max_rows != DEFAULT_DIFF_HTML_MAX_ROWS;
+            let control = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().min_w_0().child(NumberInput::new(&self.diff_html_max_rows_input).small()))
+                .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("rows"))
+                .into_any_element();
+            let reset = is_modified.then(|| {
+                Button::new("reset-diff-html-max-rows")
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip("Reset to default (10,000 rows)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.diff_html_max_rows_error = None;
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.max_rows = DEFAULT_DIFF_HTML_MAX_ROWS);
+                        this.diff_html_max_rows_input.update(cx, |input, cx| {
+                            input.set_value(DEFAULT_DIFF_HTML_MAX_ROWS.to_string(), window, cx);
+                        });
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info("Reset Max Exported Rows to default"), cx);
+                    }))
+                    .into_any_element()
+            });
+            diff_html_rows.push(render_setting_row(
+                "Max Exported Rows",
+                "Maximum data rows exported to HTML (0 = unlimited, max 1,000,000)",
+                control,
+                self.diff_html_max_rows_error.as_deref(),
+                reset,
+                &theme,
+            ));
+        }
+
+        if matches_settings_filter(
+            &filter_query,
+            "Diff HTML Export",
+            "Default Layout",
+            "Initial comparison table layout in the exported HTML report",
+        ) {
+            let current = diff_export.layout;
+            let is_modified = current != diff_defaults.layout;
+            let control = Button::new("diff-html-layout")
+                .w_full()
+                .label(current.label())
+                .outline()
+                .dropdown_caret(true)
+                .with_size(Size::Small)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                    DiffHtmlLayout::ALL.into_iter().fold(menu, |menu, choice| {
+                        menu.item(PopupMenuItem::new(choice.label()).checked(choice == current).on_click(move |_, _, cx| {
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.layout = choice);
+                            crate::settings::save_current(cx);
+                        }))
+                    })
+                })
+                .into_any_element();
+            let reset = is_modified.then(|| {
+                Button::new("reset-diff-html-layout")
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip("Reset to default (Side-by-Side)")
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.layout = DiffHtmlLayout::default());
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info("Reset Default Layout to default"), cx);
+                    }))
+                    .into_any_element()
+            });
+            diff_html_rows.push(render_setting_row(
+                "Default Layout",
+                "Initial layout used when opening the HTML report",
+                control,
+                None,
+                reset,
+                &theme,
+            ));
+        }
+
+        if matches_settings_filter(
+            &filter_query,
+            "Diff HTML Export",
+            "Default Theme",
+            "Initial color theme used when opening the exported HTML report",
+        ) {
+            let current = diff_export.theme;
+            let is_modified = current != diff_defaults.theme;
+            let control = Button::new("diff-html-theme")
+                .w_full()
+                .label(current.label())
+                .outline()
+                .dropdown_caret(true)
+                .with_size(Size::Small)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                    DiffHtmlTheme::ALL.into_iter().fold(menu, |menu, choice| {
+                        menu.item(PopupMenuItem::new(choice.label()).checked(choice == current).on_click(move |_, _, cx| {
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = choice);
+                            crate::settings::save_current(cx);
+                        }))
+                    })
+                })
+                .into_any_element();
+            let reset = is_modified.then(|| {
+                Button::new("reset-diff-html-theme")
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip("Reset to default (Auto)")
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = DiffHtmlTheme::default());
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info("Reset Default Theme to default"), cx);
+                    }))
+                    .into_any_element()
+            });
+            diff_html_rows.push(render_setting_row(
+                "Default Theme",
+                "Initial color scheme in the exported HTML report",
+                control,
+                None,
+                reset,
+                &theme,
+            ));
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        let mut push_diff_bool_row = |id: &'static str,
+                                      label: &'static str,
+                                      description: &'static str,
+                                      true_label: &'static str,
+                                      false_label: &'static str,
+                                      current_val: bool,
+                                      default_val: bool,
+                                      setter: fn(&mut DiffHtmlExportSettings, bool)| {
+            if !matches_settings_filter(&filter_query, "Diff HTML Export", label, description) {
+                return;
+            }
+            let is_modified = current_val != default_val;
+            let control = Button::new(id)
+                .w_full()
+                .label(if current_val { true_label } else { false_label })
+                .outline()
+                .dropdown_caret(true)
+                .with_size(Size::Small)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                    menu.item(PopupMenuItem::new(true_label).checked(current_val).on_click(move |_, _, cx| {
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| setter(s, true));
+                        crate::settings::save_current(cx);
+                    }))
+                    .item(PopupMenuItem::new(false_label).checked(!current_val).on_click(move |_, _, cx| {
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| setter(s, false));
+                        crate::settings::save_current(cx);
+                    }))
+                })
+                .into_any_element();
+            let default_hint = if default_val { true_label } else { false_label };
+            let reset = is_modified.then(|| {
+                Button::new(format!("reset-{id}"))
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip(format!("Reset to default ({default_hint})"))
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| setter(s, default_val));
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info(format!("Reset {label} to default")), cx);
+                    }))
+                    .into_any_element()
+            });
+            diff_html_rows.push(render_setting_row(label, description, control, None, reset, &theme));
+        };
+
+        push_diff_bool_row(
+            "diff-html-inherit-display",
+            "Inherit Diff View Display",
+            "Use the active Diff View encoding, radix, grouping, endianness, and bytes/row",
+            "Enabled",
+            "Disabled",
+            diff_export.inherit_view_display,
+            diff_defaults.inherit_view_display,
+            |s, v| s.inherit_view_display = v,
+        );
+        push_diff_bool_row(
+            "diff-html-include-text",
+            "Include Text Column",
+            "Show decoded text preview alongside byte values in the HTML report",
+            "Enabled",
+            "Disabled",
+            diff_export.include_text_column,
+            diff_defaults.include_text_column,
+            |s, v| s.include_text_column = v,
+        );
+        push_diff_bool_row(
+            "diff-html-include-checksums",
+            "Include Checksums",
+            "Compute and embed SHA-256 and CRC32 digests in the summary cards",
+            "Enabled",
+            "Disabled",
+            diff_export.include_checksums,
+            diff_defaults.include_checksums,
+            |s, v| s.include_checksums = v,
+        );
+        push_diff_bool_row(
+            "diff-html-include-full-paths",
+            "Include Full File Paths",
+            "Embed full local filesystem paths in addition to filenames",
+            "Enabled",
+            "Disabled",
+            diff_export.include_full_paths,
+            diff_defaults.include_full_paths,
+            |s, v| s.include_full_paths = v,
+        );
+        push_diff_bool_row(
+            "diff-html-open-after-export",
+            "Open in Browser After Export",
+            "Automatically launch the generated HTML file in your default browser",
+            "Enabled",
+            "Disabled",
+            diff_export.open_after_export,
+            diff_defaults.open_after_export,
+            |s, v| s.open_after_export = v,
+        );
+        push_diff_bool_row(
+            "diff-html-interactive",
+            "Interactive Features (Inline JS)",
+            "Master toggle for embedding inline JavaScript controls in exported HTML",
+            "Enabled",
+            "Disabled (Static HTML)",
+            diff_export.interactive,
+            diff_defaults.interactive,
+            |s, v| s.interactive = v,
+        );
+        push_diff_bool_row(
+            "diff-html-interactive-nav",
+            "Interactive: Diff Navigation & Filter",
+            "Enable Prev/Next chunk jumping, keyboard shortcuts, and Diff-rows-only filter",
+            "Enabled",
+            "Disabled",
+            diff_export.interactive_navigation,
+            diff_defaults.interactive_navigation,
+            |s, v| s.interactive_navigation = v,
+        );
+        push_diff_bool_row(
+            "diff-html-interactive-toggles",
+            "Interactive: Layout & Theme Switcher",
+            "Enable toolbar buttons to toggle Side-by-Side/Unified and Auto/Light/Dark",
+            "Enabled",
+            "Disabled",
+            diff_export.interactive_view_toggles,
+            diff_defaults.interactive_view_toggles,
+            |s, v| s.interactive_view_toggles = v,
+        );
+        push_diff_bool_row(
+            "diff-html-interactive-inspector",
+            "Interactive: Hover Sync & Byte Inspector",
+            "Enable synchronized left/right cell hover highlights and bottom byte inspector",
+            "Enabled",
+            "Disabled",
+            diff_export.interactive_inspector,
+            diff_defaults.interactive_inspector,
+            |s, v| s.interactive_inspector = v,
+        );
+
         let sections: Vec<AnyElement> = [
             render_settings_section("APPEARANCE", appearance_rows, &theme),
             render_settings_section("EDITOR", editor_rows, &theme),
             render_settings_section("STRUCTURE ANALYSIS", structure_rows, &theme),
+            render_settings_section("DIFF HTML EXPORT", diff_html_rows, &theme),
         ]
         .into_iter()
         .flatten()
