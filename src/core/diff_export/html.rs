@@ -539,8 +539,8 @@ pub fn write_diff_html<W: Write>(
         writeln!(writer, "</div></details>")?;
     }
 
-    // Sticky Toolbar (only emitted when interactive JS controls are enabled)
-    if has_any_script {
+    // Sticky Toolbar (only emitted when interactive toolbar controls are enabled)
+    if settings.interactive && (settings.interactive_view_toggles || settings.interactive_navigation) {
         writeln!(writer, "<div class=\"toolbar\" id=\"xvw-toolbar\">")?;
         if settings.interactive_view_toggles {
             let sbs_active = if settings.layout == DiffHtmlLayout::SideBySide { " is-active" } else { "" };

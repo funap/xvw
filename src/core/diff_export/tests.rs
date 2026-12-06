@@ -195,6 +195,7 @@ fn test_interactive_toggles_emit_exact_controls_and_scripts() {
     assert!(html_insp.contains("<script>"));
     assert!(html_insp.contains("id=\"xvw-inspector\""));
     assert!(html_insp.contains("data-v=\""));
+    assert!(!html_insp.contains("id=\"xvw-toolbar\""));
     assert!(!html_insp.contains("id=\"btn-next-diff\""));
 
     // 4. Master interactive true, all 3 sub-toggles false -> no <script>
