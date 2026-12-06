@@ -35,7 +35,7 @@ use crate::ui::notification;
 use crate::ui::views::editor_view::{
     GotoBarEvent, GotoOffsetBar, SearchBar, SearchBarEvent, SearchMatchStatus, find_index_containing_offset, format_selection_for_find,
 };
-use crate::ui::views::hex_view::{HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn};
+use crate::ui::views::hex_view::{HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn, ensure_contrast};
 
 const CONTEXT: &str = "DiffView";
 const LIVE_DIFF_DEBOUNCE_MS: u64 = 60;
@@ -139,17 +139,135 @@ pub(crate) fn step_diff_index(current_index: usize, diff_count: usize, forward: 
     })
 }
 
-/// Builds sorted highlight ranges from a `DiffResult`, highlighting the active chunk distinctly.
-pub(crate) fn collect_diff_highlights(result: &DiffResult, current_index: usize, passive_color: Hsla, active_color: Hsla) -> Vec<(Range<usize>, Hsla)> {
-    let mut highlights = Vec::new();
-    let mut modified_idx = 0usize;
-    for chunk in &result.chunks {
-        if let DiffChunk::Modified { offset, length } = *chunk {
-            let color = if modified_idx == current_index { active_color } else { passive_color };
-            highlights.push((offset..offset.saturating_add(length), color));
-            modified_idx += 1;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffSide {
+    Left,
+    Right,
+}
+
+/// Resolves which pane should receive synchronized scroll updates from `source_id`.
+pub(crate) fn resolve_sync_peer_side<Id: PartialEq>(source_id: Id, left_id: Id, right_id: Id) -> Option<DiffSide> {
+    if source_id == left_id {
+        Some(DiffSide::Right)
+    } else if source_id == right_id {
+        Some(DiffSide::Left)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DiffHighlightColors {
+    pub modified_passive: Hsla,
+    pub modified_active: Hsla,
+    pub removed_passive: Hsla,
+    pub removed_active: Hsla,
+    pub added_passive: Hsla,
+    pub added_active: Hsla,
+}
+
+impl DiffHighlightColors {
+    /// Resolves diff cell highlight colors matching the HTML diff export palette:
+    /// yellow for modified bytes, danger/red for removed bytes, and success/green for added bytes.
+    pub fn from_theme(theme: &Theme) -> Self {
+        let opaque = |c: Hsla| {
+            if c.a >= 1.0 { c } else { blend_opaque(theme.background, c, c.a) }
+        };
+        let modified_active = opaque(theme.yellow);
+        let removed_active = opaque(theme.danger);
+        let added_active = opaque(theme.success);
+        Self {
+            modified_passive: blend_opaque(theme.background, modified_active, PASSIVE_DIFF_BLEND_ALPHA),
+            modified_active,
+            removed_passive: blend_opaque(theme.background, removed_active, PASSIVE_DIFF_BLEND_ALPHA),
+            removed_active,
+            added_passive: blend_opaque(theme.background, added_active, PASSIVE_DIFF_BLEND_ALPHA),
+            added_active,
         }
     }
+
+    /// Resolves vivid, contrast-checked diff colors for scrollbar overview marks.
+    pub fn for_scrollbar(theme: &Theme) -> Self {
+        let resolve = |c: Hsla| {
+            let opaque = if c.a >= 1.0 { c } else { blend_opaque(theme.background, c, c.a) };
+            ensure_contrast(opaque, theme.background, 3.0)
+        };
+        let modified = resolve(theme.yellow);
+        let removed = resolve(theme.danger);
+        let added = resolve(theme.success);
+        Self {
+            modified_passive: modified,
+            modified_active: modified,
+            removed_passive: removed,
+            removed_active: removed,
+            added_passive: added,
+            added_active: added,
+        }
+    }
+}
+
+/// Builds sorted, non-overlapping highlight ranges for one diff pane, distinguishing
+/// modified, removed (left-only), and added (right-only) regions.
+pub(crate) fn collect_side_diff_highlights(
+    result: &DiffResult,
+    left_len: usize,
+    right_len: usize,
+    side: DiffSide,
+    current_index: usize,
+    colors: DiffHighlightColors,
+) -> Vec<(Range<usize>, Hsla)> {
+    let min_len = left_len.min(right_len);
+    let side_len = match side {
+        DiffSide::Left => left_len,
+        DiffSide::Right => right_len,
+    };
+    let mut highlights = Vec::new();
+    let mut modified_idx = 0usize;
+
+    for chunk in &result.chunks {
+        let DiffChunk::Modified { offset, length } = *chunk else {
+            continue;
+        };
+        let is_active = modified_idx == current_index;
+        modified_idx += 1;
+
+        if length == 0 || offset >= side_len {
+            continue;
+        }
+        let end = offset.saturating_add(length).min(side_len);
+
+        if offset < min_len {
+            let mod_end = end.min(min_len);
+            if mod_end > offset {
+                let color = if is_active { colors.modified_active } else { colors.modified_passive };
+                highlights.push((offset..mod_end, color));
+            }
+        }
+
+        if end > min_len {
+            let tail_start = offset.max(min_len);
+            if end > tail_start {
+                let color = match side {
+                    DiffSide::Left => {
+                        if is_active {
+                            colors.removed_active
+                        } else {
+                            colors.removed_passive
+                        }
+                    }
+                    DiffSide::Right => {
+                        if is_active {
+                            colors.added_active
+                        } else {
+                            colors.added_passive
+                        }
+                    }
+                };
+                highlights.push((tail_start..end, color));
+            }
+        }
+    }
+
     highlights
 }
 
@@ -462,62 +580,12 @@ impl DiffView {
             this.on_editor_updated(cx);
         }));
 
-        subscriptions.push(cx.subscribe_in(&left_view, window, |this, _left_view, event, _window, cx| {
-            if matches!(event, HexViewEvent::EscapePressed) {
-                this.dismiss_active_overlay(cx);
-                return;
-            }
-            if this.sync_scroll && !this.is_syncing {
-                this.is_syncing = true;
-                match event {
-                    HexViewEvent::Scrolled(offset) => {
-                        this.right_view.update(cx, |view, cx| {
-                            view.scroll_to_row(*offset, cx);
-                        });
-                    }
-                    HexViewEvent::HorizontalScrolled { target, progress }
-                        if matches!(
-                            target,
-                            HorizontalScrollTarget::View | HorizontalScrollTarget::Column(ScrollColumn::Hex | ScrollColumn::Ascii)
-                        ) =>
-                    {
-                        this.right_view.update(cx, |view, cx| {
-                            view.set_horizontal_scroll(*target, *progress, cx);
-                        });
-                    }
-                    _ => {}
-                }
-                this.is_syncing = false;
-            }
+        subscriptions.push(cx.subscribe_in(&left_view, window, |this, source_view, event, _window, cx| {
+            this.handle_pane_hex_view_event(source_view.entity_id(), event, cx);
         }));
 
-        subscriptions.push(cx.subscribe_in(&right_view, window, |this, _right_view, event, _window, cx| {
-            if matches!(event, HexViewEvent::EscapePressed) {
-                this.dismiss_active_overlay(cx);
-                return;
-            }
-            if this.sync_scroll && !this.is_syncing {
-                this.is_syncing = true;
-                match event {
-                    HexViewEvent::Scrolled(offset) => {
-                        this.left_view.update(cx, |view, cx| {
-                            view.scroll_to_row(*offset, cx);
-                        });
-                    }
-                    HexViewEvent::HorizontalScrolled { target, progress }
-                        if matches!(
-                            target,
-                            HorizontalScrollTarget::View | HorizontalScrollTarget::Column(ScrollColumn::Hex | ScrollColumn::Ascii)
-                        ) =>
-                    {
-                        this.left_view.update(cx, |view, cx| {
-                            view.set_horizontal_scroll(*target, *progress, cx);
-                        });
-                    }
-                    _ => {}
-                }
-                this.is_syncing = false;
-            }
+        subscriptions.push(cx.subscribe_in(&right_view, window, |this, source_view, event, _window, cx| {
+            this.handle_pane_hex_view_event(source_view.entity_id(), event, cx);
         }));
 
         subscriptions.push(cx.observe_global::<Appearance>(|this, cx| {
@@ -1713,41 +1781,63 @@ impl DiffView {
 
     fn update_highlights(&mut self, cx: &mut Context<Self>) {
         let theme = cx.theme();
-        let active_color = theme.danger;
-        let passive_color = blend_opaque(theme.background, theme.danger, PASSIVE_DIFF_BLEND_ALPHA);
-        let diff_highlights = self
+        let colors = DiffHighlightColors::from_theme(theme);
+        let sb_colors = DiffHighlightColors::for_scrollbar(theme);
+        let left_len = self.left_document.read().map(|d| d.buffer.len()).unwrap_or(0);
+        let right_len = self.right_document.read().map(|d| d.buffer.len()).unwrap_or(0);
+        let left_diff_highlights = self
             .diff_result
             .as_ref()
-            .map(|result| collect_diff_highlights(result, self.current_diff_index, passive_color, active_color))
+            .map(|result| collect_side_diff_highlights(result, left_len, right_len, DiffSide::Left, self.current_diff_index, colors))
             .unwrap_or_default();
+        let right_diff_highlights = self
+            .diff_result
+            .as_ref()
+            .map(|result| collect_side_diff_highlights(result, left_len, right_len, DiffSide::Right, self.current_diff_index, colors))
+            .unwrap_or_default();
+        let left_sb_highlights = Arc::new(
+            self.diff_result
+                .as_ref()
+                .map(|result| collect_side_diff_highlights(result, left_len, right_len, DiffSide::Left, self.current_diff_index, sb_colors))
+                .unwrap_or_default(),
+        );
+        let right_sb_highlights = Arc::new(
+            self.diff_result
+                .as_ref()
+                .map(|result| collect_side_diff_highlights(result, left_len, right_len, DiffSide::Right, self.current_diff_index, sb_colors))
+                .unwrap_or_default(),
+        );
 
         let search_highlights = self.active_side_search_highlights(cx);
         if search_highlights.is_empty() {
-            let shared = Arc::new(diff_highlights);
             self.left_view.update(cx, |view, cx| {
-                view.set_highlights_arc(shared.clone(), cx);
+                view.set_highlights_arc(Arc::new(left_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
             });
             self.right_view.update(cx, |view, cx| {
-                view.set_highlights_arc(shared, cx);
+                view.set_highlights_arc(Arc::new(right_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
+            });
+        } else if self.is_left_focused() {
+            let merged_left = Arc::new(merge_diff_and_search_highlights(&left_diff_highlights, &search_highlights));
+            self.left_view.update(cx, |view, cx| {
+                view.set_highlights_arc(merged_left, cx);
+                view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
+            });
+            self.right_view.update(cx, |view, cx| {
+                view.set_highlights_arc(Arc::new(right_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
             });
         } else {
-            let merged_active = Arc::new(merge_diff_and_search_highlights(&diff_highlights, &search_highlights));
-            let passive_diff = Arc::new(diff_highlights);
-            if self.is_left_focused() {
-                self.left_view.update(cx, |view, cx| {
-                    view.set_highlights_arc(merged_active, cx);
-                });
-                self.right_view.update(cx, |view, cx| {
-                    view.set_highlights_arc(passive_diff, cx);
-                });
-            } else {
-                self.left_view.update(cx, |view, cx| {
-                    view.set_highlights_arc(passive_diff, cx);
-                });
-                self.right_view.update(cx, |view, cx| {
-                    view.set_highlights_arc(merged_active, cx);
-                });
-            }
+            let merged_right = Arc::new(merge_diff_and_search_highlights(&right_diff_highlights, &search_highlights));
+            self.left_view.update(cx, |view, cx| {
+                view.set_highlights_arc(Arc::new(left_diff_highlights), cx);
+                view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
+            });
+            self.right_view.update(cx, |view, cx| {
+                view.set_highlights_arc(merged_right, cx);
+                view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
+            });
         }
     }
 
@@ -1813,8 +1903,67 @@ impl DiffView {
         }
     }
 
+    fn sync_peer_view(&self, source_view_id: EntityId) -> Option<&Entity<HexView>> {
+        match resolve_sync_peer_side(source_view_id, self.left_view.entity_id(), self.right_view.entity_id()) {
+            Some(DiffSide::Left) => Some(&self.left_view),
+            Some(DiffSide::Right) => Some(&self.right_view),
+            None => None,
+        }
+    }
+
+    fn sync_scroll_from_active_side(&mut self, cx: &mut Context<Self>) {
+        if !self.sync_scroll || self.is_syncing {
+            return;
+        }
+        let source_view = self.active_side_hex_view();
+        let Some(target_view) = self.sync_peer_view(source_view.entity_id()).cloned() else {
+            return;
+        };
+        let target_row = source_view.read(cx).current_scroll_top_row();
+        self.is_syncing = true;
+        target_view.update(cx, |view, cx| {
+            view.scroll_to_row(target_row, cx);
+        });
+        self.is_syncing = false;
+    }
+
+    fn handle_pane_hex_view_event(&mut self, source_view_id: EntityId, event: &HexViewEvent, cx: &mut Context<Self>) {
+        if matches!(event, HexViewEvent::EscapePressed) {
+            self.dismiss_active_overlay(cx);
+            return;
+        }
+        if self.sync_scroll && !self.is_syncing {
+            let Some(target_view) = self.sync_peer_view(source_view_id).cloned() else {
+                return;
+            };
+            self.is_syncing = true;
+            match event {
+                HexViewEvent::Scrolled(offset) => {
+                    target_view.update(cx, |view, cx| {
+                        view.scroll_to_row(*offset, cx);
+                    });
+                }
+                HexViewEvent::HorizontalScrolled { target, progress }
+                    if matches!(
+                        target,
+                        HorizontalScrollTarget::View | HorizontalScrollTarget::Column(ScrollColumn::Hex | ScrollColumn::Ascii)
+                    ) =>
+                {
+                    target_view.update(cx, |view, cx| {
+                        view.set_horizontal_scroll(*target, *progress, cx);
+                    });
+                }
+                _ => {}
+            }
+            self.is_syncing = false;
+        }
+    }
+
     pub(crate) fn toggle_sync_scroll(&mut self, _: &ToggleSyncScroll, _window: &mut Window, cx: &mut Context<Self>) {
         self.sync_scroll = !self.sync_scroll;
+        if self.sync_scroll {
+            self.sync_scroll_from_active_side(cx);
+        }
         cx.notify();
     }
 
@@ -1825,6 +1974,7 @@ impl DiffView {
         std::mem::swap(&mut self._left_lease, &mut self._right_lease);
         self.last_state_ids = (self.last_state_ids.1, self.last_state_ids.0);
         self.update_top_overlay_state(cx);
+        self.update_highlights(cx);
         self.schedule_diff_recompute(false, true, cx);
     }
 
@@ -2105,9 +2255,8 @@ impl Render for DiffView {
                             Button::new("sync-scroll").icon(IconName::Minus).ghost().small().label("Sync")
                         }
                         .tooltip(sync_tooltip)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.sync_scroll = !this.sync_scroll;
-                            cx.notify();
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sync_scroll(&ToggleSyncScroll, window, cx);
                         })),
                     )
                     .child(
@@ -2447,10 +2596,36 @@ impl crate::ui::pane::WorkspaceTab for Entity<DiffView> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Hsla, Rgba, blend_opaque, clamp_diff_index, collect_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla,
-        merge_diff_and_search_highlights, modified_chunk_at, modified_chunk_count, step_diff_index,
+        DiffHighlightColors, DiffSide, Hsla, Rgba, Theme, blend_opaque, clamp_diff_index, collect_side_diff_highlights, format_diff_bytes_summary,
+        format_size_delta, hsla, merge_diff_and_search_highlights, modified_chunk_at, modified_chunk_count, resolve_sync_peer_side, step_diff_index,
     };
-    use crate::core::diff::compute_simple_diff;
+    use crate::core::diff::{DiffChunk, DiffResult, compute_simple_diff};
+
+    fn test_colors() -> DiffHighlightColors {
+        DiffHighlightColors {
+            modified_passive: hsla(0.12, 0.5, 0.3, 1.0),
+            modified_active: hsla(0.12, 0.9, 0.5, 1.0),
+            removed_passive: hsla(0.0, 0.5, 0.3, 1.0),
+            removed_active: hsla(0.0, 0.9, 0.5, 1.0),
+            added_passive: hsla(0.33, 0.5, 0.3, 1.0),
+            added_active: hsla(0.33, 0.9, 0.5, 1.0),
+        }
+    }
+
+    #[test]
+    fn test_resolve_sync_peer_side_before_and_after_swap() {
+        let view_a = 1usize;
+        let view_b = 2usize;
+
+        // Before swap: left = view_a, right = view_b
+        assert_eq!(resolve_sync_peer_side(view_a, view_a, view_b), Some(DiffSide::Right));
+        assert_eq!(resolve_sync_peer_side(view_b, view_a, view_b), Some(DiffSide::Left));
+
+        // After swap: left = view_b, right = view_a
+        assert_eq!(resolve_sync_peer_side(view_a, view_b, view_a), Some(DiffSide::Left));
+        assert_eq!(resolve_sync_peer_side(view_b, view_b, view_a), Some(DiffSide::Right));
+        assert_eq!(resolve_sync_peer_side(99, view_b, view_a), None);
+    }
 
     #[test]
     fn test_step_and_clamp_diff_index() {
@@ -2469,7 +2644,7 @@ mod tests {
     }
 
     #[test]
-    fn test_collect_diff_highlights_distinguishes_active_chunk() {
+    fn test_collect_side_diff_highlights_distinguishes_active_chunk() {
         let result = compute_simple_diff(b"A_B_C_D", b"A!B!C!D");
         assert_eq!(modified_chunk_count(&result), 3);
         assert_eq!(modified_chunk_at(&result, 0), Some((1, 1)));
@@ -2477,11 +2652,86 @@ mod tests {
         assert_eq!(modified_chunk_at(&result, 2), Some((5, 1)));
         assert_eq!(modified_chunk_at(&result, 3), None);
 
-        let passive = hsla(0.0, 0.5, 0.3, 1.0);
-        let active = hsla(0.0, 0.9, 0.5, 1.0);
-        let highlights = collect_diff_highlights(&result, 1, passive, active);
+        let colors = test_colors();
+        let left_highlights = collect_side_diff_highlights(&result, 7, 7, DiffSide::Left, 1, colors);
+        let right_highlights = collect_side_diff_highlights(&result, 7, 7, DiffSide::Right, 1, colors);
 
-        assert_eq!(highlights, vec![(1..2, passive), (3..4, active), (5..6, passive)]);
+        let expected = vec![(1..2, colors.modified_passive), (3..4, colors.modified_active), (5..6, colors.modified_passive)];
+        assert_eq!(left_highlights, expected);
+        assert_eq!(right_highlights, expected);
+    }
+
+    #[test]
+    fn test_collect_side_diff_highlights_colors_modified_added_removed() {
+        let colors = test_colors();
+
+        // Right is longer -> trailing bytes are Added on Right only
+        let added_diff = compute_simple_diff(b"A_CD", b"A!CDXYZ");
+        assert_eq!(
+            collect_side_diff_highlights(&added_diff, 4, 7, DiffSide::Left, 1, colors),
+            vec![(1..2, colors.modified_passive)]
+        );
+        assert_eq!(
+            collect_side_diff_highlights(&added_diff, 4, 7, DiffSide::Right, 1, colors),
+            vec![(1..2, colors.modified_passive), (4..7, colors.added_active)]
+        );
+
+        // Left is longer -> trailing bytes are Removed on Left only
+        let removed_diff = compute_simple_diff(b"A_CDXYZ", b"A!CD");
+        assert_eq!(
+            collect_side_diff_highlights(&removed_diff, 7, 4, DiffSide::Left, 1, colors),
+            vec![(1..2, colors.modified_passive), (4..7, colors.removed_active)]
+        );
+        assert_eq!(
+            collect_side_diff_highlights(&removed_diff, 7, 4, DiffSide::Right, 1, colors),
+            vec![(1..2, colors.modified_passive)]
+        );
+
+        // Chunk straddling min_len splits into Modified + Added/Removed
+        let mut straddle = DiffResult::new();
+        straddle.add_chunk(DiffChunk::Modified { offset: 2, length: 4 });
+        assert_eq!(
+            collect_side_diff_highlights(&straddle, 3, 6, DiffSide::Left, 0, colors),
+            vec![(2..3, colors.modified_active)]
+        );
+        assert_eq!(
+            collect_side_diff_highlights(&straddle, 3, 6, DiffSide::Right, 0, colors),
+            vec![(2..3, colors.modified_active), (3..6, colors.added_active)]
+        );
+    }
+
+    #[test]
+    fn test_diff_highlight_colors_from_theme_matches_semantic_roles() {
+        let mut theme = Theme::default();
+        theme.background = hsla(0.0, 0.0, 0.1, 1.0);
+        theme.yellow = hsla(45.0 / 360.0, 0.9, 0.5, 1.0);
+        theme.danger = hsla(0.0, 0.85, 0.55, 1.0);
+        theme.success = hsla(130.0 / 360.0, 0.7, 0.45, 1.0);
+
+        let colors = DiffHighlightColors::from_theme(&theme);
+        assert_eq!(colors.modified_active, theme.yellow);
+        assert_eq!(colors.removed_active, theme.danger);
+        assert_eq!(colors.added_active, theme.success);
+        assert_ne!(colors.modified_active, colors.removed_active);
+        assert_ne!(colors.modified_active, colors.added_active);
+        assert_ne!(colors.removed_active, colors.added_active);
+    }
+
+    #[test]
+    fn test_diff_highlight_colors_for_scrollbar_ensures_contrast_and_uniform_marks() {
+        let mut light_theme = Theme::default();
+        light_theme.background = hsla(0.0, 0.0, 1.0, 1.0);
+        // Very bright yellow on white would fail 3:1 contrast without adjustment
+        light_theme.yellow = hsla(50.0 / 360.0, 0.95, 0.72, 1.0);
+        light_theme.danger = hsla(0.0, 0.8, 0.5, 1.0);
+        light_theme.success = hsla(130.0 / 360.0, 0.7, 0.45, 1.0);
+
+        let sb = DiffHighlightColors::for_scrollbar(&light_theme);
+        assert_eq!(sb.modified_passive, sb.modified_active);
+        assert_eq!(sb.removed_passive, sb.removed_active);
+        assert_eq!(sb.added_passive, sb.added_active);
+        assert!(sb.modified_active.l < light_theme.yellow.l);
+        assert_eq!(sb.modified_active.a, 1.0);
     }
 
     #[test]

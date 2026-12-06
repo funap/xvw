@@ -1289,6 +1289,9 @@ impl Render for HexView {
                 let highlights = self.highlights.clone();
                 let highlights_version = self.highlights_version;
                 let effective_highlights_cache = self.effective_highlights_cache.clone();
+                let scrollbar_highlights = self.scrollbar_highlights.clone();
+                let scrollbar_highlights_version = self.scrollbar_highlights_version;
+                let cached_scrollbar_marks = self.cached_scrollbar_marks.clone();
                 let is_dragging_scrollbar = self.scroll.is_dragging_scrollbar;
                 let scrollbar_hovered = self.scroll.scrollbar_hovered;
                 let scrollbar_view = view.clone();
@@ -1581,11 +1584,25 @@ impl Render for HexView {
                         }
 
                         let theme = cx.theme();
-                        let overview_marks = if show_unsaved_change_markers && !doc.unsaved_changes().is_empty() {
-                            collect_unsaved_scrollbar_marks(doc.unsaved_changes(), &line_starts, total_rows, theme_colors.unsaved_colors, list_h)
+                        let unsaved_changes = if show_unsaved_change_markers && !doc.unsaved_changes().is_empty() {
+                            Some(doc.unsaved_changes())
                         } else {
-                            Vec::new()
+                            None
                         };
+                        let mut sb_cache = cached_scrollbar_marks.borrow_mut();
+                        let sb_key = ScrollbarMarksCacheKey {
+                            generation: doc.history.state_id(),
+                            has_unsaved_changes: doc.has_unsaved_changes(),
+                            layout_version: doc.layout_version(),
+                            structure_layout_version,
+                            bytes_per_row: line_starts.bytes_per_row(),
+                            total_rows,
+                            scrollbar_highlights_version,
+                            show_unsaved_change_markers,
+                            unsaved_colors: theme_colors.unsaved_colors,
+                            track_height_bits: list_h.to_bits(),
+                        };
+                        let overview_marks = sb_cache.ensure_updated(sb_key, unsaved_changes, &scrollbar_highlights, &line_starts, list_h);
                         paint_scrollbar(
                             bounds,
                             top_row,
@@ -1593,7 +1610,7 @@ impl Render for HexView {
                             row_height,
                             is_dragging_scrollbar,
                             scrollbar_hovered,
-                            &overview_marks,
+                            overview_marks,
                             theme,
                             window,
                         );

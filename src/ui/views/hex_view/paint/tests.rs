@@ -821,3 +821,65 @@ fn test_collect_unsaved_scrollbar_marks_positions_priorities_and_bucketing() {
     assert!(scattered_marks.len() <= 100);
     assert_eq!(scattered_marks.len(), 100);
 }
+
+#[test]
+fn test_collect_scrollbar_marks_with_highlights_and_cache() {
+    use super::{CachedScrollbarMarks, ScrollbarMarksCacheKey, UnsavedChangeColors, collect_scrollbar_marks};
+    use crate::core::changes::UnsavedChanges;
+    use crate::core::editor::LineMap;
+
+    let theme = test_theme();
+    let unsaved_colors = UnsavedChangeColors::from_theme(&theme);
+    let line_starts = LineMap::Standard {
+        total_size: 16_000,
+        bytes_per_row: 16,
+    };
+    let total_rows = 1000;
+    let track_height = 200.0; // 100 buckets (2px each)
+
+    let yellow = hsla(0.14, 0.9, 0.5, 1.0);
+    let green = hsla(0.33, 0.8, 0.45, 1.0);
+    let highlights = vec![(0..16, yellow), (500 * 16..600 * 16, green), (50 * 16..50 * 16, yellow)];
+
+    // 1. Highlights only (no unsaved changes)
+    let marks = collect_scrollbar_marks(None, unsaved_colors, &highlights, &line_starts, total_rows, track_height);
+    assert_eq!(marks.len(), 11); // 1 bucket at row 0, 10 buckets for rows 500..600; empty range ignored
+    assert_eq!(marks[0].color, yellow);
+    assert!(marks[1..].iter().all(|m| m.color == green));
+
+    // 2. Highlights override unsaved marks in overlapping buckets while preserving non-overlapping unsaved marks
+    let buf = vec![0xAA; 16_000];
+    let mut changes = UnsavedChanges::new();
+    changes.apply_edit(&buf, 0, 1, &[0xBB]); // row 0 -> overlaps highlight (yellow wins)
+    changes.apply_edit(&buf, 200 * 16, 0, &[0xCC]); // row 200 -> no highlight (unsaved inserted wins)
+    let merged = collect_scrollbar_marks(Some(&changes), unsaved_colors, &highlights, &line_starts, total_rows, track_height);
+    assert_eq!(merged.len(), 12);
+    assert_eq!(merged[0].color, yellow);
+    assert_eq!(merged[1].color, unsaved_colors.inserted);
+    assert!((merged[1].position - 0.2).abs() < 0.02);
+
+    // 3. CachedScrollbarMarks returns cached slice when key matches and recomputes on key change
+    let mut cache = CachedScrollbarMarks::default();
+    let key1 = ScrollbarMarksCacheKey {
+        generation: 1,
+        has_unsaved_changes: true,
+        layout_version: 0,
+        structure_layout_version: 0,
+        bytes_per_row: 16,
+        total_rows,
+        scrollbar_highlights_version: 1,
+        show_unsaved_change_markers: true,
+        unsaved_colors,
+        track_height_bits: track_height.to_bits(),
+    };
+    let first = cache.ensure_updated(key1, Some(&changes), &highlights, &line_starts, track_height).to_vec();
+    assert_eq!(first, merged);
+
+    let key2 = ScrollbarMarksCacheKey {
+        scrollbar_highlights_version: 2,
+        ..key1
+    };
+    let second = cache.ensure_updated(key2, None, &highlights[..1], &line_starts, track_height).to_vec();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].color, yellow);
+}
