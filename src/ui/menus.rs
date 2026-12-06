@@ -575,6 +575,8 @@ fn build_file_menu() -> MenuDef {
                     MenuItemDef::action_with_condition("Motorola S-Record...", crate::actions::ExportMotorolaSrec, |s| s.has_doc),
                     MenuItemDef::action_with_condition("Intel HEX...", crate::actions::ExportIntelHex, |s| s.has_doc),
                     MenuItemDef::action_with_condition("Raw Binary...", crate::actions::ExportRawBinary, |s| s.has_doc),
+                    MenuItemDef::separator(),
+                    MenuItemDef::action_with_condition("Diff Report (HTML)...", crate::actions::ExportDiffHtml, |s| s.has_diff),
                 ],
             ),
             MenuItemDef::separator(),
@@ -1002,6 +1004,8 @@ fn build_analysis_menu() -> MenuDef {
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition("Swap Diff Files", crate::actions::SwapDiffFiles, |s| s.has_diff),
                     MenuItemDef::action_with_condition("Refresh Diff", crate::actions::RefreshDiff, |s| s.has_diff),
+                    MenuItemDef::separator(),
+                    MenuItemDef::action_with_condition("Export Diff as HTML...", crate::actions::ExportDiffHtml, |s| s.has_diff),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition("Next Difference", crate::actions::NextDifference, |s| s.has_diff && s.has_diff_differences),
                     MenuItemDef::action_with_condition("Previous Difference", crate::actions::PrevDifference, |s| s.has_diff && s.has_diff_differences),
@@ -1800,7 +1804,12 @@ mod tests {
             ..Default::default()
         };
 
-        for title in ["Analysis: Compare / Diff > Swap Diff Files", "Analysis: Compare / Diff > Refresh Diff"] {
+        for title in [
+            "File: Export > Diff Report (HTML)...",
+            "Analysis: Compare / Diff > Swap Diff Files",
+            "Analysis: Compare / Diff > Refresh Diff",
+            "Analysis: Compare / Diff > Export Diff as HTML...",
+        ] {
             let cmd = find_cmd(title);
             assert!(cmd.is_executable(&diff_no_diffs), "{title} must be enabled for diff even with zero differences");
             assert!(cmd.is_executable(&diff_with_diffs), "{title} must be enabled for diff");
