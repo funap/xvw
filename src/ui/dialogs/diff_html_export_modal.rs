@@ -781,9 +781,11 @@ mod tests {
         assert!(msg_diff.contains("2 differing chunks"));
 
         // 3. Truncated at max_rows = 3 with scope = All
-        let mut settings = DiffHtmlExportSettings::default();
-        settings.scope = DiffHtmlScope::All;
-        settings.max_rows = 3;
+        let settings = DiffHtmlExportSettings {
+            scope: DiffHtmlScope::All,
+            max_rows: 3,
+            ..Default::default()
+        };
         let (msg_trunc, trunc_flag) = format_diff_export_estimate_text(&ctx_diff, &settings);
         assert!(trunc_flag);
         assert!(msg_trunc.contains("Export capped at 3 / 10 planned rows"));

@@ -20,7 +20,9 @@ use crate::core::format::HexCase;
 use crate::core::layout::{DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
 use crate::core::radix::{ByteGroupSize, DisplayRadix};
 
-pub use html::{render_diff_html_to_string, write_diff_html};
+#[cfg(test)]
+pub use html::render_diff_html_to_string;
+pub use html::write_diff_html;
 
 pub const DEFAULT_DIFF_HTML_CONTEXT_ROWS: usize = 4;
 pub const MAX_DIFF_HTML_CONTEXT_ROWS: usize = 64;

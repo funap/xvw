@@ -257,8 +257,10 @@ mod tests {
     }
 
     fn test_config(interactive: bool) -> DiffHtmlExportConfig {
-        let mut settings = DiffHtmlExportSettings::default();
-        settings.interactive = interactive;
+        let settings = DiffHtmlExportSettings {
+            interactive,
+            ..Default::default()
+        };
         DiffHtmlExportConfig {
             settings,
             display: DiffHtmlDisplayConfig::standard_hex(HexCase::Lower),

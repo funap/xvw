@@ -548,16 +548,21 @@ mod tests {
 
     #[test]
     fn test_resolve_headless_diff_export_inherits_settings_and_applies_overrides() {
-        let mut settings = Settings::default();
-        settings.bytes_per_row = 32;
-        settings.default_encoding = Encoding::ShiftJis;
-        settings.default_radix = DisplayRadix::Octal;
-        settings.default_group_size = ByteGroupSize::Four;
-        settings.default_endianness = ByteOrder::BigEndian;
-        settings.hex_case = HexCase::Upper;
-        settings.diff_html_export.layout = DiffHtmlLayout::Unified;
-        settings.diff_html_export.context_rows = 8;
-        settings.diff_html_export.interactive_inspector = false;
+        let settings = Settings {
+            bytes_per_row: 32,
+            default_encoding: Encoding::ShiftJis,
+            default_radix: DisplayRadix::Octal,
+            default_group_size: ByteGroupSize::Four,
+            default_endianness: ByteOrder::BigEndian,
+            hex_case: HexCase::Upper,
+            diff_html_export: DiffHtmlExportSettings {
+                layout: DiffHtmlLayout::Unified,
+                context_rows: 8,
+                interactive_inspector: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         // Inherit settings defaults without overrides.
         let args = LaunchArgs::parse_from_args(["--diff", "a.bin", "b.bin", "--export-html", "out.html"]);
