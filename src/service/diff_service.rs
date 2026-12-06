@@ -233,7 +233,7 @@ impl DiffService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::diff_export::{DiffHtmlDisplayConfig, DiffHtmlExportSettings};
+    use crate::core::diff_export::{DiffHtmlDisplayConfig, DiffHtmlExportSettings, DiffHtmlPalette};
     use crate::core::format::HexCase;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -264,6 +264,7 @@ mod tests {
         DiffHtmlExportConfig {
             settings,
             display: DiffHtmlDisplayConfig::standard_hex(HexCase::Lower),
+            palette: DiffHtmlPalette::default_light(),
             generated_at_utc: "2026-12-05 12:00:00 UTC".to_string(),
         }
     }

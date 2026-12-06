@@ -10,7 +10,7 @@ use crate::core::radix::{ByteGroupSize, digit_count, format_group_into};
 
 use super::{
     ByteDiffState, DEFAULT_DIFF_HTML_MAX_INDEX_CHUNKS, DiffByteStats, DiffHtmlDisplayConfig, DiffHtmlExportConfig, DiffHtmlExportSummary, DiffHtmlLayout,
-    DiffHtmlPlanEstimate, DiffHtmlSideInput, DiffHtmlTheme, collect_modified_chunks, compute_diff_byte_stats, estimate_diff_html_plan,
+    DiffHtmlPalette, DiffHtmlPlanEstimate, DiffHtmlSideInput, collect_modified_chunks, compute_diff_byte_stats, estimate_diff_html_plan,
     resolve_effective_display,
 };
 
@@ -58,6 +58,55 @@ fn write_escaped_char<W: Write>(w: &mut W, ch: char) -> std::io::Result<()> {
             w.write_all(encoded.as_bytes())
         }
     }
+}
+
+fn write_sanitized_css_val<W: Write>(w: &mut W, value: &str) -> std::io::Result<()> {
+    for ch in value.chars() {
+        if !ch.is_control() && !matches!(ch, '{' | '}' | ';' | '<' | '>') {
+            let mut buf = [0u8; 4];
+            let encoded = ch.encode_utf8(&mut buf);
+            w.write_all(encoded.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+fn write_palette_css_root<W: Write>(w: &mut W, palette: &DiffHtmlPalette) -> std::io::Result<()> {
+    let color_scheme = if palette.is_dark { "dark" } else { "light" };
+    writeln!(w, ":root {{")?;
+    writeln!(w, "  color-scheme: {color_scheme};")?;
+    let vars = [
+        ("--bg", palette.bg.as_str()),
+        ("--surface", palette.surface.as_str()),
+        ("--surface-2", palette.surface_2.as_str()),
+        ("--border", palette.border.as_str()),
+        ("--fg", palette.fg.as_str()),
+        ("--muted", palette.muted.as_str()),
+        ("--accent", palette.accent.as_str()),
+        ("--ok-bg", palette.ok_bg.as_str()),
+        ("--ok-fg", palette.ok_fg.as_str()),
+        ("--mod-bg", palette.mod_bg.as_str()),
+        ("--mod-fg", palette.mod_fg.as_str()),
+        ("--mod-bd", palette.mod_bd.as_str()),
+        ("--rem-bg", palette.rem_bg.as_str()),
+        ("--rem-fg", palette.rem_fg.as_str()),
+        ("--rem-bd", palette.rem_bd.as_str()),
+        ("--add-bg", palette.add_bg.as_str()),
+        ("--add-fg", palette.add_fg.as_str()),
+        ("--add-bd", palette.add_bd.as_str()),
+        ("--warn-bg", palette.warn_bg.as_str()),
+        ("--warn-fg", palette.warn_fg.as_str()),
+        ("--warn-bd", palette.warn_bd.as_str()),
+        ("--row-diff-bg", palette.row_diff_bg.as_str()),
+        ("--hover-bg", palette.hover_bg.as_str()),
+        ("--active-chunk-bd", palette.active_chunk_bd.as_str()),
+    ];
+    for (name, val) in vars {
+        write!(w, "  {name}: ")?;
+        write_sanitized_css_val(w, val)?;
+        writeln!(w, ";")?;
+    }
+    writeln!(w, "}}")
 }
 
 fn format_hex_digest(bytes: &[u8]) -> String {
@@ -399,13 +448,13 @@ pub fn write_diff_html<W: Write>(
     };
 
     let layout_attr = settings.layout.cli_value();
-    let theme_attr = settings.theme.cli_value();
+    let mode_attr = if config.palette.is_dark { "dark" } else { "light" };
     let has_any_script = settings.has_any_interactive_script();
     let emit_inspector_attrs = settings.interactive && settings.interactive_inspector;
 
     // Document Head
     writeln!(writer, "<!DOCTYPE html>")?;
-    writeln!(writer, "<html lang=\"en\" data-theme=\"{theme_attr}\">")?;
+    writeln!(writer, "<html lang=\"en\" data-theme-mode=\"{mode_attr}\">")?;
     writeln!(writer, "<head>")?;
     writeln!(writer, "<meta charset=\"utf-8\">")?;
     writeln!(writer, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")?;
@@ -414,7 +463,9 @@ pub fn write_diff_html<W: Write>(
     write!(writer, " &harr; ")?;
     write_escaped_str(writer, right.display_name)?;
     writeln!(writer, "</title>")?;
-    writeln!(writer, "<style>{REPORT_CSS}</style>")?;
+    writeln!(writer, "<style>")?;
+    write_palette_css_root(writer, &config.palette)?;
+    writeln!(writer, "{REPORT_CSS}</style>")?;
     writeln!(writer, "</head>")?;
 
     writeln!(writer, "<body>")?;
@@ -531,24 +582,6 @@ pub fn write_diff_html<W: Write>(
             writeln!(
                 writer,
                 "<button type=\"button\" class=\"tb-btn{uni_active}\" data-set-layout=\"unified\">Unified</button>"
-            )?;
-            writeln!(writer, "</div>")?;
-
-            let auto_active = if settings.theme == DiffHtmlTheme::Auto { " is-active" } else { "" };
-            let light_active = if settings.theme == DiffHtmlTheme::Light { " is-active" } else { "" };
-            let dark_active = if settings.theme == DiffHtmlTheme::Dark { " is-active" } else { "" };
-            writeln!(writer, "<div class=\"tb-group\" role=\"group\" aria-label=\"Theme\">")?;
-            writeln!(
-                writer,
-                "<button type=\"button\" class=\"tb-btn{auto_active}\" data-set-theme=\"auto\">Auto</button>"
-            )?;
-            writeln!(
-                writer,
-                "<button type=\"button\" class=\"tb-btn{light_active}\" data-set-theme=\"light\">Light</button>"
-            )?;
-            writeln!(
-                writer,
-                "<button type=\"button\" class=\"tb-btn{dark_active}\" data-set-theme=\"dark\">Dark</button>"
             )?;
             writeln!(writer, "</div>")?;
         }
@@ -866,88 +899,8 @@ fn write_truncation_banner<W: Write>(w: &mut W, plan: &DiffHtmlPlanEstimate, add
 
 const REPORT_CSS: &str = r#"
 :root {
-  --bg: #ffffff;
-  --surface: #f6f8fa;
-  --surface-2: #eef2f6;
-  --border: #d0d7de;
-  --fg: #1f2328;
-  --muted: #656d76;
-  --accent: #0969da;
-  --ok-bg: #dafbe1;
-  --ok-fg: #116329;
-  --mod-bg: #fff3cd;
-  --mod-fg: #7a4f01;
-  --mod-bd: #d4a72c;
-  --rem-bg: #ffebe9;
-  --rem-fg: #cf222e;
-  --rem-bd: #ff8182;
-  --add-bg: #dafbe1;
-  --add-fg: #116329;
-  --add-bd: #4ac26b;
-  --warn-bg: #fff8c5;
-  --warn-fg: #7a4f01;
-  --warn-bd: #d4a72c;
-  --row-diff-bg: rgba(255, 243, 205, 0.25);
-  --hover-bg: rgba(9, 105, 218, 0.16);
-  --active-chunk-bd: #0969da;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-}
-
-html[data-theme="dark"] {
-  --bg: #0d1117;
-  --surface: #161b22;
-  --surface-2: #21262d;
-  --border: #30363d;
-  --fg: #e6edf3;
-  --muted: #8b949e;
-  --accent: #58a6ff;
-  --ok-bg: rgba(46, 160, 67, 0.2);
-  --ok-fg: #3fb950;
-  --mod-bg: rgba(210, 153, 34, 0.26);
-  --mod-fg: #f0b72f;
-  --mod-bd: #d29922;
-  --rem-bg: rgba(248, 81, 73, 0.24);
-  --rem-fg: #ff7b72;
-  --rem-bd: #f85149;
-  --add-bg: rgba(46, 160, 67, 0.24);
-  --add-fg: #56d364;
-  --add-bd: #3fb950;
-  --warn-bg: rgba(210, 153, 34, 0.16);
-  --warn-fg: #e3b341;
-  --warn-bd: #d29922;
-  --row-diff-bg: rgba(210, 153, 34, 0.08);
-  --hover-bg: rgba(88, 166, 255, 0.24);
-  --active-chunk-bd: #58a6ff;
-}
-
-@media (prefers-color-scheme: dark) {
-  html[data-theme="auto"] {
-    --bg: #0d1117;
-    --surface: #161b22;
-    --surface-2: #21262d;
-    --border: #30363d;
-    --fg: #e6edf3;
-    --muted: #8b949e;
-    --accent: #58a6ff;
-    --ok-bg: rgba(46, 160, 67, 0.2);
-    --ok-fg: #3fb950;
-    --mod-bg: rgba(210, 153, 34, 0.26);
-    --mod-fg: #f0b72f;
-    --mod-bd: #d29922;
-    --rem-bg: rgba(248, 81, 73, 0.24);
-    --rem-fg: #ff7b72;
-    --rem-bd: #f85149;
-    --add-bg: rgba(46, 160, 67, 0.24);
-    --add-fg: #56d364;
-    --add-bd: #3fb950;
-    --warn-bg: rgba(210, 153, 34, 0.16);
-    --warn-fg: #e3b341;
-    --warn-bd: #d29922;
-    --row-diff-bg: rgba(210, 153, 34, 0.08);
-    --hover-bg: rgba(88, 166, 255, 0.24);
-    --active-chunk-bd: #58a6ff;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -1083,7 +1036,7 @@ body {
   cursor: pointer;
 }
 .tb-btn:hover:not(:disabled) { background: var(--surface-2); }
-.tb-btn.is-active { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+.tb-btn.is-active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .tb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .nav-status { font-family: var(--font-mono); font-size: 11px; color: var(--muted); padding: 0 4px; }
 .kbd-hint { font-family: var(--font-mono); font-size: 10px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
@@ -1243,7 +1196,8 @@ body {
 }
 
 @media print {
-  html, html[data-theme="dark"], html[data-theme="auto"] {
+  :root, html[data-theme-mode="dark"] {
+    color-scheme: light;
     --bg: #ffffff;
     --surface: #f7f7f7;
     --surface-2: #eeeeee;
@@ -1269,22 +1223,12 @@ body {
 "#;
 
 const JS_VIEW_TOGGLES: &str = r#"
-var root = document.documentElement;
 var mainEl = document.getElementById('diff-main');
 document.querySelectorAll('[data-set-layout]').forEach(function(btn) {
   btn.addEventListener('click', function() {
     var val = btn.getAttribute('data-set-layout');
     if (mainEl) mainEl.setAttribute('data-layout', val);
     document.querySelectorAll('[data-set-layout]').forEach(function(b) {
-      b.classList.toggle('is-active', b === btn);
-    });
-  });
-});
-document.querySelectorAll('[data-set-theme]').forEach(function(btn) {
-  btn.addEventListener('click', function() {
-    var val = btn.getAttribute('data-set-theme');
-    root.setAttribute('data-theme', val);
-    document.querySelectorAll('[data-set-theme]').forEach(function(b) {
       b.classList.toggle('is-active', b === btn);
     });
   });

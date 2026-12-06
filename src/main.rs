@@ -71,7 +71,7 @@ fn execute_headless_diff_html_export(
     let open_after = plan.config.settings.open_after_export;
     let scope_cli = plan.config.settings.scope.cli_value();
     let layout_cli = plan.config.settings.layout.cli_value();
-    let theme_cli = plan.config.settings.theme.cli_value();
+    let theme_cli = plan.config.settings.theme.cli_value().to_string();
     let interactive = plan.config.settings.has_any_interactive_script();
 
     let res = service::diff_service::export_diff_html_from_paths(&plan.left_path, &plan.right_path, &plan.output_path, plan.config)
@@ -167,7 +167,7 @@ mod tests {
         assert!(html_int.contains("<script"));
         assert!(html_int.contains("data-layout=\"side-by-side\""));
 
-        // 2. Static unified dark export
+        // 2. Static unified dark custom theme ("Tokyo Night") export
         let static_out = temp_dir.join("static.html");
         let args_static = LaunchArgs::parse_from_args([
             "--diff",
@@ -179,18 +179,23 @@ mod tests {
             "--diff-layout",
             "unified",
             "--diff-theme",
-            "dark",
+            "Tokyo Night",
         ]);
         let (res_stat, summary_stat, open_after_stat) = execute_headless_diff_html_export(&args_static, &settings).expect("static headless export");
         assert!(!open_after_stat);
         assert!(res_stat.bytes_written > 0);
         assert!(summary_stat.contains("layout=unified"));
-        assert!(summary_stat.contains("theme=dark"));
+        assert!(summary_stat.contains("theme=Tokyo Night"));
         assert!(summary_stat.contains("interactive=false"));
         let html_stat = std::fs::read_to_string(&static_out).expect("read static html");
         assert!(html_stat.contains("<!DOCTYPE html>"));
         assert!(html_stat.contains("data-layout=\"unified\""));
-        assert!(html_stat.contains("data-theme=\"dark\""));
+        assert!(html_stat.contains("data-theme-mode=\"dark\""));
+        assert!(html_stat.contains("color-scheme: dark;"));
+        assert!(!html_stat.contains("data-set-theme"));
+        assert!(!html_stat.contains("xvw v"));
+        assert!(!html_stat.contains("Encoding:"));
+        assert!(!html_stat.contains("Scope:"));
         assert!(!html_stat.contains("<script"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);

@@ -102,42 +102,70 @@ impl DiffHtmlLayout {
     }
 }
 
-/// Initial color theme embedded in the HTML diff report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// Theme selection for the exported HTML diff report.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum DiffHtmlTheme {
+    /// Follow the active (or configured) application theme at export time.
     #[default]
-    Auto,
-    Light,
-    Dark,
+    FollowApp,
+    /// Use a specific named `xvw` theme (for example `"Tokyo Night"` or `"Default Light"`).
+    Custom(String),
 }
 
 impl DiffHtmlTheme {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
+    pub fn is_follow_app(&self) -> bool {
+        matches!(self, Self::FollowApp)
+    }
 
-    pub const fn label(self) -> &'static str {
+    pub fn custom_name(&self) -> Option<&str> {
         match self {
-            Self::Auto => "Auto (System)",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::FollowApp => None,
+            Self::Custom(name) => Some(name.as_str()),
         }
     }
 
-    pub const fn cli_value(self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Self::Auto => "auto",
-            Self::Light => "light",
-            Self::Dark => "dark",
+            Self::FollowApp => "Follow App Theme".to_string(),
+            Self::Custom(name) => name.clone(),
         }
     }
 
-    pub fn from_cli_str(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "auto" | "system" => Some(Self::Auto),
-            "light" => Some(Self::Light),
-            "dark" => Some(Self::Dark),
-            _ => None,
+    pub fn cli_value(&self) -> &str {
+        match self {
+            Self::FollowApp => "follow-app",
+            Self::Custom(name) => name.as_str(),
         }
+    }
+
+    /// Parses a serialized or CLI theme specification into [`DiffHtmlTheme`].
+    pub fn from_setting_str(value: &str) -> Self {
+        let trimmed = value.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
+            "" | "follow-app" | "follow" | "app" | "current" | "auto" | "system" => Self::FollowApp,
+            "light" => Self::Custom("Default Light".to_string()),
+            "dark" => Self::Custom("Default Dark".to_string()),
+            _ => Self::Custom(trimmed.to_string()),
+        }
+    }
+}
+
+impl Serialize for DiffHtmlTheme {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.cli_value())
+    }
+}
+
+impl<'de> Deserialize<'de> for DiffHtmlTheme {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_setting_str(&raw))
     }
 }
 
@@ -169,7 +197,7 @@ impl Default for DiffHtmlExportSettings {
             context_rows: DEFAULT_DIFF_HTML_CONTEXT_ROWS,
             max_rows: DEFAULT_DIFF_HTML_MAX_ROWS,
             layout: DiffHtmlLayout::SideBySide,
-            theme: DiffHtmlTheme::Auto,
+            theme: DiffHtmlTheme::FollowApp,
             inherit_view_display: true,
             include_text_column: true,
             include_checksums: true,
@@ -254,11 +282,110 @@ pub fn resolve_effective_display(view_display: DiffHtmlDisplayConfig, settings: 
     }
 }
 
+/// Resolved CSS color palette embedded directly into the exported HTML report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffHtmlPalette {
+    pub is_dark: bool,
+    pub bg: String,
+    pub surface: String,
+    pub surface_2: String,
+    pub border: String,
+    pub fg: String,
+    pub muted: String,
+    pub accent: String,
+    pub ok_bg: String,
+    pub ok_fg: String,
+    pub mod_bg: String,
+    pub mod_fg: String,
+    pub mod_bd: String,
+    pub rem_bg: String,
+    pub rem_fg: String,
+    pub rem_bd: String,
+    pub add_bg: String,
+    pub add_fg: String,
+    pub add_bd: String,
+    pub warn_bg: String,
+    pub warn_fg: String,
+    pub warn_bd: String,
+    pub row_diff_bg: String,
+    pub hover_bg: String,
+    pub active_chunk_bd: String,
+}
+
+impl Default for DiffHtmlPalette {
+    fn default() -> Self {
+        Self::default_light()
+    }
+}
+
+impl DiffHtmlPalette {
+    pub fn default_light() -> Self {
+        Self {
+            is_dark: false,
+            bg: "#ffffff".to_string(),
+            surface: "#f6f8fa".to_string(),
+            surface_2: "#eef2f6".to_string(),
+            border: "#d0d7de".to_string(),
+            fg: "#1f2328".to_string(),
+            muted: "#656d76".to_string(),
+            accent: "#0969da".to_string(),
+            ok_bg: "#dafbe1".to_string(),
+            ok_fg: "#116329".to_string(),
+            mod_bg: "#fff3cd".to_string(),
+            mod_fg: "#7a4f01".to_string(),
+            mod_bd: "#d4a72c".to_string(),
+            rem_bg: "#ffebe9".to_string(),
+            rem_fg: "#cf222e".to_string(),
+            rem_bd: "#ff8182".to_string(),
+            add_bg: "#dafbe1".to_string(),
+            add_fg: "#116329".to_string(),
+            add_bd: "#4ac26b".to_string(),
+            warn_bg: "#fff8c5".to_string(),
+            warn_fg: "#7a4f01".to_string(),
+            warn_bd: "#d4a72c".to_string(),
+            row_diff_bg: "rgba(255, 243, 205, 0.25)".to_string(),
+            hover_bg: "rgba(9, 105, 218, 0.16)".to_string(),
+            active_chunk_bd: "#0969da".to_string(),
+        }
+    }
+
+    pub fn default_dark() -> Self {
+        Self {
+            is_dark: true,
+            bg: "#0d1117".to_string(),
+            surface: "#161b22".to_string(),
+            surface_2: "#21262d".to_string(),
+            border: "#30363d".to_string(),
+            fg: "#e6edf3".to_string(),
+            muted: "#8b949e".to_string(),
+            accent: "#58a6ff".to_string(),
+            ok_bg: "rgba(46, 160, 67, 0.20)".to_string(),
+            ok_fg: "#3fb950".to_string(),
+            mod_bg: "rgba(210, 153, 34, 0.26)".to_string(),
+            mod_fg: "#f0b72f".to_string(),
+            mod_bd: "#d29922".to_string(),
+            rem_bg: "rgba(248, 81, 73, 0.24)".to_string(),
+            rem_fg: "#ff7b72".to_string(),
+            rem_bd: "#f85149".to_string(),
+            add_bg: "rgba(46, 160, 67, 0.24)".to_string(),
+            add_fg: "#56d364".to_string(),
+            add_bd: "#3fb950".to_string(),
+            warn_bg: "rgba(210, 153, 34, 0.16)".to_string(),
+            warn_fg: "#e3b341".to_string(),
+            warn_bd: "#d29922".to_string(),
+            row_diff_bg: "rgba(210, 153, 34, 0.08)".to_string(),
+            hover_bg: "rgba(88, 166, 255, 0.24)".to_string(),
+            active_chunk_bd: "#58a6ff".to_string(),
+        }
+    }
+}
+
 /// Complete configuration passed to [`write_diff_html`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffHtmlExportConfig {
     pub settings: DiffHtmlExportSettings,
     pub display: DiffHtmlDisplayConfig,
+    pub palette: DiffHtmlPalette,
     pub generated_at_utc: String,
 }
 

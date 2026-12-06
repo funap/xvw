@@ -45,8 +45,8 @@ impl DiffHtmlCliOverrides {
         if let Some(layout) = self.layout {
             settings.layout = layout;
         }
-        if let Some(theme) = self.theme {
-            settings.theme = theme;
+        if let Some(ref theme) = self.theme {
+            settings.theme = theme.clone();
         }
         if let Some(inherit_view_display) = self.inherit_view_display {
             settings.inherit_view_display = inherit_view_display;
@@ -243,12 +243,20 @@ impl LaunchArgs {
                 }
                 ("--diff-theme", val) => {
                     if let Some(raw) = take_flag_value(flag_name, val, &mut iter, &mut launch_args.cli_errors) {
-                        if let Some(theme) = DiffHtmlTheme::from_cli_str(&raw) {
-                            launch_args.diff_html_overrides.theme = Some(theme);
-                        } else {
-                            launch_args
-                                .cli_errors
-                                .push(format!("Invalid value '{raw}' for {flag_name}; expected: auto, light, dark"));
+                        let trimmed = raw.trim();
+                        match trimmed.to_ascii_lowercase().as_str() {
+                            "follow-app" | "follow" | "app" | "current" | "auto" | "system" => {
+                                launch_args.diff_html_overrides.theme = Some(DiffHtmlTheme::FollowApp);
+                            }
+                            _ => {
+                                if let Some(resolved_name) = crate::theme::resolve_embedded_theme_name(trimmed) {
+                                    launch_args.diff_html_overrides.theme = Some(DiffHtmlTheme::Custom(resolved_name));
+                                } else {
+                                    launch_args.cli_errors.push(format!(
+                                        "Unknown theme '{raw}' for {flag_name}; use 'follow-app' or an embedded xvw theme (e.g. 'Default Light', 'Default Dark', 'Tokyo Night', 'Catppuccin Mocha')"
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -339,6 +347,7 @@ impl LaunchArgs {
 
         let mut export_settings = app_settings.diff_html_export.clone();
         self.diff_html_overrides.apply_to(&mut export_settings);
+        let palette = crate::theme::resolve_diff_html_palette_headless(&export_settings.theme, app_settings);
 
         let base_display = DiffHtmlDisplayConfig {
             bytes_per_row: app_settings.bytes_per_row,
@@ -364,6 +373,7 @@ impl LaunchArgs {
             config: DiffHtmlExportConfig {
                 settings: export_settings,
                 display: effective_display,
+                palette,
                 generated_at_utc: current_utc_timestamp(),
             },
         }))
@@ -395,7 +405,7 @@ HEADLESS DIFF HTML EXPORT OPTIONS:
   --diff-context <N>         Context rows around changes (0..={MAX_DIFF_HTML_CONTEXT_ROWS})
   --diff-max-rows <N>        Maximum exported rows (0..={MAX_DIFF_HTML_MAX_ROWS}; 0 = unlimited)
   --diff-layout <LAYOUT>     Initial layout: side-by-side | unified
-  --diff-theme <THEME>       Color theme: auto | light | dark
+  --diff-theme <THEME>       Color theme: follow-app | <xvw theme name> (e.g. \"Tokyo Night\", \"Default Light\")
   --diff-encoding <NAME>     Override text column encoding (e.g. ascii, utf-8, utf-16le, shift-jis)
   --diff-bytes-per-row <N>   Override bytes per row ({MIN_BYTES_PER_ROW}..={MAX_BYTES_PER_ROW})
   --diff-interactive / --diff-no-interactive
@@ -403,7 +413,7 @@ HEADLESS DIFF HTML EXPORT OPTIONS:
   --diff-navigation / --diff-no-navigation
                              Toggle diff chunk jump navigation & keyboard shortcuts
   --diff-view-toggles / --diff-no-view-toggles
-                             Toggle HTML toolbar layout/theme/identical-folding controls
+                             Toggle HTML toolbar layout switcher (Side-by-Side / Unified)
   --diff-inspector / --diff-no-inspector
                              Toggle click-to-inspect byte/offset/chunk tooltip
   --diff-checksums / --diff-no-checksums
@@ -419,7 +429,7 @@ HEADLESS DIFF HTML EXPORT OPTIONS:
 
 EXAMPLES:
   xvw --diff original.bin patched.bin --export-html diff.html
-  xvw --diff a.bin b.bin --export-html report.html --diff-layout unified --diff-theme dark --diff-no-interactive
+  xvw --diff a.bin b.bin --export-html report.html --diff-layout unified --diff-theme \"Tokyo Night\" --diff-no-interactive
 ",
         version = env!("CARGO_PKG_VERSION"),
     )
@@ -504,7 +514,7 @@ mod tests {
         assert_eq!(args.diff_html_overrides.context_rows, Some(12));
         assert_eq!(args.diff_html_overrides.max_rows, Some(5000));
         assert_eq!(args.diff_html_overrides.layout, Some(DiffHtmlLayout::Unified));
-        assert_eq!(args.diff_html_overrides.theme, Some(DiffHtmlTheme::Dark));
+        assert_eq!(args.diff_html_overrides.theme, Some(DiffHtmlTheme::Custom("Default Dark".to_string())));
         assert_eq!(args.diff_html_overrides.encoding, Some(Encoding::Utf8));
         assert_eq!(args.diff_html_overrides.bytes_per_row, Some(8));
         assert_eq!(args.diff_html_overrides.interactive, Some(false));
@@ -522,6 +532,7 @@ mod tests {
             "a.bin",
             "b.bin",
             "--diff-html=out.html",
+            "--diff-theme=tokyo night",
             "--diff-interactive",
             "--diff-navigation",
             "--diff-view-toggles",
@@ -534,6 +545,7 @@ mod tests {
         ]);
         assert!(toggled_on.cli_errors.is_empty());
         assert_eq!(toggled_on.export_diff_html, Some(PathBuf::from("out.html")));
+        assert_eq!(toggled_on.diff_html_overrides.theme, Some(DiffHtmlTheme::Custom("Tokyo Night".to_string())));
         assert_eq!(toggled_on.diff_html_overrides.interactive, Some(true));
         assert_eq!(toggled_on.diff_html_overrides.interactive_navigation, Some(true));
         assert_eq!(toggled_on.diff_html_overrides.interactive_view_toggles, Some(true));
@@ -543,11 +555,18 @@ mod tests {
         assert_eq!(toggled_on.diff_html_overrides.include_full_paths, Some(false));
         assert_eq!(toggled_on.diff_html_overrides.inherit_view_display, Some(true));
         assert_eq!(toggled_on.diff_html_overrides.open_after_export, Some(false));
+
+        let follow_app = LaunchArgs::parse_from_args(["--diff", "a.bin", "b.bin", "--export-html", "out.html", "--diff-theme", "follow-app"]);
+        assert!(follow_app.cli_errors.is_empty());
+        assert_eq!(follow_app.diff_html_overrides.theme, Some(DiffHtmlTheme::FollowApp));
     }
 
     #[test]
     fn test_resolve_headless_diff_export_inherits_settings_and_applies_overrides() {
         let settings = Settings {
+            light_theme: "Default Light".to_string(),
+            dark_theme: "Tokyo Night".to_string(),
+            theme_mode: gpui_kit::component::theme::ThemeMode::Dark,
             bytes_per_row: 32,
             default_encoding: Encoding::ShiftJis,
             default_radix: DisplayRadix::Octal,
@@ -563,10 +582,12 @@ mod tests {
             ..Default::default()
         };
 
-        // Inherit settings defaults without overrides.
+        // Inherit settings defaults without overrides (FollowApp resolves dark_theme -> dark palette).
         let args = LaunchArgs::parse_from_args(["--diff", "a.bin", "b.bin", "--export-html", "out.html"]);
         let plan = args.resolve_headless_diff_export(&settings).unwrap().expect("headless plan");
         assert_eq!(plan.config.settings.layout, DiffHtmlLayout::Unified);
+        assert_eq!(plan.config.settings.theme, DiffHtmlTheme::FollowApp);
+        assert!(plan.config.palette.is_dark);
         assert_eq!(plan.config.settings.context_rows, 8);
         assert!(!plan.config.settings.interactive_inspector);
         assert!(plan.config.settings.interactive);
@@ -577,7 +598,7 @@ mod tests {
         assert!(plan.config.display.is_big_endian);
         assert_eq!(plan.config.display.hex_case, HexCase::Upper);
 
-        // --diff-standard-hex resets to 16-byte ASCII hex while preserving explicit display overrides.
+        // --diff-standard-hex resets to 16-byte ASCII hex while preserving explicit display/theme overrides.
         let std_hex_args = LaunchArgs::parse_from_args([
             "--diff",
             "a.bin",
@@ -585,6 +606,8 @@ mod tests {
             "--export-html",
             "out.html",
             "--diff-standard-hex",
+            "--diff-theme",
+            "Default Light",
             "--diff-encoding",
             "utf-8",
             "--diff-bytes-per-row",
@@ -592,6 +615,7 @@ mod tests {
         ]);
         let std_hex_plan = std_hex_args.resolve_headless_diff_export(&settings).unwrap().expect("plan");
         assert!(!std_hex_plan.config.settings.inherit_view_display);
+        assert!(!std_hex_plan.config.palette.is_dark);
         assert_eq!(std_hex_plan.config.display.radix, DisplayRadix::Hexadecimal);
         assert_eq!(std_hex_plan.config.display.group_size, ByteGroupSize::One);
         assert!(!std_hex_plan.config.display.is_big_endian);

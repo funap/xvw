@@ -1,14 +1,15 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{self, Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable, Size, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, IndexPath, Sizable, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::core::diff::DiffResult;
 use crate::core::diff_export::{
-    DiffHtmlDisplayConfig, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, DiffHtmlTheme, MAX_DIFF_HTML_CONTEXT_ROWS, MAX_DIFF_HTML_MAX_ROWS,
-    estimate_diff_html_plan, resolve_effective_display,
+    DiffHtmlDisplayConfig, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, MAX_DIFF_HTML_CONTEXT_ROWS, MAX_DIFF_HTML_MAX_ROWS, estimate_diff_html_plan,
+    resolve_effective_display,
 };
 use crate::core::format::format_with_commas;
 use crate::ui::icon::IconName;
@@ -104,6 +105,7 @@ pub(crate) fn format_diff_export_estimate_text(ctx: &DiffHtmlExportDialogContext
 pub struct DiffHtmlExportModal {
     pub context: DiffHtmlExportDialogContext,
     pub settings: DiffHtmlExportSettings,
+    pub theme_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub context_rows_input: Entity<InputState>,
     pub max_rows_input: Entity<InputState>,
     pub parsed_context_rows: Result<usize, String>,
@@ -115,6 +117,12 @@ impl EventEmitter<DiffHtmlExportModalEvent> for DiffHtmlExportModal {}
 impl DiffHtmlExportModal {
     pub fn new(context: DiffHtmlExportDialogContext, defaults: DiffHtmlExportSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let defaults = defaults.sanitized();
+        let theme_options = crate::theme::diff_html_theme_options(&crate::theme::all_theme_names(cx));
+        let initial_theme_opt = crate::theme::diff_html_theme_to_option(&defaults.theme);
+        let initial_theme_idx = theme_options.iter().position(|t| t == &initial_theme_opt).unwrap_or(0);
+        let theme_select =
+            cx.new(|cx| SelectState::new(SearchableVec::new(theme_options), Some(IndexPath::new(initial_theme_idx)), window, cx).searchable(true));
+
         let context_rows_input = cx.new(|cx| InputState::new(window, cx).placeholder("0–64"));
         let max_rows_input = cx.new(|cx| InputState::new(window, cx).placeholder("10000 (0 = unlimited)"));
 
@@ -127,6 +135,14 @@ impl DiffHtmlExportModal {
 
         let parsed_context_rows = Ok(defaults.context_rows);
         let parsed_max_rows = Ok(defaults.max_rows);
+
+        cx.subscribe(&theme_select, |this, _, event: &SelectEvent<SearchableVec<SharedString>>, cx| {
+            if let SelectEvent::Confirm(Some(selected)) = event {
+                this.settings.theme = crate::theme::diff_html_theme_from_option(selected.as_ref());
+                cx.notify();
+            }
+        })
+        .detach();
 
         cx.subscribe(&context_rows_input, |this, input, event: &input::InputEvent, cx| match event {
             input::InputEvent::Change => {
@@ -163,6 +179,7 @@ impl DiffHtmlExportModal {
         Self {
             context,
             settings: defaults,
+            theme_select,
             context_rows_input,
             max_rows_input,
             parsed_context_rows,
@@ -433,24 +450,16 @@ impl Render for DiffHtmlExportModal {
                             .gap_2()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(theme.foreground).child("Initial Theme"))
-                            .child(h_flex().gap_1().children(DiffHtmlTheme::ALL.into_iter().map(|choice| {
-                                let active = self.settings.theme == choice;
-                                let id = match choice {
-                                    DiffHtmlTheme::Auto => "modal-theme-auto",
-                                    DiffHtmlTheme::Light => "modal-theme-light",
-                                    DiffHtmlTheme::Dark => "modal-theme-dark",
-                                };
-                                Button::new(id)
-                                    .label(choice.label())
-                                    .with_size(Size::XSmall)
-                                    .when(active, |b| b.primary())
-                                    .when(!active, |b| b.outline())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.settings.theme = choice;
-                                        cx.notify();
-                                    }))
-                            }))),
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_baseline()
+                                    .child(div().text_xs().text_color(theme.foreground).child("Theme"))
+                                    .when(self.settings.theme.is_follow_app(), |el| {
+                                        el.child(div().text_xs().text_color(theme.muted_foreground).child(format!("({})", theme.theme_name())))
+                                    }),
+                            )
+                            .child(div().w(px(230.0)).child(Select::new(&self.theme_select).w_full().with_size(Size::Small))),
                     )
                     .child(
                         h_flex()
@@ -580,7 +589,7 @@ impl Render for DiffHtmlExportModal {
                             ))
                             .child(Self::render_toggle_pill(
                                 "modal-js-toggles",
-                                "Layout & Theme Switcher",
+                                "Layout Switcher",
                                 self.settings.interactive_view_toggles,
                                 !master_interactive,
                                 |this, _| this.settings.interactive_view_toggles = !this.settings.interactive_view_toggles,

@@ -24,7 +24,7 @@ use gpui_kit::component::{
     input::{self, Input, InputState, NumberInput},
     menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
-    select::{Select, SelectEvent, SelectState},
+    select::{SearchableVec, Select, SelectEvent, SelectState},
     theme::Theme,
 };
 use gpui_kit::prelude::*;
@@ -123,6 +123,7 @@ pub struct SettingsView {
     focus_handle: FocusHandle,
     filter_input: Entity<InputState>,
     theme_select: Entity<SelectState<ThemeListDelegate>>,
+    diff_html_theme_select: Entity<SelectState<SearchableVec<SharedString>>>,
     font_family_input: Entity<InputState>,
     font_size_input: Entity<InputState>,
     bytes_per_row_input: Entity<InputState>,
@@ -153,6 +154,12 @@ impl SettingsView {
         let delegate = ThemeListDelegate::new(all_themes.clone(), theme_preview_state.clone()).with_select_handle(select_handle.clone());
         let theme_select = cx.new(|cx| SelectState::new(delegate, Some(IndexPath::new(current_idx)), window, cx));
         *select_handle.borrow_mut() = Some(theme_select.downgrade());
+
+        let diff_theme_options = crate::theme::diff_html_theme_options(&all_themes);
+        let current_diff_theme_opt = crate::theme::diff_html_theme_to_option(&cx.global::<DiffHtmlExportSettings>().theme);
+        let current_diff_theme_idx = diff_theme_options.iter().position(|t| t == &current_diff_theme_opt).unwrap_or(0);
+        let diff_html_theme_select =
+            cx.new(|cx| SelectState::new(SearchableVec::new(diff_theme_options), Some(IndexPath::new(current_diff_theme_idx)), window, cx).searchable(true));
 
         let font_family_input = cx.new(|cx| InputState::new(window, cx));
         let font_size_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(MIN_FONT_SIZE as f64).max(MAX_FONT_SIZE as f64));
@@ -413,6 +420,17 @@ impl SettingsView {
             }
         }));
 
+        subscriptions.push(
+            cx.subscribe(&diff_html_theme_select, |_, _, event: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(selected)) = event {
+                    let next_theme = crate::theme::diff_html_theme_from_option(selected.as_ref());
+                    cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = next_theme);
+                    crate::settings::save_current(cx);
+                    cx.notify();
+                }
+            }),
+        );
+
         subscriptions.push(cx.subscribe_in(&theme_select, window, |this, _, _event: &DismissEvent, window, cx| {
             let origin = this.theme_preview_state.borrow_mut().cancel();
             if let Some(origin) = origin {
@@ -454,6 +472,7 @@ impl SettingsView {
             focus_handle,
             filter_input,
             theme_select,
+            diff_html_theme_select,
             font_family_input,
             font_size_input,
             bytes_per_row_input,
@@ -480,11 +499,20 @@ impl SettingsView {
         let diff_export = cx.global::<DiffHtmlExportSettings>();
         let diff_ctx_str = diff_export.context_rows.to_string();
         let diff_max_str = diff_export.max_rows.to_string();
+        let diff_theme_opt = crate::theme::diff_html_theme_to_option(&diff_export.theme);
 
         let active_theme = cx.theme().theme_name().clone();
         self.theme_select.update(cx, |select, cx| {
             if select.selected_value() != Some(&active_theme) {
                 select.set_selected_value(&active_theme, window, cx);
+            }
+        });
+        self.diff_html_theme_select.update(cx, |select, cx| {
+            if select.selected_value() != Some(&diff_theme_opt) {
+                select.set_selected_value(&diff_theme_opt, window, cx);
+                if select.selected_value().is_none() {
+                    select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                }
             }
         });
 
@@ -600,6 +628,9 @@ impl SettingsView {
         });
         cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
             *current = DiffHtmlExportSettings::default();
+        });
+        self.diff_html_theme_select.update(cx, |select, cx| {
+            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
         });
 
         self.font_family_input.update(cx, |input, cx| {
@@ -1843,33 +1874,21 @@ impl Render for SettingsView {
             &filter_query,
             "Diff HTML Export",
             "Default Theme",
-            "Initial color theme used when opening the exported HTML report",
+            "Follow the active application theme or select a dedicated xvw theme for HTML exports",
         ) {
-            let current = diff_export.theme;
-            let is_modified = current != diff_defaults.theme;
-            let control = Button::new("diff-html-theme")
-                .w_full()
-                .label(current.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    DiffHtmlTheme::ALL.into_iter().fold(menu, |menu, choice| {
-                        menu.item(PopupMenuItem::new(choice.label()).checked(choice == current).on_click(move |_, _, cx| {
-                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = choice);
-                            crate::settings::save_current(cx);
-                        }))
-                    })
-                })
-                .into_any_element();
+            let is_modified = diff_export.theme != diff_defaults.theme;
+            let control = Select::new(&self.diff_html_theme_select).w_full().with_size(Size::Small).into_any_element();
             let reset = is_modified.then(|| {
                 Button::new("reset-diff-html-theme")
                     .icon(IconName::Undo2)
                     .ghost()
                     .with_size(Size::Small)
-                    .tooltip("Reset to default (Auto)")
-                    .on_click(cx.listener(|_, _, window, cx| {
+                    .tooltip("Reset to default (Follow App Theme)")
+                    .on_click(cx.listener(|this, _, window, cx| {
                         cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = DiffHtmlTheme::default());
+                        this.diff_html_theme_select.update(cx, |select, cx| {
+                            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                        });
                         crate::settings::save_current(cx);
                         window.push_notification(Notification::info("Reset Default Theme to default"), cx);
                     }))
@@ -1877,7 +1896,7 @@ impl Render for SettingsView {
             });
             diff_html_rows.push(render_setting_row(
                 "Default Theme",
-                "Initial color scheme in the exported HTML report",
+                "Follow the active application theme or select a dedicated xvw theme for HTML exports",
                 control,
                 None,
                 reset,
@@ -2004,8 +2023,8 @@ impl Render for SettingsView {
         );
         push_diff_bool_row(
             "diff-html-interactive-toggles",
-            "Interactive: Layout & Theme Switcher",
-            "Enable toolbar buttons to toggle Side-by-Side/Unified and Auto/Light/Dark",
+            "Interactive: Layout Switcher",
+            "Enable toolbar buttons to toggle Side-by-Side / Unified layout",
             "Enabled",
             "Disabled",
             diff_export.interactive_view_toggles,

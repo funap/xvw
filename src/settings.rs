@@ -637,7 +637,7 @@ mod tests {
                 context_rows: 8,
                 max_rows: 25_000,
                 layout: crate::core::diff_export::DiffHtmlLayout::Unified,
-                theme: crate::core::diff_export::DiffHtmlTheme::Dark,
+                theme: crate::core::diff_export::DiffHtmlTheme::Custom("Tokyo Night".to_string()),
                 inherit_view_display: false,
                 include_text_column: false,
                 include_checksums: false,
@@ -1081,7 +1081,7 @@ panel_width = "wide"
         assert_eq!(defaults.context_rows, DEFAULT_DIFF_HTML_CONTEXT_ROWS);
         assert_eq!(defaults.max_rows, DEFAULT_DIFF_HTML_MAX_ROWS);
         assert_eq!(defaults.layout, DiffHtmlLayout::SideBySide);
-        assert_eq!(defaults.theme, DiffHtmlTheme::Auto);
+        assert_eq!(defaults.theme, DiffHtmlTheme::FollowApp);
         assert!(defaults.inherit_view_display);
         assert!(defaults.include_text_column);
         assert!(defaults.include_checksums);
@@ -1092,13 +1092,14 @@ panel_width = "wide"
         assert!(defaults.interactive_view_toggles);
         assert!(defaults.interactive_inspector);
 
-        // Partial table preserves defaults (especially true defaults!)
+        // Partial table preserves defaults (especially true defaults!) and supports custom theme names
         let partial = TestSettingsFile::new("diff-html-partial");
         fs::write(
             &partial.path,
             r#"
 [diff_html_export]
 layout = "unified"
+theme = "Tokyo Night"
 include_full_paths = true
 interactive_inspector = false
 "#,
@@ -1106,12 +1107,18 @@ interactive_inspector = false
         .expect("write partial settings");
         let loaded_partial = Settings::load_from(&partial.path).expect("load partial");
         assert_eq!(loaded_partial.diff_html_export.layout, DiffHtmlLayout::Unified);
+        assert_eq!(loaded_partial.diff_html_export.theme, DiffHtmlTheme::Custom("Tokyo Night".to_string()));
         assert!(loaded_partial.diff_html_export.include_full_paths);
         assert!(!loaded_partial.diff_html_export.interactive_inspector);
         assert!(loaded_partial.diff_html_export.interactive);
         assert!(loaded_partial.diff_html_export.interactive_navigation);
         assert!(loaded_partial.diff_html_export.include_checksums);
         assert_eq!(loaded_partial.diff_html_export.context_rows, DEFAULT_DIFF_HTML_CONTEXT_ROWS);
+
+        // Legacy theme values ("auto" / "light" / "dark") map cleanly
+        assert_eq!(DiffHtmlTheme::from_setting_str("auto"), DiffHtmlTheme::FollowApp);
+        assert_eq!(DiffHtmlTheme::from_setting_str("light"), DiffHtmlTheme::Custom("Default Light".to_string()));
+        assert_eq!(DiffHtmlTheme::from_setting_str("dark"), DiffHtmlTheme::Custom("Default Dark".to_string()));
 
         // Invalid fields / out-of-range numbers fall back cleanly without breaking Settings::load_from
         let invalid = TestSettingsFile::new("diff-html-invalid");
@@ -1123,7 +1130,7 @@ light_theme = "Nord Light"
 [diff_html_export]
 scope = "unknown-scope"
 layout = 123
-theme = "neon"
+theme = 123
 context_rows = 999
 max_rows = 99999999
 interactive = "yes"

@@ -826,6 +826,7 @@ impl DiffView {
     pub fn export_snapshot(&self, settings: DiffHtmlExportSettings, output_path: PathBuf, cx: &App) -> DiffExportRequest {
         let settings = settings.sanitized();
         let display = resolve_effective_display(self.current_display_config(cx), &settings);
+        let palette = crate::theme::resolve_diff_html_palette_for_app(&settings.theme, cx);
         let current_states = (document_state_id(&self.left_document), document_state_id(&self.right_document));
         let diff_result = if !self.is_computing && current_states == self.last_state_ids {
             self.diff_result.clone()
@@ -861,6 +862,7 @@ impl DiffView {
             config: DiffHtmlExportConfig {
                 settings,
                 display,
+                palette,
                 generated_at_utc: current_utc_timestamp(),
             },
             output_path,

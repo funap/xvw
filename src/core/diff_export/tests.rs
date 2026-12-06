@@ -24,6 +24,7 @@ fn default_config() -> DiffHtmlExportConfig {
     DiffHtmlExportConfig {
         settings: DiffHtmlExportSettings::default(),
         display: DiffHtmlDisplayConfig::standard_hex(HexCase::Lower),
+        palette: DiffHtmlPalette::default_light(),
         generated_at_utc: "2026-12-05 12:00:00 UTC".to_string(),
     }
 }
@@ -71,6 +72,39 @@ fn test_header_decluttered_generated_top_right_and_subgrid_alignment() {
     assert!(html.contains("grid-template-columns: subgrid;"));
     assert!(html.contains("--gutter-w: calc("));
     assert!(html.contains("side-hdr-unified"));
+}
+
+#[test]
+fn test_embedded_palette_and_no_html_theme_switcher() {
+    let left_data = b"ABCD";
+    let right_data = b"ABXY";
+    let diff = compute_simple_diff(left_data, right_data);
+    let map = AddressMap::default();
+
+    // Light palette with view toggles enabled: layout switcher exists, theme switcher does NOT
+    let mut light_cfg = default_config();
+    light_cfg.settings.interactive = true;
+    light_cfg.settings.interactive_view_toggles = true;
+    light_cfg.palette = DiffHtmlPalette::default_light();
+    light_cfg.palette.bg = "#fafafa".to_string();
+
+    let html_light = render_diff_html_to_string(&side("l.bin", left_data, &map), &side("r.bin", right_data, &map), &diff, &light_cfg);
+    assert!(html_light.contains("data-theme-mode=\"light\""));
+    assert!(html_light.contains("color-scheme: light;"));
+    assert!(html_light.contains("--bg: #fafafa;"));
+    assert!(html_light.contains("data-set-layout=\"side-by-side\""));
+    assert!(!html_light.contains("data-set-theme"));
+    assert!(!html_light.contains("prefers-color-scheme: dark"));
+
+    // Dark palette embeds dark mode + custom colors safely (CSS injection characters stripped)
+    let mut dark_cfg = default_config();
+    dark_cfg.palette = DiffHtmlPalette::default_dark();
+    dark_cfg.palette.bg = "#1a1b26;<script>".to_string();
+    let html_dark = render_diff_html_to_string(&side("l.bin", left_data, &map), &side("r.bin", right_data, &map), &diff, &dark_cfg);
+    assert!(html_dark.contains("data-theme-mode=\"dark\""));
+    assert!(html_dark.contains("color-scheme: dark;"));
+    assert!(html_dark.contains("--bg: #1a1b26script;"));
+    assert!(!html_dark.contains("<script>alert"));
 }
 
 #[test]
