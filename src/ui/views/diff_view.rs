@@ -35,7 +35,9 @@ use crate::ui::notification;
 use crate::ui::views::editor_view::{
     GotoBarEvent, GotoOffsetBar, SearchBar, SearchBarEvent, SearchMatchStatus, find_index_containing_offset, format_selection_for_find,
 };
-use crate::ui::views::hex_view::{HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn, SearchHighlightColors, blend_opaque, ensure_contrast};
+use crate::ui::views::hex_view::{
+    HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn, ScrollbarSearchMarksInput, SearchHighlightColors, blend_opaque, ensure_contrast,
+};
 
 const CONTEXT: &str = "DiffView";
 const LIVE_DIFF_DEBOUNCE_MS: u64 = 60;
@@ -366,6 +368,25 @@ pub(crate) fn build_search_highlights(
     highlights
 }
 
+pub(crate) fn build_scrollbar_search_marks(
+    is_search_visible: bool,
+    ranges: &Arc<Vec<Range<usize>>>,
+    tail_ranges: &Arc<Vec<Range<usize>>>,
+    current_range: Option<Range<usize>>,
+    colors: SearchHighlightColors,
+) -> ScrollbarSearchMarksInput {
+    if !is_search_visible {
+        return ScrollbarSearchMarksInput::default();
+    }
+    ScrollbarSearchMarksInput {
+        ranges: Arc::clone(ranges),
+        tail_ranges: Arc::clone(tail_ranges),
+        current_range,
+        color: colors.scrollbar_mark,
+        current_color: colors.scrollbar_active_mark,
+    }
+}
+
 #[cfg(target_os = "macos")]
 const SYNC_SHORTCUT_HINT: &str = "⌘L";
 #[cfg(not(target_os = "macos"))]
@@ -408,6 +429,7 @@ pub struct DiffView {
     find_overview_tail_ranges: Arc<Vec<Range<usize>>>,
     find_count_truncated: bool,
     last_find_match_range: Option<Range<usize>>,
+    last_active_find_range: Option<Range<usize>>,
     focus_handle: FocusHandle,
     sync_scroll: bool,
     is_syncing: bool,
@@ -673,6 +695,7 @@ impl DiffView {
             find_overview_tail_ranges: Arc::new(Vec::new()),
             find_count_truncated: false,
             last_find_match_range: None,
+            last_active_find_range: None,
             focus_handle,
             sync_scroll: true,
             is_syncing: false,
@@ -693,8 +716,13 @@ impl DiffView {
                 self.schedule_find_match_count(cx);
             }
         } else {
-            if self.is_search_visible && !self.find_count_ranges.is_empty() {
-                self.refresh_find_match_status(cx);
+            if self.is_search_visible {
+                if !self.find_count_ranges.is_empty() {
+                    self.refresh_find_match_status(cx);
+                }
+                if self.active_side_current_find_range(cx) != self.last_active_find_range {
+                    self.update_highlights(cx);
+                }
             }
             cx.notify();
         }
@@ -1416,6 +1444,7 @@ impl DiffView {
             self.find_count_ranges = Arc::new(Vec::new());
             self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
+            self.last_find_match_range = None;
             return;
         }
 
@@ -1440,6 +1469,7 @@ impl DiffView {
             self.find_count_ranges = Arc::new(Vec::new());
             self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
+            self.last_find_match_range = None;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::None, cx);
             });
@@ -1451,6 +1481,7 @@ impl DiffView {
             self.find_count_ranges = Arc::new(Vec::new());
             self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
+            self.last_find_match_range = None;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
             });
@@ -1461,6 +1492,12 @@ impl DiffView {
         let Some((buffer, segments)) = buffer_and_segments else {
             return;
         };
+
+        self.find_count_ranges = Arc::new(Vec::new());
+        self.find_overview_tail_ranges = Arc::new(Vec::new());
+        self.find_count_truncated = false;
+        self.last_find_match_range = None;
+        self.update_highlights(cx);
 
         self.search_bar.update(cx, |bar, cx| {
             bar.set_match_status(SearchMatchStatus::Scanning, cx);
@@ -1677,17 +1714,17 @@ impl DiffView {
                     let service = AppState::global(cx).document_service.clone();
                     service.notify_document_changed(&path, cx);
                 }
-                self.last_find_match_range = next_range.clone();
                 self.search_bar.update(cx, |bar, cx| {
                     bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
                 });
-                if let Some(range) = next_range {
+                if let Some(range) = next_range.as_ref() {
                     let hex_view = self.active_side_hex_view();
                     hex_view.update(cx, |view, cx| {
-                        view.scroll_to_range_if_needed(range, cx);
+                        view.scroll_to_range_if_needed(range.clone(), cx);
                     });
                 }
                 self.schedule_find_match_count(cx);
+                self.last_find_match_range = next_range;
                 self.update_highlights(cx);
             }
             None => {
@@ -1799,6 +1836,18 @@ impl DiffView {
         build_search_highlights(&self.find_count_ranges, current_range.as_ref(), search_colors)
     }
 
+    fn active_side_scrollbar_search_marks(&self, cx: &App) -> ScrollbarSearchMarksInput {
+        let search_colors = SearchHighlightColors::from_theme(cx.theme());
+        let current_range = self.active_side_current_find_range(cx);
+        build_scrollbar_search_marks(
+            self.is_search_visible,
+            &self.find_count_ranges,
+            &self.find_overview_tail_ranges,
+            current_range,
+            search_colors,
+        )
+    }
+
     fn update_highlights(&mut self, cx: &mut Context<Self>) {
         let theme = cx.theme();
         let colors = DiffHighlightColors::from_theme(theme);
@@ -1829,34 +1878,50 @@ impl DiffView {
         );
 
         let search_highlights = self.active_side_search_highlights(cx);
+        let search_sb_marks = Arc::new(self.active_side_scrollbar_search_marks(cx));
+        let empty_sb_marks = Arc::new(ScrollbarSearchMarksInput::default());
+        self.last_active_find_range = self.active_side_current_find_range(cx);
+        let is_left_focused = self.is_left_focused();
+        let (left_sb_search, right_sb_search) = if is_left_focused {
+            (search_sb_marks, empty_sb_marks)
+        } else {
+            (empty_sb_marks, search_sb_marks)
+        };
+
         if search_highlights.is_empty() {
             self.left_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(left_diff_highlights), cx);
                 view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
+                view.set_scrollbar_search_marks_arc(left_sb_search, cx);
             });
             self.right_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(right_diff_highlights), cx);
                 view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
+                view.set_scrollbar_search_marks_arc(right_sb_search, cx);
             });
-        } else if self.is_left_focused() {
+        } else if is_left_focused {
             let merged_left = Arc::new(merge_diff_and_search_highlights(&left_diff_highlights, &search_highlights));
             self.left_view.update(cx, |view, cx| {
                 view.set_highlights_arc(merged_left, cx);
                 view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
+                view.set_scrollbar_search_marks_arc(left_sb_search, cx);
             });
             self.right_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(right_diff_highlights), cx);
                 view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
+                view.set_scrollbar_search_marks_arc(right_sb_search, cx);
             });
         } else {
             let merged_right = Arc::new(merge_diff_and_search_highlights(&right_diff_highlights, &search_highlights));
             self.left_view.update(cx, |view, cx| {
                 view.set_highlights_arc(Arc::new(left_diff_highlights), cx);
                 view.set_scrollbar_highlights_arc(left_sb_highlights, cx);
+                view.set_scrollbar_search_marks_arc(left_sb_search, cx);
             });
             self.right_view.update(cx, |view, cx| {
                 view.set_highlights_arc(merged_right, cx);
                 view.set_scrollbar_highlights_arc(right_sb_highlights, cx);
+                view.set_scrollbar_search_marks_arc(right_sb_search, cx);
             });
         }
     }
@@ -2616,9 +2681,9 @@ impl crate::ui::pane::WorkspaceTab for Entity<DiffView> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffHighlightColors, DiffSide, Hsla, Rgba, SearchHighlightColors, Theme, blend_opaque, build_search_highlights, clamp_diff_index,
-        collect_side_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla, merge_diff_and_search_highlights, modified_chunk_at,
-        modified_chunk_count, resolve_sync_peer_side, step_diff_index,
+        Arc, DiffHighlightColors, DiffSide, Hsla, Rgba, ScrollbarSearchMarksInput, SearchHighlightColors, Theme, blend_opaque, build_scrollbar_search_marks,
+        build_search_highlights, clamp_diff_index, collect_side_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla,
+        merge_diff_and_search_highlights, modified_chunk_at, modified_chunk_count, resolve_sync_peer_side, step_diff_index,
     };
     use crate::core::diff::{DiffChunk, DiffResult, compute_simple_diff};
 
@@ -2841,5 +2906,30 @@ mod tests {
                 (100..104, colors.match_active),
             ]
         );
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn test_build_scrollbar_search_marks_visibility_and_colors() {
+        let colors = SearchHighlightColors {
+            match_passive: hsla(0.76, 0.50, 0.32, 1.0),
+            match_active: hsla(0.76, 0.85, 0.60, 1.0),
+            scrollbar_mark: hsla(0.76, 0.72, 0.60, 1.0),
+            scrollbar_active_mark: hsla(0.76, 0.86, 0.80, 1.0),
+        };
+        let ranges = Arc::new(vec![0..4, 16..20]);
+        let tail_ranges = Arc::new(vec![500..504]);
+
+        let hidden = build_scrollbar_search_marks(false, &ranges, &tail_ranges, Some(16..20), colors);
+        assert_eq!(hidden, ScrollbarSearchMarksInput::default());
+        assert!(hidden.is_empty());
+
+        let visible = build_scrollbar_search_marks(true, &ranges, &tail_ranges, Some(16..20), colors);
+        assert!(!visible.is_empty());
+        assert!(Arc::ptr_eq(&visible.ranges, &ranges));
+        assert!(Arc::ptr_eq(&visible.tail_ranges, &tail_ranges));
+        assert_eq!(visible.current_range, Some(16..20));
+        assert_eq!(visible.color, colors.scrollbar_mark);
+        assert_eq!(visible.current_color, colors.scrollbar_active_mark);
     }
 }

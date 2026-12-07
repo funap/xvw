@@ -266,3 +266,96 @@ fn test_format_selection_for_find_and_match_status_label() {
     assert_eq!(super::find_index_containing_offset(&ranges, 20), Some(2));
     assert_eq!(super::find_index_containing_offset(&ranges, 21), None);
 }
+
+#[test]
+fn test_build_editor_scrollbar_search_marks_precedence_and_fallbacks() {
+    use super::highlights::build_editor_scrollbar_search_marks;
+    use crate::ui::views::hex_view::{ScrollbarSearchMarksInput, SearchHighlightColors};
+    use std::sync::Arc;
+
+    let colors = SearchHighlightColors {
+        match_passive: gpui_kit::hsla(0.76, 0.50, 0.32, 1.0),
+        match_active: gpui_kit::hsla(0.76, 0.85, 0.60, 1.0),
+        scrollbar_mark: gpui_kit::hsla(0.76, 0.72, 0.60, 1.0),
+        scrollbar_active_mark: gpui_kit::hsla(0.76, 0.86, 0.80, 1.0),
+    };
+    let find_ranges = Arc::new(vec![0..4, 16..20]);
+    let find_tail = Arc::new(vec![1000..1004]);
+    let panel_ranges = Arc::new(vec![32..35, 64..67]);
+    let panel_tail = Arc::new(vec![2000..2003]);
+    let panel_offsets = vec![100, 200];
+    let empty_ranges = Arc::new(Vec::new());
+
+    // 1. Find Bar takes precedence over SearchPanel when active
+    let from_find = build_editor_scrollbar_search_marks(
+        true,
+        &find_ranges,
+        &find_tail,
+        Some(16..20),
+        true,
+        &panel_ranges,
+        &panel_offsets,
+        3,
+        &panel_tail,
+        Some(32..35),
+        colors,
+    );
+    assert!(Arc::ptr_eq(&from_find.ranges, &find_ranges));
+    assert!(Arc::ptr_eq(&from_find.tail_ranges, &find_tail));
+    assert_eq!(from_find.current_range, Some(16..20));
+    assert_eq!(from_find.color, colors.scrollbar_mark);
+    assert_eq!(from_find.current_color, colors.scrollbar_active_mark);
+
+    // 2. Falls back to SearchPanel `result_ranges` + `tail_ranges` when Find Bar is inactive
+    let from_panel = build_editor_scrollbar_search_marks(
+        false,
+        &find_ranges,
+        &find_tail,
+        Some(16..20),
+        true,
+        &panel_ranges,
+        &panel_offsets,
+        3,
+        &panel_tail,
+        Some(64..67),
+        colors,
+    );
+    assert!(Arc::ptr_eq(&from_panel.ranges, &panel_ranges));
+    assert!(Arc::ptr_eq(&from_panel.tail_ranges, &panel_tail));
+    assert_eq!(from_panel.current_range, Some(64..67));
+
+    // 3. Falls back to fixed-length legacy `results` offsets when `result_ranges` is empty
+    let from_offsets = build_editor_scrollbar_search_marks(
+        false,
+        &empty_ranges,
+        &empty_ranges,
+        None,
+        true,
+        &empty_ranges,
+        &panel_offsets,
+        4,
+        &panel_tail,
+        Some(200..204),
+        colors,
+    );
+    assert_eq!(from_offsets.ranges.as_ref(), &[100..104, 200..204]);
+    assert!(Arc::ptr_eq(&from_offsets.tail_ranges, &panel_tail));
+    assert_eq!(from_offsets.current_range, Some(200..204));
+
+    // 4. Empty input when neither Find Bar nor SearchPanel is active
+    let inactive = build_editor_scrollbar_search_marks(
+        false,
+        &find_ranges,
+        &find_tail,
+        Some(16..20),
+        false,
+        &panel_ranges,
+        &panel_offsets,
+        4,
+        &panel_tail,
+        Some(64..67),
+        colors,
+    );
+    assert_eq!(inactive, ScrollbarSearchMarksInput::default());
+    assert!(inactive.is_empty());
+}
