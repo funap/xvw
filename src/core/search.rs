@@ -941,6 +941,49 @@ pub fn find_ranges_segmented(
     results
 }
 
+/// Samples up to `bucket_count` representative match ranges across `data[start_offset..]`
+/// so scrollbar overview markers reflect match distribution across the entire file even when
+/// exact match collection was truncated.
+pub fn sample_overview_ranges_segmented(
+    data: &[u8],
+    compiled: &CompiledSearch,
+    segments: &[Range<usize>],
+    start_offset: usize,
+    bucket_count: usize,
+    cancel: Option<&AtomicBool>,
+) -> Vec<Range<usize>> {
+    if data.is_empty() || start_offset >= data.len() || bucket_count == 0 || is_cancelled(cancel) {
+        return Vec::new();
+    }
+
+    let tail_len = data.len() - start_offset;
+    let effective_buckets = bucket_count.min(tail_len);
+    let pad = compiled.fixed_len().unwrap_or(64).saturating_sub(1);
+    let mut out = Vec::new();
+
+    for b in 0..effective_buckets {
+        if is_cancelled(cancel) {
+            break;
+        }
+        let b_start = start_offset + ((b as u128 * tail_len as u128) / effective_buckets as u128) as usize;
+        let b_end = start_offset + (((b + 1) as u128 * tail_len as u128) / effective_buckets as u128) as usize;
+        if b_start >= b_end {
+            continue;
+        }
+        let scan_end = b_end.saturating_add(pad).min(data.len());
+        let found = find_ranges_segmented(data, compiled, SearchLimit::Count(1), segments, Some(b_start..scan_end), cancel);
+        if let Some(r) = found.into_iter().next()
+            && r.start < b_end
+            && r.start < r.end
+            && out.last().is_none_or(|prev: &Range<usize>| prev.start < r.start)
+        {
+            out.push(r);
+        }
+    }
+
+    out
+}
+
 /// Finds the next match range starting at or after `from_offset`, wrapping around to the start if needed.
 /// Returns `Some((range, wrapped))`.
 pub fn find_next_range_segmented(data: &[u8], compiled: &CompiledSearch, from_offset: usize, segments: &[Range<usize>]) -> Option<(Range<usize>, bool)> {
@@ -1482,5 +1525,52 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let res = find_ranges_segmented(&data, &compiled, SearchLimit::Unlimited, &[], None, Some(&cancel));
         assert!(res.is_empty());
+    }
+
+    #[test]
+    fn test_sample_overview_ranges_segmented_cases() {
+        use crate::core::encoding::Encoding;
+
+        let compiled = compile_search("AA", SearchMode::Hex, Encoding::Utf8, TextSearchFlags::default()).unwrap();
+        let dense = vec![0xAA; 1024];
+
+        // 1. Empty / out-of-bounds / zero buckets / cancelled -> empty
+        assert!(sample_overview_ranges_segmented(&[], &compiled, &[], 0, 16, None).is_empty());
+        assert!(sample_overview_ranges_segmented(&dense, &compiled, &[], 1024, 16, None).is_empty());
+        assert!(sample_overview_ranges_segmented(&dense, &compiled, &[], 0, 0, None).is_empty());
+        let cancel = AtomicBool::new(true);
+        assert!(sample_overview_ranges_segmented(&dense, &compiled, &[], 0, 16, Some(&cancel)).is_empty());
+
+        // 2. Dense pattern yields evenly distributed matches across tail
+        let sampled_dense = sample_overview_ranges_segmented(&dense, &compiled, &[], 256, 8, None);
+        assert_eq!(sampled_dense.len(), 8);
+        assert_eq!(sampled_dense.first(), Some(&(256..257)));
+        assert!(sampled_dense.last().unwrap().start >= 928);
+
+        // 3. Sparse pattern near end of tail leaves empty middle unmarked
+        let mut sparse = vec![0u8; 1000];
+        sparse[910] = 0xAA;
+        let sampled_sparse = sample_overview_ranges_segmented(&sparse, &compiled, &[], 100, 10, None);
+        assert_eq!(sampled_sparse, vec![910..911]);
+
+        // 4. Multi-byte pattern straddling bucket boundary is still detected
+        let pat2 = compile_search("AB CD", SearchMode::Hex, Encoding::Utf8, TextSearchFlags::default()).unwrap();
+        let mut straddle = vec![0u8; 100];
+        // For start_offset=0, tail_len=100, buckets=10 -> bucket 4 is 40..50, bucket 5 is 50..60.
+        // Place "AB CD" at 49..51 (starts inside bucket 4, ends in bucket 5).
+        straddle[49] = 0xAB;
+        straddle[50] = 0xCD;
+        let sampled_straddle = sample_overview_ranges_segmented(&straddle, &pat2, &[], 0, 10, None);
+        assert_eq!(sampled_straddle, vec![49..51]);
+
+        // 5. Segmented buffer never matches across segment boundary
+        let mut seg_buf = vec![0u8; 100];
+        seg_buf[19] = 0xAB;
+        seg_buf[20] = 0xCD;
+        seg_buf[80] = 0xAB;
+        seg_buf[81] = 0xCD;
+        let segments = vec![0..20, 20..100];
+        let sampled_seg = sample_overview_ranges_segmented(&seg_buf, &pat2, &segments, 0, 10, None);
+        assert_eq!(sampled_seg, vec![80..82]);
     }
 }

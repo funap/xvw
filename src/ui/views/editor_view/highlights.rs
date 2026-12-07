@@ -1,8 +1,10 @@
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::search::{CompiledSearch, SearchLimit, SearchMode, TextSearchFlags, compile_search, find_ranges_segmented};
+use crate::ui::views::hex_view::{ScrollbarSearchMarksInput, SearchHighlightColors};
 use gpui_kit::Hsla;
 use std::ops::Range;
+use std::sync::Arc;
 
 const REGEX_VIEWPORT_PAD: usize = 256;
 
@@ -173,4 +175,50 @@ pub(super) fn subtract_ranges(source_ranges: Vec<(Range<usize>, Hsla)>, mask_ran
     }
 
     result
+}
+
+/// Builds normalized scrollbar search mark inputs with Find Bar taking precedence over SearchPanel.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_editor_scrollbar_search_marks(
+    find_bar_active: bool,
+    find_ranges: &Arc<Vec<Range<usize>>>,
+    find_tail_ranges: &Arc<Vec<Range<usize>>>,
+    find_current_range: Option<Range<usize>>,
+    search_panel_active: bool,
+    search_panel_ranges: &Arc<Vec<Range<usize>>>,
+    search_panel_offsets: &[usize],
+    search_panel_fallback_len: usize,
+    search_panel_tail_ranges: &Arc<Vec<Range<usize>>>,
+    search_panel_current_range: Option<Range<usize>>,
+    colors: SearchHighlightColors,
+) -> ScrollbarSearchMarksInput {
+    if find_bar_active {
+        return ScrollbarSearchMarksInput {
+            ranges: Arc::clone(find_ranges),
+            tail_ranges: Arc::clone(find_tail_ranges),
+            current_range: find_current_range,
+            color: colors.scrollbar_mark,
+            current_color: colors.scrollbar_active_mark,
+        };
+    }
+
+    if search_panel_active {
+        let ranges = if !search_panel_ranges.is_empty() {
+            Arc::clone(search_panel_ranges)
+        } else if !search_panel_offsets.is_empty() {
+            let len = search_panel_fallback_len.max(1);
+            Arc::new(search_panel_offsets.iter().map(|&off| off..off.saturating_add(len)).collect())
+        } else {
+            Arc::new(Vec::new())
+        };
+        return ScrollbarSearchMarksInput {
+            ranges,
+            tail_ranges: Arc::clone(search_panel_tail_ranges),
+            current_range: search_panel_current_range,
+            color: colors.scrollbar_mark,
+            current_color: colors.scrollbar_active_mark,
+        };
+    }
+
+    ScrollbarSearchMarksInput::default()
 }

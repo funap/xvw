@@ -500,10 +500,10 @@ impl SearchPanel {
                     this.is_searching = false;
                     this.cancel_flag = None;
                     match result {
-                        Ok((ranges, is_truncated)) => {
-                            let items: Vec<SearchResultItem> = ranges.iter().map(|r| SearchResultItem { offset: r.start, len: r.len() }).collect();
+                        Ok(output) => {
+                            let items: Vec<SearchResultItem> = output.ranges.iter().map(|r| SearchResultItem { offset: r.start, len: r.len() }).collect();
                             this.error_message = None;
-                            this.is_truncated = is_truncated;
+                            this.is_truncated = output.truncated;
                             this.results = items;
                             if !this.results.is_empty() {
                                 this.selected_index = Some(0);
@@ -512,7 +512,12 @@ impl SearchPanel {
                             if let Some(ed) = &this.editor {
                                 let generation = ed.read(cx).search_state.generation;
                                 ed.update(cx, |editor, cx| {
-                                    editor.search_state_mut().set_result_ranges(ranges, generation, !is_truncated);
+                                    editor.search_state_mut().set_result_ranges_with_overview(
+                                        output.ranges,
+                                        output.overview_tail_ranges,
+                                        generation,
+                                        !output.truncated,
+                                    );
                                     cx.notify();
                                 });
                             }

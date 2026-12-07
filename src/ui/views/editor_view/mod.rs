@@ -33,7 +33,9 @@ use crate::ui::views::hex_view::{self, HexView};
 use highlights::compose_search_highlights;
 #[cfg(test)]
 pub(crate) use highlights::compose_search_highlights;
-use highlights::{CachedSearchPattern, HighlightSyncState, scan_viewport_ranges, viewport_match_slice, viewport_range_slice};
+use highlights::{
+    CachedSearchPattern, HighlightSyncState, build_editor_scrollbar_search_marks, scan_viewport_ranges, viewport_match_slice, viewport_range_slice,
+};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -110,15 +112,18 @@ pub struct EditorView {
     structure_reparse_task: Option<Task<()>>,
     find_count_task: Option<Task<()>>,
     find_count_cancel: Option<Arc<AtomicBool>>,
-    find_count_ranges: Vec<Range<usize>>,
+    find_count_ranges: Arc<Vec<Range<usize>>>,
+    find_overview_tail_ranges: Arc<Vec<Range<usize>>>,
     find_count_truncated: bool,
     find_count_generation: usize,
+    last_find_match_range: Option<Range<usize>>,
     tab_group: Option<WeakEntity<TabGroup>>,
     last_highlight_sync: HighlightSyncState,
     cached_search_pattern: CachedSearchPattern,
     cached_find_pattern: CachedSearchPattern,
     _appearance_subscription: Subscription,
     _bytes_per_row_subscription: Subscription,
+    _theme_subscription: Subscription,
     _editor_subscription: Subscription,
     _document_lease: Option<EditorDocumentLease>,
 }
@@ -293,6 +298,12 @@ impl EditorView {
             cx.notify();
         });
 
+        let _theme_subscription = cx.observe_global::<gpui_kit::component::theme::Theme>(|this, cx| {
+            this.update_highlights(cx);
+            this.update_scrollbar_search_marks(cx);
+            cx.notify();
+        });
+
         let _editor_subscription = cx.observe(&editor, |this, editor, cx| {
             let (current, pending_reparse, is_read_only, find_generation) = {
                 let ed = editor.read(cx);
@@ -319,6 +330,7 @@ impl EditorView {
 
             if current.needs_editor_refresh(this.last_highlight_sync) {
                 this.update_highlights(cx);
+                this.update_scrollbar_search_marks(cx);
             } else {
                 this.last_highlight_sync.cursor_offset = current.cursor_offset;
             }
@@ -348,7 +360,7 @@ impl EditorView {
             HighlightSyncState::from_snapshot(ed, !ed.search_state.query.is_empty(), None)
         };
 
-        Self {
+        let mut view = Self {
             editor,
             focus_handle,
             hex_view,
@@ -359,18 +371,23 @@ impl EditorView {
             structure_reparse_task: None,
             find_count_task: None,
             find_count_cancel: None,
-            find_count_ranges: Vec::new(),
+            find_count_ranges: Arc::new(Vec::new()),
+            find_overview_tail_ranges: Arc::new(Vec::new()),
             find_count_truncated: false,
             find_count_generation: 0,
+            last_find_match_range: None,
             tab_group: None,
             last_highlight_sync,
             cached_search_pattern: CachedSearchPattern::default(),
             cached_find_pattern: CachedSearchPattern::default(),
             _appearance_subscription,
             _bytes_per_row_subscription,
+            _theme_subscription,
             _editor_subscription,
             _document_lease: document_lease,
-        }
+        };
+        view.update_scrollbar_search_marks(cx);
+        view
     }
 
     pub fn editor(&self) -> Entity<Editor> {
@@ -491,8 +508,10 @@ impl EditorView {
 
     fn dismiss_search(&mut self, cx: &mut Context<Self>) {
         self.cancel_find_count();
-        self.find_count_ranges.clear();
+        self.find_count_ranges = Arc::new(Vec::new());
+        self.find_overview_tail_ranges = Arc::new(Vec::new());
         self.find_count_truncated = false;
+        self.last_find_match_range = None;
         self.is_search_visible = false;
         self.search_bar.update(cx, |bar, cx| {
             bar.set_wrapped_notice(None, cx);
@@ -500,6 +519,7 @@ impl EditorView {
         });
         self.update_top_overlay_state(cx);
         self.update_highlights(cx);
+        self.update_scrollbar_search_marks(cx);
     }
 
     fn prefill_search_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -562,6 +582,7 @@ impl EditorView {
         }
         self.update_top_overlay_state(cx);
         self.update_highlights(cx);
+        self.update_scrollbar_search_marks(cx);
         cx.notify();
     }
 
@@ -621,6 +642,7 @@ impl EditorView {
         }
         self.update_top_overlay_state(cx);
         self.update_highlights(cx);
+        self.update_scrollbar_search_marks(cx);
         cx.notify();
     }
 
@@ -663,15 +685,19 @@ impl EditorView {
             changed
         });
         if changed {
+            self.last_find_match_range = None;
             self.schedule_find_match_count(cx);
             self.update_highlights(cx);
+            self.update_scrollbar_search_marks(cx);
         }
     }
 
     fn perform_incremental_search(&mut self, query: &str, mode: SearchMode, flags: TextSearchFlags, cx: &mut Context<Self>) {
+        self.last_find_match_range = None;
         if query.is_empty() {
             self.cancel_find_count();
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             self.editor.update(cx, |editor: &mut Editor, cx| {
                 editor.find_state_mut().clear();
@@ -682,6 +708,7 @@ impl EditorView {
                 bar.set_wrapped_notice(None, cx);
             });
             self.update_highlights(cx);
+            self.update_scrollbar_search_marks(cx);
             return;
         }
 
@@ -697,8 +724,11 @@ impl EditorView {
     fn schedule_find_match_count(&mut self, cx: &mut Context<Self>) {
         self.cancel_find_count();
         if !self.is_search_visible {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
+            self.last_find_match_range = None;
+            self.update_scrollbar_search_marks(cx);
             return;
         }
 
@@ -720,26 +750,38 @@ impl EditorView {
         self.find_count_generation = generation;
 
         if query.is_empty() {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
+            self.last_find_match_range = None;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::None, cx);
             });
+            self.update_scrollbar_search_marks(cx);
             return;
         }
 
         if let Err(err) = compile_search(&query, mode, encoding, flags) {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
+            self.last_find_match_range = None;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
             });
+            self.update_scrollbar_search_marks(cx);
             return;
         }
 
         let Some((buffer, segments)) = buffer_and_segments else {
             return;
         };
+
+        self.find_count_ranges = Arc::new(Vec::new());
+        self.find_overview_tail_ranges = Arc::new(Vec::new());
+        self.find_count_truncated = false;
+        self.last_find_match_range = None;
+        self.update_scrollbar_search_marks(cx);
 
         self.search_bar.update(cx, |bar, cx| {
             bar.set_match_status(SearchMatchStatus::Scanning, cx);
@@ -779,17 +821,21 @@ impl EditorView {
                     }
                     this.find_count_cancel = None;
                     match result {
-                        Ok((ranges, truncated)) => {
-                            this.find_count_ranges = ranges;
-                            this.find_count_truncated = truncated;
+                        Ok(output) => {
+                            this.find_count_ranges = Arc::new(output.ranges);
+                            this.find_overview_tail_ranges = Arc::new(output.overview_tail_ranges);
+                            this.find_count_truncated = output.truncated;
                             this.refresh_find_match_status(cx);
+                            this.update_scrollbar_search_marks(cx);
                         }
                         Err(err) => {
-                            this.find_count_ranges.clear();
+                            this.find_count_ranges = Arc::new(Vec::new());
+                            this.find_overview_tail_ranges = Arc::new(Vec::new());
                             this.find_count_truncated = false;
                             this.search_bar.update(cx, |bar, cx| {
                                 bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
                             });
+                            this.update_scrollbar_search_marks(cx);
                         }
                     }
                 });
@@ -825,6 +871,48 @@ impl EditorView {
     fn capture_highlight_sync_state(&self, editor: &Editor, scroll_top_row: Option<usize>, cx: &App) -> HighlightSyncState {
         let has_search = self.has_active_search(editor, cx);
         HighlightSyncState::from_snapshot(editor, has_search, scroll_top_row)
+    }
+
+    fn active_find_current_range(&self, editor: &Editor) -> Option<Range<usize>> {
+        let anchor = editor.selection_range().map(|r| r.start).unwrap_or(editor.cursor.offset);
+        if let Some(idx) = find_index_containing_offset(&self.find_count_ranges, anchor) {
+            return self.find_count_ranges.get(idx).cloned();
+        }
+        self.last_find_match_range.as_ref().filter(|r| anchor >= r.start && anchor < r.end).cloned()
+    }
+
+    fn update_scrollbar_search_marks(&mut self, cx: &mut Context<Self>) {
+        let bar_query = self.search_bar.read(cx).query(cx);
+        let colors = hex_view::SearchHighlightColors::from_theme(cx.theme());
+        let marks = {
+            let editor = self.editor.read(cx);
+            let find_bar_active = self.is_search_visible && (!bar_query.is_empty() || !editor.find_state.query.is_empty());
+            let find_current_range = if find_bar_active { self.active_find_current_range(editor) } else { None };
+            let search_panel_active = !editor.search_state.query.is_empty();
+            let search_panel_fallback_len = editor.search_pattern().map(|p| p.len()).unwrap_or(1).max(1);
+            let search_panel_current_range = editor.search_state.current_result_range().or_else(|| {
+                editor
+                    .search_state
+                    .current_result()
+                    .map(|off| off..off.saturating_add(search_panel_fallback_len))
+            });
+            Arc::new(build_editor_scrollbar_search_marks(
+                find_bar_active,
+                &self.find_count_ranges,
+                &self.find_overview_tail_ranges,
+                find_current_range,
+                search_panel_active,
+                &editor.search_state.result_ranges,
+                &editor.search_state.results,
+                search_panel_fallback_len,
+                &editor.search_state.overview_tail_ranges,
+                search_panel_current_range,
+                colors,
+            ))
+        };
+        self.hex_view.update(cx, |view, cx| {
+            view.set_scrollbar_search_marks_arc(marks, cx);
+        });
     }
 
     fn update_highlights(&mut self, cx: &mut Context<Self>) {
@@ -867,11 +955,12 @@ impl EditorView {
             };
             let segments = doc_guard.as_ref().map(|doc| doc.address_map.segment_ranges()).unwrap_or_default();
             let theme = cx.theme();
+            let search_colors = hex_view::SearchHighlightColors::from_theme(theme);
 
             // 1. SearchPanel highlights: slice completed results in O(log R), or scan viewport when streaming/truncated
             let search_hl = if let Some(compiled) = search_compiled {
-                let search_panel_color = theme.warning;
-                let search_panel_active_color = theme.warning_active;
+                let search_panel_color = search_colors.match_passive;
+                let search_panel_active_color = search_colors.match_active;
                 let current_result = editor.search_state.current_result();
                 let selection_range = editor.selection_range();
 
@@ -914,7 +1003,7 @@ impl EditorView {
             // 2. Find Widget highlights (ONLY IF self.is_search_visible && search_bar has query)
             let find_hl = if let (Some(compiled), Some(doc)) = (find_compiled, doc_guard.as_deref()) {
                 let ranges = scan_viewport_ranges(doc.buffer.data(), compiled, &segments, start, end);
-                let (search_color, current_result_color) = (theme.warning, theme.warning_active);
+                let (search_color, current_result_color) = (search_colors.match_passive, search_colors.match_active);
                 let anchor = editor.selection_range().map(|r| r.start).unwrap_or(editor.cursor.offset);
                 let mut list = Vec::with_capacity(ranges.len());
                 for range in ranges {
@@ -975,6 +1064,7 @@ impl EditorView {
         });
 
         if is_search_visible {
+            self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
             });
@@ -987,6 +1077,7 @@ impl EditorView {
             });
         }
         self.update_highlights(cx);
+        self.update_scrollbar_search_marks(cx);
         cx.notify();
     }
 
@@ -1027,6 +1118,7 @@ impl EditorView {
         });
 
         if is_search_visible {
+            self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_wrapped_notice(wrapped.then_some("Wrapped to bottom"), cx);
             });
@@ -1039,6 +1131,7 @@ impl EditorView {
             });
         }
         self.update_highlights(cx);
+        self.update_scrollbar_search_marks(cx);
         cx.notify();
     }
 
@@ -1083,18 +1176,22 @@ impl EditorView {
                 self.search_bar.update(cx, |bar, cx| {
                     bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
                 });
-                if let Some(range) = next_range {
+                if let Some(range) = next_range.as_ref() {
                     self.hex_view.update(cx, |view, cx| {
-                        view.scroll_to_range_if_needed(range, cx);
+                        view.scroll_to_range_if_needed(range.clone(), cx);
                     });
                 }
                 self.schedule_find_match_count(cx);
+                self.last_find_match_range = next_range;
                 self.update_highlights(cx);
+                self.update_scrollbar_search_marks(cx);
             }
             None => {
+                self.last_find_match_range = None;
                 self.search_bar.update(cx, |bar, cx| {
                     bar.set_wrapped_notice(None, cx);
                 });
+                self.update_scrollbar_search_marks(cx);
             }
         }
         cx.notify();
@@ -1151,7 +1248,9 @@ impl EditorView {
             bar.set_wrapped_notice(None, cx);
         });
         self.schedule_find_match_count(cx);
+        self.last_find_match_range = None;
         self.update_highlights(cx);
+        self.update_scrollbar_search_marks(cx);
         cx.notify();
     }
 

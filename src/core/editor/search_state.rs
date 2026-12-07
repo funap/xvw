@@ -1,6 +1,7 @@
 use crate::core::encoding::Encoding;
 use crate::core::search::{CompiledSearch, PatternByte, SearchMode, SearchParseError, TextSearchFlags, compile_search, parse_hex_pattern, parse_text_pattern};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Encapsulates search query, active match collection, and result navigation state.
 #[derive(Default, Clone, Debug)]
@@ -9,7 +10,8 @@ pub struct SearchState {
     pub mode: SearchMode,
     pub flags: TextSearchFlags,
     pub results: Vec<usize>,
-    pub result_ranges: Vec<Range<usize>>,
+    pub result_ranges: Arc<Vec<Range<usize>>>,
+    pub overview_tail_ranges: Arc<Vec<Range<usize>>>,
     pub current_result_index: Option<usize>,
     pub is_full_search_complete: bool,
     pub generation: usize,
@@ -38,7 +40,8 @@ impl SearchState {
         if self.query != query {
             self.query = query;
             self.results.clear();
-            self.result_ranges.clear();
+            self.result_ranges = Arc::new(Vec::new());
+            self.overview_tail_ranges = Arc::new(Vec::new());
             self.current_result_index = None;
             self.is_full_search_complete = false;
             self.generation = self.generation.wrapping_add(1);
@@ -56,7 +59,8 @@ impl SearchState {
             self.mode = mode;
             self.flags = effective_flags;
             self.results.clear();
-            self.result_ranges.clear();
+            self.result_ranges = Arc::new(Vec::new());
+            self.overview_tail_ranges = Arc::new(Vec::new());
             self.current_result_index = None;
             self.is_full_search_complete = false;
             self.generation = self.generation.wrapping_add(1);
@@ -74,7 +78,8 @@ impl SearchState {
             return;
         }
         self.results = results;
-        self.result_ranges.clear();
+        self.result_ranges = Arc::new(Vec::new());
+        self.overview_tail_ranges = Arc::new(Vec::new());
         if is_full {
             self.is_full_search_complete = true;
         }
@@ -84,6 +89,10 @@ impl SearchState {
     }
 
     pub fn set_result_ranges(&mut self, ranges: Vec<Range<usize>>, generation: usize, is_full: bool) {
+        self.set_result_ranges_with_overview(ranges, Vec::new(), generation, is_full);
+    }
+
+    pub fn set_result_ranges_with_overview(&mut self, ranges: Vec<Range<usize>>, overview_tail_ranges: Vec<Range<usize>>, generation: usize, is_full: bool) {
         if generation < self.generation {
             return;
         }
@@ -94,7 +103,8 @@ impl SearchState {
             return;
         }
         self.results = ranges.iter().map(|r| r.start).collect();
-        self.result_ranges = ranges;
+        self.result_ranges = Arc::new(ranges);
+        self.overview_tail_ranges = Arc::new(overview_tail_ranges);
         if is_full {
             self.is_full_search_complete = true;
         }
@@ -106,7 +116,8 @@ impl SearchState {
     pub fn clear(&mut self) {
         self.query.clear();
         self.results.clear();
-        self.result_ranges.clear();
+        self.result_ranges = Arc::new(Vec::new());
+        self.overview_tail_ranges = Arc::new(Vec::new());
         self.current_result_index = None;
         self.is_full_search_complete = false;
         self.generation = self.generation.wrapping_add(1);
@@ -154,7 +165,8 @@ impl SearchState {
     pub fn on_encoding_changed(&mut self) {
         if self.mode == SearchMode::Text && !self.query.is_empty() {
             self.results.clear();
-            self.result_ranges.clear();
+            self.result_ranges = Arc::new(Vec::new());
+            self.overview_tail_ranges = Arc::new(Vec::new());
             self.current_result_index = None;
             self.is_full_search_complete = false;
             self.generation = self.generation.wrapping_add(1);
@@ -163,9 +175,46 @@ impl SearchState {
 
     pub fn on_document_changed(&mut self) {
         self.results.clear();
-        self.result_ranges.clear();
+        self.result_ranges = Arc::new(Vec::new());
+        self.overview_tail_ranges = Arc::new(Vec::new());
         self.current_result_index = None;
         self.is_full_search_complete = false;
         self.generation = self.generation.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
+mod tests {
+    use super::SearchState;
+
+    #[test]
+    fn test_search_state_overview_tail_ranges_lifecycle() {
+        let mut state = SearchState::new();
+        state.set_query("AA".to_string());
+        let gen1 = state.generation;
+
+        state.set_result_ranges_with_overview(vec![0..1, 2..3], vec![100..101, 200..201], gen1, false);
+        assert_eq!(state.results, vec![0, 2]);
+        assert_eq!(state.result_ranges.as_slice(), &[0..1, 2..3]);
+        assert_eq!(state.overview_tail_ranges.as_slice(), &[100..101, 200..201]);
+        assert_eq!(state.current_result_range(), Some(0..1));
+
+        state.set_query("BB".to_string());
+        assert!(state.result_ranges.is_empty());
+        assert!(state.overview_tail_ranges.is_empty());
+
+        let gen2 = state.generation;
+        state.set_result_ranges_with_overview(vec![4..5], vec![300..301], gen2, true);
+        assert_eq!(state.overview_tail_ranges.as_slice(), &[300..301]);
+        state.on_document_changed();
+        assert!(state.result_ranges.is_empty());
+        assert!(state.overview_tail_ranges.is_empty());
+
+        let gen3 = state.generation;
+        state.set_result_ranges_with_overview(vec![6..7], vec![400..401], gen3, true);
+        state.clear();
+        assert!(state.result_ranges.is_empty());
+        assert!(state.overview_tail_ranges.is_empty());
     }
 }

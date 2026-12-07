@@ -127,12 +127,56 @@ pub fn calculate_scrollbar_geometry(viewport_height: f32, scroll_offset: usize, 
     })
 }
 
+pub const SCROLLBAR_MARK_DEFAULT_HEIGHT: f32 = 2.0;
+pub const SCROLLBAR_MARK_ACTIVE_HEIGHT: f32 = 3.0;
+
+/// Horizontal lane for an overview tick mark inside the 12px vertical scrollbar track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollbarMarkLane {
+    Full,
+    Left,
+    Right,
+}
+
+/// Returns `(x_inset, width)` in pixels relative to the scrollbar's left edge.
+#[inline]
+pub const fn scrollbar_mark_lane_geometry(lane: ScrollbarMarkLane) -> (Pixels, Pixels) {
+    match lane {
+        ScrollbarMarkLane::Full => (SCROLLBAR_THUMB_INSET, SCROLLBAR_THUMB_WIDTH),
+        ScrollbarMarkLane::Left => (px(1.0), px(4.0)),
+        ScrollbarMarkLane::Right => (px(7.0), px(4.0)),
+    }
+}
+
 /// An overview tick mark rendered along the vertical scrollbar track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollbarMark {
     /// Normalized position along the track (`0.0` = top, `1.0` = bottom).
     pub position: f32,
     pub color: Hsla,
+    pub lane: ScrollbarMarkLane,
+    pub height: f32,
+}
+
+impl ScrollbarMark {
+    pub const fn new(position: f32, color: Hsla) -> Self {
+        Self {
+            position,
+            color,
+            lane: ScrollbarMarkLane::Full,
+            height: SCROLLBAR_MARK_DEFAULT_HEIGHT,
+        }
+    }
+
+    pub const fn with_lane(mut self, lane: ScrollbarMarkLane) -> Self {
+        self.lane = lane;
+        self
+    }
+
+    pub const fn with_height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
 }
 
 /// Parameters and builder for painting a vertical scrollbar on a GPUI canvas.
@@ -206,10 +250,12 @@ impl<'a> CanvasScrollbar<'a> {
         quad.corner_radii = Corners::all(thumb_radius);
         window.paint_quad(quad);
 
-        let usable_h = (list_h - 2.0).max(0.0);
         for mark in self.overview_marks {
+            let h = mark.height.max(1.0);
+            let usable_h = (list_h - h).max(0.0);
             let y = self.bounds.top() + px(mark.position.clamp(0.0, 1.0) * usable_h);
-            let mark_bounds = Bounds::new(point(bar_x + thumb_inset, y), size(thumb_w, px(2.0)));
+            let (lane_x, lane_w) = scrollbar_mark_lane_geometry(mark.lane);
+            let mark_bounds = Bounds::new(point(bar_x + lane_x, y), size(lane_w, px(h)));
             window.paint_quad(fill(mark_bounds, mark.color));
         }
     }
@@ -300,10 +346,7 @@ mod tests {
     #[test]
     fn test_canvas_scrollbar_builder() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(200.0), px(400.0)));
-        let marks = [ScrollbarMark {
-            position: 0.5,
-            color: gpui_kit::hsla(0.1, 0.9, 0.5, 1.0),
-        }];
+        let marks = [ScrollbarMark::new(0.5, gpui_kit::hsla(0.1, 0.9, 0.5, 1.0))];
         let sb = CanvasScrollbar::new(bounds, 10, 100, 20.0).dragging(true).hovered(true).overview_marks(&marks);
 
         assert_eq!(sb.scroll_offset, 10);
@@ -312,5 +355,34 @@ mod tests {
         assert!(sb.is_dragging);
         assert!(sb.is_hovered);
         assert_eq!(sb.overview_marks, &marks);
+    }
+
+    #[test]
+    fn test_scrollbar_mark_lane_geometry_and_builder() {
+        let (full_x, full_w) = scrollbar_mark_lane_geometry(ScrollbarMarkLane::Full);
+        assert_eq!((full_x, full_w), (px(2.0), px(8.0)));
+        assert!(full_x + full_w <= SCROLLBAR_WIDTH);
+
+        let (left_x, left_w) = scrollbar_mark_lane_geometry(ScrollbarMarkLane::Left);
+        assert_eq!((left_x, left_w), (px(1.0), px(4.0)));
+        assert!(left_x >= px(0.0));
+
+        let (right_x, right_w) = scrollbar_mark_lane_geometry(ScrollbarMarkLane::Right);
+        assert_eq!((right_x, right_w), (px(7.0), px(4.0)));
+        assert!(right_x + right_w <= SCROLLBAR_WIDTH);
+
+        // Dual lanes do not overlap and preserve a 2px gap between left and right tracks.
+        assert_eq!(left_x + left_w + px(2.0), right_x);
+
+        let color = gpui_kit::hsla(0.76, 0.80, 0.65, 1.0);
+        let default_mark = ScrollbarMark::new(0.25, color);
+        assert_eq!(default_mark.lane, ScrollbarMarkLane::Full);
+        assert_eq!(default_mark.height, SCROLLBAR_MARK_DEFAULT_HEIGHT);
+
+        let active_right = ScrollbarMark::new(0.75, color)
+            .with_lane(ScrollbarMarkLane::Right)
+            .with_height(SCROLLBAR_MARK_ACTIVE_HEIGHT);
+        assert_eq!(active_right.lane, ScrollbarMarkLane::Right);
+        assert_eq!(active_right.height, SCROLLBAR_MARK_ACTIVE_HEIGHT);
     }
 }
