@@ -82,6 +82,102 @@ impl UnsavedChangeColors {
     }
 }
 
+/// Blends `fg` over opaque `bg` at `alpha` and returns an opaque `Hsla` (`a = 1.0`).
+#[inline]
+pub fn blend_opaque(bg: Hsla, fg: Hsla, alpha: f32) -> Hsla {
+    let a = alpha.clamp(0.0, 1.0);
+    let bg_rgba = Rgba::from(bg);
+    let fg_rgba = Rgba::from(fg);
+    Hsla::from(Rgba {
+        r: bg_rgba.r * (1.0 - a) + fg_rgba.r * a,
+        g: bg_rgba.g * (1.0 - a) + fg_rgba.g * a,
+        b: bg_rgba.b * (1.0 - a) + fg_rgba.b * a,
+        a: 1.0,
+    })
+}
+
+#[inline]
+fn opaque_over_bg(bg: Hsla, c: Hsla) -> Hsla {
+    if c.a >= 1.0 { c } else { blend_opaque(bg, c, c.a) }
+}
+
+/// Returns the shortest angular distance in degrees (`0.0..=180.0`) between two normalized hues (`0.0..1.0`).
+#[inline]
+pub fn hue_distance_deg(h1: f32, h2: f32) -> f32 {
+    let d1 = h1.rem_euclid(1.0) * 360.0;
+    let d2 = h2.rem_euclid(1.0) * 360.0;
+    let diff = (d1 - d2).abs();
+    diff.min(360.0 - diff)
+}
+
+/// Theme-adaptive Violet/Purple palette for binary search highlights and scrollbar overview ticks.
+/// Deliberately separated from Diff (yellow/red/green), Unsaved Changes (orange/green/red), and Selection (blue).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SearchHighlightColors {
+    pub match_passive: Hsla,
+    pub match_active: Hsla,
+    pub scrollbar_mark: Hsla,
+    pub scrollbar_active_mark: Hsla,
+}
+
+impl SearchHighlightColors {
+    pub fn from_theme(theme: &gpui_kit::component::theme::Theme) -> Self {
+        let bg = theme.background;
+        let is_dark = rel_luminance(bg) < 0.2;
+        let magenta = opaque_over_bg(bg, theme.magenta);
+        let yellow = opaque_over_bg(bg, theme.yellow);
+        let danger = opaque_over_bg(bg, theme.danger);
+        let success = opaque_over_bg(bg, theme.success);
+        let selection = opaque_over_bg(bg, theme.selection);
+
+        let mh = magenta.h.rem_euclid(1.0) * 360.0;
+        let magenta_usable = magenta.s >= 0.30
+            && (245.0..=320.0).contains(&mh)
+            && (yellow.s < 0.15 || hue_distance_deg(magenta.h, yellow.h) >= 40.0)
+            && (danger.s < 0.15 || hue_distance_deg(magenta.h, danger.h) >= 35.0)
+            && (success.s < 0.15 || hue_distance_deg(magenta.h, success.h) >= 40.0)
+            && (selection.s < 0.15 || hue_distance_deg(magenta.h, selection.h) >= 25.0);
+
+        let base = if magenta_usable {
+            magenta
+        } else if is_dark {
+            hsla(275.0 / 360.0, 0.80, 0.65, 1.0)
+        } else {
+            hsla(272.0 / 360.0, 0.72, 0.48, 1.0)
+        };
+
+        let match_active = ensure_contrast(base, bg, 3.0);
+        let match_passive = blend_opaque(bg, match_active, 0.35);
+
+        let sb_base = Hsla {
+            l: if is_dark { base.l.clamp(0.54, 0.70) } else { base.l.clamp(0.40, 0.56) },
+            s: base.s.max(0.55),
+            a: 1.0,
+            ..base
+        };
+        let scrollbar_mark = ensure_contrast(sb_base, bg, 3.0);
+
+        let active_sb_candidate = Hsla {
+            l: if is_dark {
+                (scrollbar_mark.l + 0.18).min(0.92)
+            } else {
+                (scrollbar_mark.l - 0.16).max(0.22)
+            },
+            s: (scrollbar_mark.s + 0.08).min(1.0),
+            a: 1.0,
+            ..scrollbar_mark
+        };
+        let scrollbar_active_mark = ensure_contrast(active_sb_candidate, bg, 4.5);
+
+        Self {
+            match_passive,
+            match_active,
+            scrollbar_mark,
+            scrollbar_active_mark,
+        }
+    }
+}
+
 /// Computes the text color for a hex group item using a supplied contrast resolver.
 #[inline]
 pub(super) fn hex_item_text_color_with(

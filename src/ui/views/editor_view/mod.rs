@@ -120,6 +120,7 @@ pub struct EditorView {
     cached_find_pattern: CachedSearchPattern,
     _appearance_subscription: Subscription,
     _bytes_per_row_subscription: Subscription,
+    _theme_subscription: Subscription,
     _editor_subscription: Subscription,
     _document_lease: Option<EditorDocumentLease>,
 }
@@ -294,6 +295,11 @@ impl EditorView {
             cx.notify();
         });
 
+        let _theme_subscription = cx.observe_global::<gpui_kit::component::theme::Theme>(|this, cx| {
+            this.update_highlights(cx);
+            cx.notify();
+        });
+
         let _editor_subscription = cx.observe(&editor, |this, editor, cx| {
             let (current, pending_reparse, is_read_only, find_generation) = {
                 let ed = editor.read(cx);
@@ -370,6 +376,7 @@ impl EditorView {
             cached_find_pattern: CachedSearchPattern::default(),
             _appearance_subscription,
             _bytes_per_row_subscription,
+            _theme_subscription,
             _editor_subscription,
             _document_lease: document_lease,
         }
@@ -876,11 +883,12 @@ impl EditorView {
             };
             let segments = doc_guard.as_ref().map(|doc| doc.address_map.segment_ranges()).unwrap_or_default();
             let theme = cx.theme();
+            let search_colors = hex_view::SearchHighlightColors::from_theme(theme);
 
             // 1. SearchPanel highlights: slice completed results in O(log R), or scan viewport when streaming/truncated
             let search_hl = if let Some(compiled) = search_compiled {
-                let search_panel_color = theme.warning;
-                let search_panel_active_color = theme.warning_active;
+                let search_panel_color = search_colors.match_passive;
+                let search_panel_active_color = search_colors.match_active;
                 let current_result = editor.search_state.current_result();
                 let selection_range = editor.selection_range();
 
@@ -923,7 +931,7 @@ impl EditorView {
             // 2. Find Widget highlights (ONLY IF self.is_search_visible && search_bar has query)
             let find_hl = if let (Some(compiled), Some(doc)) = (find_compiled, doc_guard.as_deref()) {
                 let ranges = scan_viewport_ranges(doc.buffer.data(), compiled, &segments, start, end);
-                let (search_color, current_result_color) = (theme.warning, theme.warning_active);
+                let (search_color, current_result_color) = (search_colors.match_passive, search_colors.match_active);
                 let anchor = editor.selection_range().map(|r| r.start).unwrap_or(editor.cursor.offset);
                 let mut list = Vec::with_capacity(ranges.len());
                 for range in ranges {

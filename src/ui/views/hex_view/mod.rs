@@ -27,7 +27,9 @@ pub use layout::{
 };
 #[cfg(test)]
 pub use layout::{hex_grid_width, hex_grid_x};
-pub use paint::{CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, calculate_description_indent_level, ensure_contrast};
+pub use paint::{
+    CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, SearchHighlightColors, blend_opaque, calculate_description_indent_level, ensure_contrast,
+};
 pub use types::*;
 
 use crate::app_state::InsertModeState;

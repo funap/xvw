@@ -35,7 +35,7 @@ use crate::ui::notification;
 use crate::ui::views::editor_view::{
     GotoBarEvent, GotoOffsetBar, SearchBar, SearchBarEvent, SearchMatchStatus, find_index_containing_offset, format_selection_for_find,
 };
-use crate::ui::views::hex_view::{HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn, ensure_contrast};
+use crate::ui::views::hex_view::{HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn, SearchHighlightColors, blend_opaque, ensure_contrast};
 
 const CONTEXT: &str = "DiffView";
 const LIVE_DIFF_DEBOUNCE_MS: u64 = 60;
@@ -84,22 +84,6 @@ impl Drop for DiffDocumentLease {
             self.service.release_editor(doc.path(), self.editor_id);
         }
     }
-}
-
-/// Blends `fg` over opaque `bg` at `alpha` and returns an opaque `Hsla` (`a = 1.0`).
-///
-/// Returning an opaque background ensures `HexView`'s WCAG contrast resolver calculates
-/// exact luminance against the real composited highlight fill on both dark and light themes.
-pub(crate) fn blend_opaque(bg: Hsla, fg: Hsla, alpha: f32) -> Hsla {
-    let a = alpha.clamp(0.0, 1.0);
-    let bg_rgba = Rgba::from(bg);
-    let fg_rgba = Rgba::from(fg);
-    Hsla::from(Rgba {
-        r: bg_rgba.r * (1.0 - a) + fg_rgba.r * a,
-        g: bg_rgba.g * (1.0 - a) + fg_rgba.g * a,
-        b: bg_rgba.b * (1.0 - a) + fg_rgba.b * a,
-        a: 1.0,
-    })
 }
 
 /// Returns the number of modified diff chunks in `result`.
@@ -357,6 +341,31 @@ pub(crate) fn merge_diff_and_search_highlights(
     merged
 }
 
+/// Builds search highlight ranges distinguishing the current active match from passive matches.
+pub(crate) fn build_search_highlights(
+    ranges: &[Range<usize>],
+    current_range: Option<&Range<usize>>,
+    colors: SearchHighlightColors,
+) -> Vec<(Range<usize>, Hsla)> {
+    let mut highlights = Vec::with_capacity(ranges.len() + 1);
+    let mut saw_current = false;
+    for range in ranges {
+        let is_current = current_range == Some(range);
+        if is_current {
+            saw_current = true;
+        }
+        let color = if is_current { colors.match_active } else { colors.match_passive };
+        highlights.push((range.clone(), color));
+    }
+    if let Some(current) = current_range
+        && !saw_current
+        && current.start < current.end
+    {
+        highlights.push((current.clone(), colors.match_active));
+    }
+    highlights
+}
+
 #[cfg(target_os = "macos")]
 const SYNC_SHORTCUT_HINT: &str = "⌘L";
 #[cfg(not(target_os = "macos"))]
@@ -398,6 +407,7 @@ pub struct DiffView {
     find_count_ranges: Arc<Vec<Range<usize>>>,
     find_overview_tail_ranges: Arc<Vec<Range<usize>>>,
     find_count_truncated: bool,
+    last_find_match_range: Option<Range<usize>>,
     focus_handle: FocusHandle,
     sync_scroll: bool,
     is_syncing: bool,
@@ -662,6 +672,7 @@ impl DiffView {
             find_count_ranges: Arc::new(Vec::new()),
             find_overview_tail_ranges: Arc::new(Vec::new()),
             find_count_truncated: false,
+            last_find_match_range: None,
             focus_handle,
             sync_scroll: true,
             is_syncing: false,
@@ -1174,6 +1185,7 @@ impl DiffView {
         self.find_count_ranges = Arc::new(Vec::new());
         self.find_overview_tail_ranges = Arc::new(Vec::new());
         self.find_count_truncated = false;
+        self.last_find_match_range = None;
         self.is_search_visible = false;
         self.search_bar.update(cx, |bar, cx| {
             bar.set_wrapped_notice(None, cx);
@@ -1363,6 +1375,7 @@ impl DiffView {
             changed
         });
         if changed {
+            self.last_find_match_range = None;
             self.schedule_find_match_count(cx);
             self.update_highlights(cx);
         }
@@ -1370,6 +1383,7 @@ impl DiffView {
 
     fn perform_incremental_search(&mut self, query: &str, mode: SearchMode, flags: TextSearchFlags, cx: &mut Context<Self>) {
         let active_editor = self.active_side_editor();
+        self.last_find_match_range = None;
         if query.is_empty() {
             self.cancel_find_count();
             self.find_count_ranges = Arc::new(Vec::new());
@@ -1558,6 +1572,7 @@ impl DiffView {
         });
 
         if is_search_visible {
+            self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
             });
@@ -1601,6 +1616,7 @@ impl DiffView {
         });
 
         if is_search_visible {
+            self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_wrapped_notice(wrapped.then_some("Wrapped to bottom"), cx);
             });
@@ -1661,6 +1677,7 @@ impl DiffView {
                     let service = AppState::global(cx).document_service.clone();
                     service.notify_document_changed(&path, cx);
                 }
+                self.last_find_match_range = next_range.clone();
                 self.search_bar.update(cx, |bar, cx| {
                     bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
                 });
@@ -1674,6 +1691,7 @@ impl DiffView {
                 self.update_highlights(cx);
             }
             None => {
+                self.last_find_match_range = None;
                 self.search_bar.update(cx, |bar, cx| {
                     bar.set_wrapped_notice(None, cx);
                 });
@@ -1736,6 +1754,7 @@ impl DiffView {
             window.push_notification(notification::info("No matches replaced"), cx);
         }
 
+        self.last_find_match_range = None;
         self.search_bar.update(cx, |bar, cx| {
             bar.set_wrapped_notice(None, cx);
         });
@@ -1761,31 +1780,23 @@ impl DiffView {
         cx.notify();
     }
 
+    fn active_side_current_find_range(&self, cx: &App) -> Option<Range<usize>> {
+        let active_editor = self.active_side_editor();
+        let ed = active_editor.read(cx);
+        let anchor = ed.selection_range().map(|r| r.start).unwrap_or(ed.cursor.offset);
+        if let Some(idx) = find_index_containing_offset(&self.find_count_ranges, anchor) {
+            return self.find_count_ranges.get(idx).cloned();
+        }
+        self.last_find_match_range.as_ref().filter(|r| anchor >= r.start && anchor < r.end).cloned()
+    }
+
     fn active_side_search_highlights(&self, cx: &App) -> Vec<(Range<usize>, Hsla)> {
         if !self.is_search_visible {
             return Vec::new();
         }
-        let theme = cx.theme();
-        let active_editor = self.active_side_editor();
-        let current_range = active_editor.read(cx).find_state.current_result_range();
-
-        let mut highlights = Vec::with_capacity(self.find_count_ranges.len() + 1);
-        let mut saw_current = false;
-        for range in self.find_count_ranges.iter() {
-            let is_current = current_range.as_ref() == Some(range);
-            if is_current {
-                saw_current = true;
-            }
-            let color = if is_current { theme.warning_active } else { theme.warning };
-            highlights.push((range.clone(), color));
-        }
-        if let Some(current) = current_range
-            && !saw_current
-            && current.start < current.end
-        {
-            highlights.push((current, theme.warning_active));
-        }
-        highlights
+        let search_colors = SearchHighlightColors::from_theme(cx.theme());
+        let current_range = self.active_side_current_find_range(cx);
+        build_search_highlights(&self.find_count_ranges, current_range.as_ref(), search_colors)
     }
 
     fn update_highlights(&mut self, cx: &mut Context<Self>) {
@@ -2605,8 +2616,9 @@ impl crate::ui::pane::WorkspaceTab for Entity<DiffView> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffHighlightColors, DiffSide, Hsla, Rgba, Theme, blend_opaque, clamp_diff_index, collect_side_diff_highlights, format_diff_bytes_summary,
-        format_size_delta, hsla, merge_diff_and_search_highlights, modified_chunk_at, modified_chunk_count, resolve_sync_peer_side, step_diff_index,
+        DiffHighlightColors, DiffSide, Hsla, Rgba, SearchHighlightColors, Theme, blend_opaque, build_search_highlights, clamp_diff_index,
+        collect_side_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla, merge_diff_and_search_highlights, modified_chunk_at,
+        modified_chunk_count, resolve_sync_peer_side, step_diff_index,
     };
     use crate::core::diff::{DiffChunk, DiffResult, compute_simple_diff};
 
@@ -2793,7 +2805,41 @@ mod tests {
         let rgba = Rgba::from(blended);
         assert!((rgba.a - 1.0).abs() < 1e-4);
         assert!((rgba.r - 0.5).abs() < 1e-3);
-        assert!(rgba.g.abs() < 1e-3);
+        assert!((rgba.g).abs() < 1e-3);
         assert!(rgba.b.abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_build_search_highlights_distinguishes_active_and_includes_truncated_current() {
+        let colors = SearchHighlightColors {
+            match_passive: hsla(0.76, 0.50, 0.32, 1.0),
+            match_active: hsla(0.76, 0.85, 0.60, 1.0),
+            scrollbar_mark: hsla(0.76, 0.75, 0.58, 1.0),
+            scrollbar_active_mark: hsla(0.76, 0.85, 0.76, 1.0),
+        };
+        let ranges = [0..4, 10..14, 20..24];
+
+        // Passive when no current match
+        assert_eq!(
+            build_search_highlights(&ranges, None, colors),
+            vec![(0..4, colors.match_passive), (10..14, colors.match_passive), (20..24, colors.match_passive),]
+        );
+
+        // Current match inside `ranges` gets `match_active` without duplication
+        assert_eq!(
+            build_search_highlights(&ranges, Some(&(10..14)), colors),
+            vec![(0..4, colors.match_passive), (10..14, colors.match_active), (20..24, colors.match_passive),]
+        );
+
+        // Current match beyond truncated `ranges` is appended with `match_active`
+        assert_eq!(
+            build_search_highlights(&ranges, Some(&(100..104)), colors),
+            vec![
+                (0..4, colors.match_passive),
+                (10..14, colors.match_passive),
+                (20..24, colors.match_passive),
+                (100..104, colors.match_active),
+            ]
+        );
     }
 }

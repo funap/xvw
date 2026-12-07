@@ -586,6 +586,84 @@ fn test_unsaved_change_colors_contrast_across_all_embedded_themes() {
 }
 
 #[test]
+fn test_search_highlight_colors_contrast_and_diff_separation_across_all_themes() {
+    use super::color::{blend_opaque, ensure_contrast, hue_distance_deg};
+    use super::{SearchHighlightColors, UnsavedChangeColors};
+    use crate::assets::Assets;
+    use crate::theme::{load_themes_from_assets, theme_names};
+    use gpui_kit::Hsla;
+
+    let registry = load_themes_from_assets(&Assets);
+    let names = theme_names(registry.themes());
+    assert_eq!(names.len(), 38);
+
+    for name in names {
+        let config = registry.themes().get(&name).unwrap();
+        let mut theme = Theme::default();
+        theme.apply_config(config);
+
+        let bg = theme.background;
+        let colors = SearchHighlightColors::from_theme(&theme);
+        let unsaved = UnsavedChangeColors::from_theme(&theme);
+        let opaque_over = |c: Hsla| if c.a >= 1.0 { c } else { blend_opaque(bg, c, c.a) };
+        let diff_mod = ensure_contrast(opaque_over(theme.yellow), bg, 3.0);
+        let diff_rem = ensure_contrast(opaque_over(theme.danger), bg, 3.0);
+        let diff_add = ensure_contrast(opaque_over(theme.success), bg, 3.0);
+
+        assert_eq!(colors.match_active.a, 1.0, "Theme '{name}' match_active must be opaque");
+        assert_eq!(colors.match_passive.a, 1.0, "Theme '{name}' match_passive must be opaque");
+        assert_eq!(colors.scrollbar_mark.a, 1.0, "Theme '{name}' scrollbar_mark must be opaque");
+        assert_eq!(colors.scrollbar_active_mark.a, 1.0, "Theme '{name}' scrollbar_active_mark must be opaque");
+
+        assert!(
+            contrast_ratio(colors.match_active, bg) >= 3.0,
+            "Theme '{name}' match_active contrast too low: {:.2}",
+            contrast_ratio(colors.match_active, bg)
+        );
+        assert!(
+            contrast_ratio(colors.scrollbar_mark, bg) >= 3.0,
+            "Theme '{name}' scrollbar_mark contrast too low: {:.2}",
+            contrast_ratio(colors.scrollbar_mark, bg)
+        );
+        assert!(
+            contrast_ratio(colors.scrollbar_active_mark, bg) >= 4.5,
+            "Theme '{name}' scrollbar_active_mark contrast too low: {:.2}",
+            contrast_ratio(colors.scrollbar_active_mark, bg)
+        );
+
+        assert_ne!(colors.match_passive, colors.match_active, "Theme '{name}' passive vs active must differ");
+        assert_ne!(
+            colors.scrollbar_active_mark, colors.scrollbar_mark,
+            "Theme '{name}' scrollbar active vs passive must differ"
+        );
+        assert!(colors.scrollbar_mark.s >= 0.30, "Theme '{name}' scrollbar_mark saturation too low");
+
+        if diff_mod.s >= 0.15 {
+            assert!(
+                hue_distance_deg(colors.scrollbar_mark.h, diff_mod.h) >= 40.0,
+                "Theme '{name}' search vs diff modified hue too close"
+            );
+        }
+        if diff_rem.s >= 0.15 {
+            assert!(
+                hue_distance_deg(colors.scrollbar_mark.h, diff_rem.h) >= 35.0,
+                "Theme '{name}' search vs diff removed hue too close"
+            );
+        }
+        if diff_add.s >= 0.15 {
+            assert!(
+                hue_distance_deg(colors.scrollbar_mark.h, diff_add.h) >= 40.0,
+                "Theme '{name}' search vs diff added hue too close"
+            );
+        }
+        assert!(
+            hue_distance_deg(colors.scrollbar_mark.h, unsaved.modified.h) >= 40.0,
+            "Theme '{name}' search vs unsaved modified hue too close"
+        );
+    }
+}
+
+#[test]
 fn test_gutter_bar_bounds_fits_inside_left_margin() {
     use super::gutter_bar_bounds;
     use crate::core::changes::ChangeKind;
