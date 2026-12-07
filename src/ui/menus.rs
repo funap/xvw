@@ -2346,7 +2346,7 @@ mod tests {
                 _ => panic!("expected action item inside Decompress Selection submenu"),
             })
             .collect();
-        assert_eq!(labels, vec!["Zlib", "Gzip", "Raw Deflate", "Zstd"]);
+        assert_eq!(labels, vec!["Zlib", "Gzip", "Raw Deflate", "Zstd", "Base64"]);
 
         let commands = super::collect_palette_commands(&menus);
         let no_doc = MenuEditorState::default();
@@ -2372,7 +2372,7 @@ mod tests {
             ..Default::default()
         };
 
-        for label in ["Zlib", "Gzip", "Raw Deflate", "Zstd"] {
+        for label in ["Zlib", "Gzip", "Raw Deflate", "Zstd", "Base64"] {
             let title = format!("Analysis: Decompress Selection > {label}");
             let cmd = commands
                 .iter()

@@ -720,7 +720,7 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
     use crate::core::address_map::{AddressMap, MemorySegment};
     use crate::core::compression::{CompressionAlgorithm, decompress_stream_at};
     use crate::core::editor::Editor;
-    use crate::core::format::HexCase;
+    use crate::core::format::{HexCase, export_base64};
     use crate::service::CompressionService;
     use flate2::{
         Compression,
@@ -743,6 +743,7 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
     let deflate_bytes = deflate_enc.finish().unwrap();
 
     let zstd_bytes = ::zstd::encode_all(&payload[..], 3).unwrap();
+    let base64_bytes = export_base64(payload, &AddressMap::default()).into_bytes();
 
     let mut blob = vec![0xDE, 0xAD, 0xBE, 0xEF];
     let zlib_range = blob.len()..blob.len() + zlib_bytes.len();
@@ -753,6 +754,8 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
     blob.extend_from_slice(&deflate_bytes);
     let zstd_range = blob.len()..blob.len() + zstd_bytes.len();
     blob.extend_from_slice(&zstd_bytes);
+    let base64_range = blob.len()..blob.len() + base64_bytes.len();
+    blob.extend_from_slice(&base64_bytes);
     blob.extend_from_slice(&[0xCA, 0xFE]);
 
     let base_addr = 0x0800_0000usize;
@@ -771,6 +774,7 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
         (CompressionAlgorithm::Gzip, gzip_range),
         (CompressionAlgorithm::RawDeflate, deflate_range),
         (CompressionAlgorithm::Zstd, zstd_range),
+        (CompressionAlgorithm::Base64, base64_range),
     ] {
         editor.set_selection_range(range.clone());
         let target = extract_selection_decompress_target(&editor).expect("target extracted");

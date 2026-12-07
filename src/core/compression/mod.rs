@@ -1,3 +1,4 @@
+pub mod base64;
 pub mod deflate;
 pub mod gzip;
 pub mod zlib;
@@ -23,7 +24,7 @@ pub(crate) const CANCEL_CHECK_INTERVAL_MASK: usize = 0x0FFF;
 const STREAM_TEXT_PREVIEW_CHARS: usize = 48;
 const STREAM_HEX_PREVIEW_BYTES: usize = 16;
 
-/// Supported compression algorithms for embedded stream scanning and selection decompression.
+/// Supported compression and encoding algorithms for embedded stream scanning and selection decompression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CompressionAlgorithm {
@@ -32,11 +33,12 @@ pub enum CompressionAlgorithm {
     Gzip,
     RawDeflate,
     Zstd,
+    Base64,
 }
 
 impl CompressionAlgorithm {
-    /// All supported compression algorithms in UI presentation order.
-    pub const ALL: [Self; 4] = [Self::Zlib, Self::Gzip, Self::RawDeflate, Self::Zstd];
+    /// All supported compression and decoding algorithms in UI presentation order.
+    pub const ALL: [Self; 5] = [Self::Zlib, Self::Gzip, Self::RawDeflate, Self::Zstd, Self::Base64];
 
     /// Compression algorithms supported by the embedded stream scanner panel.
     pub const SCANNABLE: [Self; 2] = [Self::Zlib, Self::Zstd];
@@ -53,6 +55,7 @@ impl CompressionAlgorithm {
             Self::Gzip => "Gzip",
             Self::RawDeflate => "Raw Deflate",
             Self::Zstd => "Zstd",
+            Self::Base64 => "Base64",
         }
     }
 
@@ -63,6 +66,7 @@ impl CompressionAlgorithm {
             Self::Gzip => "gzip",
             Self::RawDeflate => "deflate",
             Self::Zstd => "zstd",
+            Self::Base64 => "base64",
         }
     }
 
@@ -73,6 +77,7 @@ impl CompressionAlgorithm {
             Self::Gzip => "RFC 1952 Gzip streams",
             Self::RawDeflate => "RFC 1951 raw Deflate streams",
             Self::Zstd => "RFC 8878 Zstandard frames",
+            Self::Base64 => "RFC 4648 Base64 encoded data",
         }
     }
 
@@ -83,6 +88,7 @@ impl CompressionAlgorithm {
             Self::Gzip => "Decompresses RFC 1952 gzip byte selections",
             Self::RawDeflate => "Decompresses RFC 1951 raw deflate byte selections",
             Self::Zstd => "Searching for valid zstd frames and compressed payloads",
+            Self::Base64 => "Decodes RFC 4648 Base64 byte selections",
         }
     }
 }
@@ -112,6 +118,9 @@ impl fmt::Display for CompressionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OffsetOutOfBounds { offset, len } => write!(f, "Offset 0x{offset:X} is out of bounds (buffer length {len})"),
+            Self::InputTooShort {
+                algorithm: CompressionAlgorithm::Base64,
+            } => write!(f, "Slice is too short to contain valid base64 data"),
             Self::InputTooShort { algorithm } => write!(f, "Slice is too short to contain a complete {} stream", algorithm.tag()),
             Self::InvalidHeader { algorithm, offset } => write!(f, "Invalid {} header at offset 0x{offset:X}", algorithm.tag()),
             Self::PresetDictionaryUnsupported { algorithm } => match algorithm {
@@ -119,9 +128,16 @@ impl fmt::Display for CompressionError {
                 CompressionAlgorithm::Zstd => write!(f, "Zstd streams requiring a preset dictionary are not supported"),
                 other => write!(f, "{} streams requiring a preset dictionary are not supported", other.label()),
             },
+            Self::DecompressionFailed {
+                algorithm: CompressionAlgorithm::Base64,
+                message,
+            } => write!(f, "Base64 decoding error: {message}"),
             Self::DecompressionFailed { algorithm, message } => write!(f, "{} decompression error: {message}", algorithm.label()),
             Self::OutputLimitExceeded { max_bytes } => write!(f, "Decompressed data exceeds maximum buffer limit of {max_bytes} bytes"),
             Self::TruncatedStream { algorithm } => write!(f, "Truncated or incomplete {} stream", algorithm.tag()),
+            Self::Cancelled {
+                algorithm: CompressionAlgorithm::Base64,
+            } => write!(f, "Base64 decoding cancelled"),
             Self::Cancelled { algorithm } => write!(f, "{} decompression cancelled", algorithm.label()),
         }
     }
@@ -218,7 +234,7 @@ pub fn find_compressed_streams_segmented(
     match algorithm {
         CompressionAlgorithm::Zlib => zlib::find_zlib_streams_segmented(data, ranges, max_results, cancel),
         CompressionAlgorithm::Zstd => zstd::find_zstd_streams_segmented(data, ranges, max_results, cancel),
-        CompressionAlgorithm::Gzip | CompressionAlgorithm::RawDeflate => CompressionScanResult {
+        CompressionAlgorithm::Gzip | CompressionAlgorithm::RawDeflate | CompressionAlgorithm::Base64 => CompressionScanResult {
             matches: Vec::new(),
             is_truncated: false,
             cancelled: false,
@@ -252,6 +268,7 @@ pub fn decompress_stream_at_cancellable(
         CompressionAlgorithm::Gzip => gzip::decompress_gzip_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
         CompressionAlgorithm::RawDeflate => deflate::decompress_raw_deflate_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
         CompressionAlgorithm::Zstd => zstd::decompress_zstd_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
+        CompressionAlgorithm::Base64 => base64::decompress_base64_at_cancellable(data, offset, max_compressed_len, expected_decompressed_len, cancel),
     }
 }
 
@@ -388,6 +405,7 @@ mod tests {
                 CompressionAlgorithm::Gzip,
                 CompressionAlgorithm::RawDeflate,
                 CompressionAlgorithm::Zstd,
+                CompressionAlgorithm::Base64,
             ]
         );
         assert_eq!(CompressionAlgorithm::SCANNABLE, [CompressionAlgorithm::Zlib, CompressionAlgorithm::Zstd]);
@@ -395,6 +413,7 @@ mod tests {
         assert!(CompressionAlgorithm::Zstd.supports_scan());
         assert!(!CompressionAlgorithm::Gzip.supports_scan());
         assert!(!CompressionAlgorithm::RawDeflate.supports_scan());
+        assert!(!CompressionAlgorithm::Base64.supports_scan());
 
         assert_eq!(CompressionAlgorithm::default(), CompressionAlgorithm::Zlib);
         assert_eq!(CompressionAlgorithm::Zlib.label(), "Zlib");
@@ -405,6 +424,8 @@ mod tests {
         assert_eq!(CompressionAlgorithm::RawDeflate.tag(), "deflate");
         assert_eq!(CompressionAlgorithm::Zstd.label(), "Zstd");
         assert_eq!(CompressionAlgorithm::Zstd.tag(), "zstd");
+        assert_eq!(CompressionAlgorithm::Base64.label(), "Base64");
+        assert_eq!(CompressionAlgorithm::Base64.tag(), "base64");
 
         for algo in CompressionAlgorithm::ALL {
             assert!(!algo.description().is_empty());
@@ -427,6 +448,28 @@ mod tests {
             }
             .to_string(),
             "Zstd streams requiring a preset dictionary are not supported"
+        );
+        assert_eq!(
+            CompressionError::InputTooShort {
+                algorithm: CompressionAlgorithm::Base64
+            }
+            .to_string(),
+            "Slice is too short to contain valid base64 data"
+        );
+        assert_eq!(
+            CompressionError::DecompressionFailed {
+                algorithm: CompressionAlgorithm::Base64,
+                message: "invalid base64 length".to_string(),
+            }
+            .to_string(),
+            "Base64 decoding error: invalid base64 length"
+        );
+        assert_eq!(
+            CompressionError::Cancelled {
+                algorithm: CompressionAlgorithm::Base64
+            }
+            .to_string(),
+            "Base64 decoding cancelled"
         );
     }
 
@@ -474,6 +517,10 @@ mod tests {
         let next_zstd = build_decompressed_document_path_with(CompressionAlgorithm::Zstd, Path::new("/tmp/firmware.bin"), 0x1040, HexCase::Lower, |_| false);
         assert_eq!(next_zstd, PathBuf::from("/tmp/firmware_zstd_0x1040.bin"));
 
+        let next_base64 =
+            build_decompressed_document_path_with(CompressionAlgorithm::Base64, Path::new("/tmp/firmware.bin"), 0x1040, HexCase::Lower, |_| false);
+        assert_eq!(next_base64, PathBuf::from("/tmp/firmware_base64_0x1040.bin"));
+
         let upper_zstd = build_decompressed_document_path_with(CompressionAlgorithm::Zstd, Path::new("Untitled-1.bin"), 0x2A, HexCase::Upper, |_| false);
         assert_eq!(upper_zstd, PathBuf::from("Untitled-1_zstd_0x2A.bin"));
 
@@ -488,10 +535,15 @@ mod tests {
 
         let empty_zstd = build_decompressed_document_path_with(CompressionAlgorithm::Zstd, Path::new(""), 0, HexCase::Lower, |_| false);
         assert_eq!(empty_zstd, PathBuf::from("zstd_0x0.bin"));
+
+        let empty_base64 = build_decompressed_document_path_with(CompressionAlgorithm::Base64, Path::new(""), 0, HexCase::Lower, |_| false);
+        assert_eq!(empty_base64, PathBuf::from("base64_0x0.bin"));
     }
 
     #[test]
     fn dispatches_scan_and_decompress_for_all_algorithms() {
+        use crate::core::address_map::AddressMap;
+        use crate::core::format::export_base64;
         use flate2::{
             Compression,
             write::{DeflateEncoder, GzEncoder, ZlibEncoder},
@@ -516,6 +568,9 @@ mod tests {
         let zstd_payload = b"dispatched zstd payload";
         let zstd_bytes = ::zstd::encode_all(&zstd_payload[..], 3).unwrap();
 
+        let base64_payload = b"dispatched base64 payload";
+        let base64_bytes = export_base64(base64_payload, &AddressMap::default()).into_bytes();
+
         let mut blob = Vec::new();
         let zlib_off = blob.len();
         blob.extend_from_slice(&zlib_bytes);
@@ -525,6 +580,8 @@ mod tests {
         blob.extend_from_slice(&deflate_bytes);
         let zstd_off = blob.len();
         blob.extend_from_slice(&zstd_bytes);
+        let base64_off = blob.len();
+        blob.extend_from_slice(&base64_bytes);
 
         let zlib_matches = find_compressed_streams(CompressionAlgorithm::Zlib, &blob);
         assert_eq!(zlib_matches.len(), 1);
@@ -549,5 +606,11 @@ mod tests {
         assert_eq!(zstd_matches[0].algorithm, CompressionAlgorithm::Zstd);
         assert_eq!(zstd_matches[0].offset, zstd_off);
         assert_eq!(decompress_stream_at(CompressionAlgorithm::Zstd, &blob, zstd_off, None).unwrap(), zstd_payload);
+
+        assert!(find_compressed_streams(CompressionAlgorithm::Base64, &blob).is_empty());
+        assert_eq!(
+            decompress_stream_at(CompressionAlgorithm::Base64, &blob, base64_off, Some(base64_bytes.len())).unwrap(),
+            base64_payload
+        );
     }
 }

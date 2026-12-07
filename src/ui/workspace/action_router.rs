@@ -1535,8 +1535,12 @@ impl Workspace {
                             }
                             Err(crate::core::compression::CompressionError::Cancelled { .. }) => {}
                             Err(err) => {
+                                let action_verb = match algorithm {
+                                    crate::core::compression::CompressionAlgorithm::Base64 => "decode",
+                                    _ => "decompress",
+                                };
                                 window.push_notification(
-                                    crate::ui::notification::error(format!("Failed to decompress selection as {}: {err}", algorithm.label())),
+                                    crate::ui::notification::error(format!("Failed to {action_verb} selection as {}: {err}", algorithm.label())),
                                     cx,
                                 );
                             }
