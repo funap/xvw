@@ -178,5 +178,12 @@ mod tests {
         let deflate_open = vec![deflate_first];
         let deflate_second = resolve_unique_decompressed_path_with(CompressionAlgorithm::RawDeflate, source, 0x1040, HexCase::Lower, &deflate_open, |_| false);
         assert_eq!(deflate_second, PathBuf::from("/nonexistent-xvw-dir/firmware_deflate_0x1040_2.bin"));
+
+        let base64_first = resolve_unique_decompressed_path_with(CompressionAlgorithm::Base64, source, 0x1040, HexCase::Lower, &open, |_| false);
+        assert_eq!(base64_first, PathBuf::from("/nonexistent-xvw-dir/firmware_base64_0x1040.bin"));
+
+        let base64_open = vec![base64_first];
+        let base64_second = resolve_unique_decompressed_path_with(CompressionAlgorithm::Base64, source, 0x1040, HexCase::Lower, &base64_open, |_| false);
+        assert_eq!(base64_second, PathBuf::from("/nonexistent-xvw-dir/firmware_base64_0x1040_2.bin"));
     }
 }

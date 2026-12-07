@@ -670,6 +670,7 @@ impl CompressionPanel {
                     CompressionAlgorithm::Gzip => "seg_algo_gzip",
                     CompressionAlgorithm::RawDeflate => "seg_algo_deflate",
                     CompressionAlgorithm::Zstd => "seg_algo_zstd",
+                    CompressionAlgorithm::Base64 => "seg_algo_base64",
                 };
                 let tooltip_text = algo.description();
                 div()

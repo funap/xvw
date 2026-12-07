@@ -718,6 +718,7 @@ mod tests {
             (r#"{"algorithm":"gzip"}"#, CompressionAlgorithm::Gzip),
             (r#"{"algorithm":"raw_deflate"}"#, CompressionAlgorithm::RawDeflate),
             (r#"{"algorithm":"zstd"}"#, CompressionAlgorithm::Zstd),
+            (r#"{"algorithm":"base64"}"#, CompressionAlgorithm::Base64),
         ] {
             let action: DecompressSelection = serde_json::from_str(raw).unwrap();
             assert_eq!(action.algorithm, expected);
