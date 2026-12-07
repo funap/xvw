@@ -395,7 +395,8 @@ pub struct DiffView {
     goto_bar: Entity<GotoOffsetBar>,
     find_count_task: Option<Task<()>>,
     find_count_cancel: Option<Arc<AtomicBool>>,
-    find_count_ranges: Vec<Range<usize>>,
+    find_count_ranges: Arc<Vec<Range<usize>>>,
+    find_overview_tail_ranges: Arc<Vec<Range<usize>>>,
     find_count_truncated: bool,
     focus_handle: FocusHandle,
     sync_scroll: bool,
@@ -658,7 +659,8 @@ impl DiffView {
             goto_bar,
             find_count_task: None,
             find_count_cancel: None,
-            find_count_ranges: Vec::new(),
+            find_count_ranges: Arc::new(Vec::new()),
+            find_overview_tail_ranges: Arc::new(Vec::new()),
             find_count_truncated: false,
             focus_handle,
             sync_scroll: true,
@@ -1169,7 +1171,8 @@ impl DiffView {
 
     fn dismiss_search(&mut self, cx: &mut Context<Self>) {
         self.cancel_find_count();
-        self.find_count_ranges.clear();
+        self.find_count_ranges = Arc::new(Vec::new());
+        self.find_overview_tail_ranges = Arc::new(Vec::new());
         self.find_count_truncated = false;
         self.is_search_visible = false;
         self.search_bar.update(cx, |bar, cx| {
@@ -1369,7 +1372,8 @@ impl DiffView {
         let active_editor = self.active_side_editor();
         if query.is_empty() {
             self.cancel_find_count();
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             active_editor.update(cx, |editor: &mut Editor, cx| {
                 editor.find_state_mut().clear();
@@ -1395,7 +1399,8 @@ impl DiffView {
     fn schedule_find_match_count(&mut self, cx: &mut Context<Self>) {
         self.cancel_find_count();
         if !self.is_search_visible {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             return;
         }
@@ -1418,7 +1423,8 @@ impl DiffView {
         };
 
         if query.is_empty() {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::None, cx);
@@ -1428,7 +1434,8 @@ impl DiffView {
         }
 
         if let Err(err) = compile_search(&query, mode, encoding, flags) {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
@@ -1481,14 +1488,16 @@ impl DiffView {
                     }
                     this.find_count_cancel = None;
                     match result {
-                        Ok((ranges, truncated)) => {
-                            this.find_count_ranges = ranges;
-                            this.find_count_truncated = truncated;
+                        Ok(output) => {
+                            this.find_count_ranges = Arc::new(output.ranges);
+                            this.find_overview_tail_ranges = Arc::new(output.overview_tail_ranges);
+                            this.find_count_truncated = output.truncated;
                             this.refresh_find_match_status(cx);
                             this.update_highlights(cx);
                         }
                         Err(err) => {
-                            this.find_count_ranges.clear();
+                            this.find_count_ranges = Arc::new(Vec::new());
+                            this.find_overview_tail_ranges = Arc::new(Vec::new());
                             this.find_count_truncated = false;
                             this.search_bar.update(cx, |bar, cx| {
                                 bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
@@ -1762,7 +1771,7 @@ impl DiffView {
 
         let mut highlights = Vec::with_capacity(self.find_count_ranges.len() + 1);
         let mut saw_current = false;
-        for range in &self.find_count_ranges {
+        for range in self.find_count_ranges.iter() {
             let is_current = current_range.as_ref() == Some(range);
             if is_current {
                 saw_current = true;

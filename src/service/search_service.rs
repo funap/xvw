@@ -34,8 +34,51 @@ pub struct LimitedSearchQuery {
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
-/// Result of a bounded background search: `Ok((matched_ranges, is_truncated))` or `Err(SearchParseError)`.
-pub type LimitedSearchResult = Result<(Vec<Range<usize>>, bool), SearchParseError>;
+pub const OVERVIEW_TAIL_BUCKETS: usize = 512;
+
+/// Output of a bounded background search, including sampled tail overview ranges when truncated.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LimitedSearchOutput {
+    pub ranges: Vec<Range<usize>>,
+    pub truncated: bool,
+    pub overview_tail_ranges: Vec<Range<usize>>,
+}
+
+/// Result of a bounded background search: `Ok(LimitedSearchOutput)` or `Err(SearchParseError)`.
+pub type LimitedSearchResult = Result<LimitedSearchOutput, SearchParseError>;
+
+/// Pure helper executing a bounded search and sampling representative tail ranges when truncated.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_limited_search(
+    data: &[u8],
+    query: &str,
+    mode: SearchMode,
+    encoding: crate::core::encoding::Encoding,
+    flags: TextSearchFlags,
+    segments: &[Range<usize>],
+    max_results: usize,
+    cancel: Option<&AtomicBool>,
+) -> LimitedSearchResult {
+    let compiled = search::compile_search(query, mode, encoding, flags)?;
+    let raw_ranges = search::find_ranges_segmented(data, &compiled, search::SearchLimit::Count(max_results + 1), segments, None, cancel);
+    let truncated = raw_ranges.len() > max_results;
+    let ranges: Vec<Range<usize>> = if truncated {
+        raw_ranges.into_iter().take(max_results).collect()
+    } else {
+        raw_ranges
+    };
+    let overview_tail_ranges = if truncated {
+        let tail_start = ranges.last().map(|r| r.end).unwrap_or(0);
+        search::sample_overview_ranges_segmented(data, &compiled, segments, tail_start, OVERVIEW_TAIL_BUCKETS, cancel)
+    } else {
+        Vec::new()
+    };
+    Ok(LimitedSearchOutput {
+        ranges,
+        truncated,
+        overview_tail_ranges,
+    })
+}
 
 impl SearchService {
     /// Creates a new `SearchService` instance.
@@ -58,25 +101,19 @@ impl SearchService {
     }
 
     /// Searches for a query with truncation limit and cancellation (for SearchPanel & SearchBar match counting).
-    /// Returns a Task yielding `Ok((ranges, is_truncated))` or `Err(SearchParseError)`.
+    /// Returns a Task yielding `Ok(LimitedSearchOutput)` or `Err(SearchParseError)`.
     pub fn search_with_limit(&self, params: LimitedSearchQuery, cx: &App) -> Task<LimitedSearchResult> {
         cx.background_executor().spawn(async move {
-            let compiled = search::compile_search(&params.query, params.mode, params.encoding, params.flags)?;
-            let raw_ranges = search::find_ranges_segmented(
+            execute_limited_search(
                 params.buffer.data(),
-                &compiled,
-                search::SearchLimit::Count(params.max_results + 1),
+                &params.query,
+                params.mode,
+                params.encoding,
+                params.flags,
                 &params.segments,
-                None,
+                params.max_results,
                 params.cancel.as_deref(),
-            );
-            let truncated = raw_ranges.len() > params.max_results;
-            let capped_ranges = if truncated {
-                raw_ranges.into_iter().take(params.max_results).collect()
-            } else {
-                raw_ranges
-            };
-            Ok((capped_ranges, truncated))
+            )
         })
     }
 
@@ -183,5 +220,31 @@ mod tests {
         let options = SearchOptions::new(SearchMode::Hex).with_encoding(Encoding::Utf8);
         let results = execute_search(&data, "AA BB", &options, &[]);
         assert_eq!(results, vec![0, 3]);
+    }
+
+    #[test]
+    fn test_execute_limited_search_non_truncated_and_truncated_overview_tail() {
+        let mut data = vec![0u8; 2000];
+        for i in (0..100).step_by(2) {
+            data[i] = 0xAA;
+        }
+        data[1500] = 0xAA;
+        data[1900] = 0xAA;
+
+        // Non-truncated search leaves overview_tail_ranges empty
+        let full =
+            execute_limited_search(&data, "AA", SearchMode::Hex, Encoding::Utf8, TextSearchFlags::default(), &[], 100, None).expect("valid limited search");
+        assert!(!full.truncated);
+        assert_eq!(full.ranges.len(), 52);
+        assert!(full.overview_tail_ranges.is_empty());
+
+        // Truncated search populates overview_tail_ranges spanning the tail
+        let limited =
+            execute_limited_search(&data, "AA", SearchMode::Hex, Encoding::Utf8, TextSearchFlags::default(), &[], 10, None).expect("valid truncated search");
+        assert!(limited.truncated);
+        assert_eq!(limited.ranges.len(), 10);
+        assert!(!limited.overview_tail_ranges.is_empty());
+        assert!(limited.overview_tail_ranges.iter().any(|r| r.start == 1500));
+        assert!(limited.overview_tail_ranges.iter().any(|r| r.start == 1900));
     }
 }

@@ -110,7 +110,8 @@ pub struct EditorView {
     structure_reparse_task: Option<Task<()>>,
     find_count_task: Option<Task<()>>,
     find_count_cancel: Option<Arc<AtomicBool>>,
-    find_count_ranges: Vec<Range<usize>>,
+    find_count_ranges: Arc<Vec<Range<usize>>>,
+    find_overview_tail_ranges: Arc<Vec<Range<usize>>>,
     find_count_truncated: bool,
     find_count_generation: usize,
     tab_group: Option<WeakEntity<TabGroup>>,
@@ -359,7 +360,8 @@ impl EditorView {
             structure_reparse_task: None,
             find_count_task: None,
             find_count_cancel: None,
-            find_count_ranges: Vec::new(),
+            find_count_ranges: Arc::new(Vec::new()),
+            find_overview_tail_ranges: Arc::new(Vec::new()),
             find_count_truncated: false,
             find_count_generation: 0,
             tab_group: None,
@@ -491,7 +493,8 @@ impl EditorView {
 
     fn dismiss_search(&mut self, cx: &mut Context<Self>) {
         self.cancel_find_count();
-        self.find_count_ranges.clear();
+        self.find_count_ranges = Arc::new(Vec::new());
+        self.find_overview_tail_ranges = Arc::new(Vec::new());
         self.find_count_truncated = false;
         self.is_search_visible = false;
         self.search_bar.update(cx, |bar, cx| {
@@ -671,7 +674,8 @@ impl EditorView {
     fn perform_incremental_search(&mut self, query: &str, mode: SearchMode, flags: TextSearchFlags, cx: &mut Context<Self>) {
         if query.is_empty() {
             self.cancel_find_count();
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             self.editor.update(cx, |editor: &mut Editor, cx| {
                 editor.find_state_mut().clear();
@@ -697,7 +701,8 @@ impl EditorView {
     fn schedule_find_match_count(&mut self, cx: &mut Context<Self>) {
         self.cancel_find_count();
         if !self.is_search_visible {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             return;
         }
@@ -720,7 +725,8 @@ impl EditorView {
         self.find_count_generation = generation;
 
         if query.is_empty() {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::None, cx);
@@ -729,7 +735,8 @@ impl EditorView {
         }
 
         if let Err(err) = compile_search(&query, mode, encoding, flags) {
-            self.find_count_ranges.clear();
+            self.find_count_ranges = Arc::new(Vec::new());
+            self.find_overview_tail_ranges = Arc::new(Vec::new());
             self.find_count_truncated = false;
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
@@ -779,13 +786,15 @@ impl EditorView {
                     }
                     this.find_count_cancel = None;
                     match result {
-                        Ok((ranges, truncated)) => {
-                            this.find_count_ranges = ranges;
-                            this.find_count_truncated = truncated;
+                        Ok(output) => {
+                            this.find_count_ranges = Arc::new(output.ranges);
+                            this.find_overview_tail_ranges = Arc::new(output.overview_tail_ranges);
+                            this.find_count_truncated = output.truncated;
                             this.refresh_find_match_status(cx);
                         }
                         Err(err) => {
-                            this.find_count_ranges.clear();
+                            this.find_count_ranges = Arc::new(Vec::new());
+                            this.find_overview_tail_ranges = Arc::new(Vec::new());
                             this.find_count_truncated = false;
                             this.search_bar.update(cx, |bar, cx| {
                                 bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
