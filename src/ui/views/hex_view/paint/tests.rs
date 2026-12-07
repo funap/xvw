@@ -920,7 +920,7 @@ fn test_collect_scrollbar_marks_with_highlights_and_cache() {
     let highlights = vec![(0..16, yellow), (500 * 16..600 * 16, green), (50 * 16..50 * 16, yellow)];
 
     // 1. Highlights only (no unsaved changes)
-    let marks = collect_scrollbar_marks(None, unsaved_colors, &highlights, &line_starts, total_rows, track_height);
+    let marks = collect_scrollbar_marks(None, unsaved_colors, &highlights, None, &line_starts, total_rows, track_height);
     assert_eq!(marks.len(), 11); // 1 bucket at row 0, 10 buckets for rows 500..600; empty range ignored
     assert_eq!(marks[0].color, yellow);
     assert!(marks[1..].iter().all(|m| m.color == green));
@@ -930,7 +930,7 @@ fn test_collect_scrollbar_marks_with_highlights_and_cache() {
     let mut changes = UnsavedChanges::new();
     changes.apply_edit(&buf, 0, 1, &[0xBB]); // row 0 -> overlaps highlight (yellow wins)
     changes.apply_edit(&buf, 200 * 16, 0, &[0xCC]); // row 200 -> no highlight (unsaved inserted wins)
-    let merged = collect_scrollbar_marks(Some(&changes), unsaved_colors, &highlights, &line_starts, total_rows, track_height);
+    let merged = collect_scrollbar_marks(Some(&changes), unsaved_colors, &highlights, None, &line_starts, total_rows, track_height);
     assert_eq!(merged.len(), 12);
     assert_eq!(merged[0].color, yellow);
     assert_eq!(merged[1].color, unsaved_colors.inserted);
@@ -946,18 +946,175 @@ fn test_collect_scrollbar_marks_with_highlights_and_cache() {
         bytes_per_row: 16,
         total_rows,
         scrollbar_highlights_version: 1,
+        scrollbar_search_marks_version: 0,
         show_unsaved_change_markers: true,
         unsaved_colors,
         track_height_bits: track_height.to_bits(),
     };
-    let first = cache.ensure_updated(key1, Some(&changes), &highlights, &line_starts, track_height).to_vec();
+    let first = cache
+        .ensure_updated(key1, Some(&changes), &highlights, None, &line_starts, track_height)
+        .to_vec();
     assert_eq!(first, merged);
 
     let key2 = ScrollbarMarksCacheKey {
         scrollbar_highlights_version: 2,
         ..key1
     };
-    let second = cache.ensure_updated(key2, None, &highlights[..1], &line_starts, track_height).to_vec();
+    let second = cache.ensure_updated(key2, None, &highlights[..1], None, &line_starts, track_height).to_vec();
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].color, yellow);
+}
+
+#[test]
+#[allow(clippy::single_range_in_vec_init)]
+fn test_collect_scrollbar_marks_search_only_active_emphasis_and_tail_ranges() {
+    use super::{ScrollbarSearchMarksInput, UnsavedChangeColors, collect_scrollbar_marks};
+    use crate::core::editor::LineMap;
+    use crate::ui::components::scrollbar::{SCROLLBAR_MARK_ACTIVE_HEIGHT, SCROLLBAR_MARK_DEFAULT_HEIGHT, ScrollbarMarkLane};
+    use std::sync::Arc;
+
+    let theme = test_theme();
+    let unsaved_colors = UnsavedChangeColors::from_theme(&theme);
+    let line_starts = LineMap::Standard {
+        total_size: 16_000,
+        bytes_per_row: 16,
+    };
+    let total_rows = 1000;
+    let track_height = 200.0; // 100 buckets (2px each)
+
+    let passive_color = hsla(0.76, 0.72, 0.60, 1.0);
+    let active_color = hsla(0.76, 0.85, 0.80, 1.0);
+    let input = ScrollbarSearchMarksInput {
+        ranges: Arc::new(vec![0..4, 200 * 16..200 * 16 + 4]),
+        tail_ranges: Arc::new(vec![900 * 16..900 * 16 + 4]),
+        current_range: Some(200 * 16..200 * 16 + 4),
+        color: passive_color,
+        current_color: active_color,
+    };
+
+    let marks = collect_scrollbar_marks(None, unsaved_colors, &[], Some(&input), &line_starts, total_rows, track_height);
+    assert_eq!(marks.len(), 3);
+    // Passive marks (bucket 0 and tail bucket 90) come first in Full lane at default height
+    assert_eq!(marks[0].lane, ScrollbarMarkLane::Full);
+    assert_eq!(marks[0].color, passive_color);
+    assert_eq!(marks[0].height, SCROLLBAR_MARK_DEFAULT_HEIGHT);
+    assert!(marks[0].position < 0.02);
+
+    assert_eq!(marks[1].lane, ScrollbarMarkLane::Full);
+    assert_eq!(marks[1].color, passive_color);
+    assert_eq!(marks[1].height, SCROLLBAR_MARK_DEFAULT_HEIGHT);
+    assert!((marks[1].position - 0.90).abs() < 0.02);
+
+    // Active match mark (bucket 20) is emitted LAST on top with active color and 3px height
+    assert_eq!(marks[2].lane, ScrollbarMarkLane::Full);
+    assert_eq!(marks[2].color, active_color);
+    assert_eq!(marks[2].height, SCROLLBAR_MARK_ACTIVE_HEIGHT);
+    assert!((marks[2].position - 0.20).abs() < 0.02);
+
+    // Truncated search where current_range lies beyond `ranges` and `tail_ranges` still renders active mark
+    let truncated_input = ScrollbarSearchMarksInput {
+        ranges: Arc::new(vec![0..4]),
+        tail_ranges: Arc::new(vec![900 * 16..900 * 16 + 4]),
+        current_range: Some(750 * 16..750 * 16 + 4),
+        color: passive_color,
+        current_color: active_color,
+    };
+    let truncated_marks = collect_scrollbar_marks(None, unsaved_colors, &[], Some(&truncated_input), &line_starts, total_rows, track_height);
+    assert_eq!(truncated_marks.len(), 3);
+    assert_eq!(truncated_marks[2].color, active_color);
+    assert_eq!(truncated_marks[2].height, SCROLLBAR_MARK_ACTIVE_HEIGHT);
+    assert!((truncated_marks[2].position - 0.75).abs() < 0.02);
+}
+
+#[test]
+#[allow(clippy::single_range_in_vec_init)]
+fn test_collect_scrollbar_marks_dual_lane_with_diff_and_unsaved() {
+    use super::{CachedScrollbarMarks, ScrollbarMarksCacheKey, ScrollbarSearchMarksInput, UnsavedChangeColors, collect_scrollbar_marks};
+    use crate::core::changes::UnsavedChanges;
+    use crate::core::editor::LineMap;
+    use crate::ui::components::scrollbar::{SCROLLBAR_MARK_ACTIVE_HEIGHT, ScrollbarMarkLane};
+    use std::sync::Arc;
+
+    let theme = test_theme();
+    let unsaved_colors = UnsavedChangeColors::from_theme(&theme);
+    let line_starts = LineMap::Standard {
+        total_size: 16_000,
+        bytes_per_row: 16,
+    };
+    let total_rows = 1000;
+    let track_height = 200.0; // 100 buckets
+
+    let buf = vec![0xAA; 16_000];
+    let mut changes = UnsavedChanges::new();
+    changes.apply_edit(&buf, 200 * 16, 1, &[0xBB]); // bucket 20 unsaved modified
+
+    let diff_yellow = hsla(0.14, 0.9, 0.5, 1.0);
+    let highlights = vec![(0..16, diff_yellow)]; // bucket 0 diff highlight
+
+    let passive_purple = hsla(0.76, 0.72, 0.60, 1.0);
+    let active_purple = hsla(0.76, 0.85, 0.80, 1.0);
+    let search_input = ScrollbarSearchMarksInput {
+        ranges: Arc::new(vec![0..4, 200 * 16..200 * 16 + 4]),
+        tail_ranges: Arc::new(Vec::new()),
+        current_range: Some(0..4),
+        color: passive_purple,
+        current_color: active_purple,
+    };
+
+    let marks = collect_scrollbar_marks(
+        Some(&changes),
+        unsaved_colors,
+        &highlights,
+        Some(&search_input),
+        &line_starts,
+        total_rows,
+        track_height,
+    );
+    assert_eq!(marks.len(), 4);
+
+    // Base Change/Diff marks occupy Left lane (including overlapping bucket 0 and bucket 20)
+    assert_eq!(marks[0].lane, ScrollbarMarkLane::Left);
+    assert_eq!(marks[0].color, diff_yellow);
+    assert_eq!(marks[1].lane, ScrollbarMarkLane::Left);
+    assert_eq!(marks[1].color, unsaved_colors.modified);
+
+    // Search marks occupy Right lane without overwriting Change/Diff marks
+    assert_eq!(marks[2].lane, ScrollbarMarkLane::Right);
+    assert_eq!(marks[2].color, passive_purple);
+    assert!((marks[2].position - 0.20).abs() < 0.02);
+
+    assert_eq!(marks[3].lane, ScrollbarMarkLane::Right);
+    assert_eq!(marks[3].color, active_purple);
+    assert_eq!(marks[3].height, SCROLLBAR_MARK_ACTIVE_HEIGHT);
+    assert!(marks[3].position < 0.02);
+
+    // Clearing search returns Change/Diff marks to Full lane and cache invalidates on version bump
+    let mut cache = CachedScrollbarMarks::default();
+    let key1 = ScrollbarMarksCacheKey {
+        generation: 1,
+        has_unsaved_changes: true,
+        layout_version: 0,
+        structure_layout_version: 0,
+        bytes_per_row: 16,
+        total_rows,
+        scrollbar_highlights_version: 1,
+        scrollbar_search_marks_version: 1,
+        show_unsaved_change_markers: true,
+        unsaved_colors,
+        track_height_bits: track_height.to_bits(),
+    };
+    let cached_dual = cache
+        .ensure_updated(key1, Some(&changes), &highlights, Some(&search_input), &line_starts, track_height)
+        .to_vec();
+    assert_eq!(cached_dual, marks);
+
+    let key2 = ScrollbarMarksCacheKey {
+        scrollbar_search_marks_version: 2,
+        ..key1
+    };
+    let cached_cleared = cache
+        .ensure_updated(key2, Some(&changes), &highlights, None, &line_starts, track_height)
+        .to_vec();
+    assert_eq!(cached_cleared.len(), 2);
+    assert!(cached_cleared.iter().all(|m| m.lane == ScrollbarMarkLane::Full));
 }

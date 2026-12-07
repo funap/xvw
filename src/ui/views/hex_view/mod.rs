@@ -77,6 +77,8 @@ pub struct HexView {
     effective_highlights_cache: std::rc::Rc<std::cell::RefCell<EffectiveHighlightsCache>>,
     scrollbar_highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     scrollbar_highlights_version: u64,
+    scrollbar_search_marks: Arc<paint::ScrollbarSearchMarksInput>,
+    scrollbar_search_marks_version: u64,
     cached_scrollbar_marks: std::rc::Rc<std::cell::RefCell<paint::CachedScrollbarMarks>>,
     show_offset: bool,
     show_header: bool,
@@ -318,6 +320,8 @@ impl HexView {
             effective_highlights_cache,
             scrollbar_highlights: Arc::new(Vec::new()),
             scrollbar_highlights_version: 0,
+            scrollbar_search_marks: Arc::new(paint::ScrollbarSearchMarksInput::default()),
+            scrollbar_search_marks_version: 0,
             cached_scrollbar_marks,
             show_offset: true,
             show_header: true,
@@ -1242,6 +1246,18 @@ impl HexView {
         }
         self.scrollbar_highlights = highlights;
         self.scrollbar_highlights_version = self.scrollbar_highlights_version.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn set_scrollbar_search_marks_arc(&mut self, marks: Arc<paint::ScrollbarSearchMarksInput>, cx: &mut Context<Self>) {
+        if Arc::ptr_eq(&self.scrollbar_search_marks, &marks)
+            || (self.scrollbar_search_marks.is_empty() && marks.is_empty())
+            || self.scrollbar_search_marks.as_ref() == marks.as_ref()
+        {
+            return;
+        }
+        self.scrollbar_search_marks = marks;
+        self.scrollbar_search_marks_version = self.scrollbar_search_marks_version.wrapping_add(1);
         cx.notify();
     }
 

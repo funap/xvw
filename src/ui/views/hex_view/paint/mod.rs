@@ -22,6 +22,6 @@ pub use ime::{ImePreeditPaintParams, ime_preedit_range_bounds, paint_ime_preedit
 #[cfg(test)]
 pub use row::is_cursor_row;
 pub use row::{RowPaintParams, paint_hex_row, row_byte_range};
-pub use scrollbar::{CachedScrollbarMarks, ScrollbarMarksCacheKey, paint_scrollbar};
+pub use scrollbar::{CachedScrollbarMarks, ScrollbarMarksCacheKey, ScrollbarSearchMarksInput, paint_scrollbar};
 #[cfg(test)]
 pub use scrollbar::{collect_scrollbar_marks, collect_unsaved_scrollbar_marks};

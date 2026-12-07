@@ -1291,6 +1291,8 @@ impl Render for HexView {
                 let effective_highlights_cache = self.effective_highlights_cache.clone();
                 let scrollbar_highlights = self.scrollbar_highlights.clone();
                 let scrollbar_highlights_version = self.scrollbar_highlights_version;
+                let scrollbar_search_marks = self.scrollbar_search_marks.clone();
+                let scrollbar_search_marks_version = self.scrollbar_search_marks_version;
                 let cached_scrollbar_marks = self.cached_scrollbar_marks.clone();
                 let is_dragging_scrollbar = self.scroll.is_dragging_scrollbar;
                 let scrollbar_hovered = self.scroll.scrollbar_hovered;
@@ -1598,11 +1600,13 @@ impl Render for HexView {
                             bytes_per_row: line_starts.bytes_per_row(),
                             total_rows,
                             scrollbar_highlights_version,
+                            scrollbar_search_marks_version,
                             show_unsaved_change_markers,
                             unsaved_colors: theme_colors.unsaved_colors,
                             track_height_bits: list_h.to_bits(),
                         };
-                        let overview_marks = sb_cache.ensure_updated(sb_key, unsaved_changes, &scrollbar_highlights, &line_starts, list_h);
+                        let search_marks = (!scrollbar_search_marks.is_empty()).then_some(scrollbar_search_marks.as_ref());
+                        let overview_marks = sb_cache.ensure_updated(sb_key, unsaved_changes, &scrollbar_highlights, search_marks, &line_starts, list_h);
                         paint_scrollbar(
                             bounds,
                             top_row,
