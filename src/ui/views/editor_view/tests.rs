@@ -274,10 +274,10 @@ fn test_build_editor_scrollbar_search_marks_precedence_and_fallbacks() {
     use std::sync::Arc;
 
     let colors = SearchHighlightColors {
-        match_passive: gpui_kit::hsla(0.76, 0.50, 0.32, 1.0),
-        match_active: gpui_kit::hsla(0.76, 0.85, 0.60, 1.0),
-        scrollbar_mark: gpui_kit::hsla(0.76, 0.72, 0.60, 1.0),
-        scrollbar_active_mark: gpui_kit::hsla(0.76, 0.86, 0.80, 1.0),
+        match_passive: gpui_kit::hsla(0.12, 0.50, 0.32, 1.0),
+        match_active: gpui_kit::hsla(0.12, 0.85, 0.55, 1.0),
+        scrollbar_mark: gpui_kit::hsla(0.12, 0.85, 0.55, 1.0),
+        scrollbar_active_mark: gpui_kit::hsla(0.12, 0.95, 0.78, 1.0),
     };
     let find_ranges = Arc::new(vec![0..4, 16..20]);
     let find_tail = Arc::new(vec![1000..1004]);

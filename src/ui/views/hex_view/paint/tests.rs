@@ -586,9 +586,8 @@ fn test_unsaved_change_colors_contrast_across_all_embedded_themes() {
 }
 
 #[test]
-fn test_search_highlight_colors_contrast_and_diff_separation_across_all_themes() {
-    use super::color::{blend_opaque, ensure_contrast, hue_distance_deg};
-    use super::{SearchHighlightColors, UnsavedChangeColors};
+fn test_search_highlight_colors_warning_palette_and_contrast_across_all_themes() {
+    use super::SearchHighlightColors;
     use crate::assets::Assets;
     use crate::theme::{load_themes_from_assets, theme_names};
     use gpui_kit::Hsla;
@@ -597,6 +596,8 @@ fn test_search_highlight_colors_contrast_and_diff_separation_across_all_themes()
     let names = theme_names(registry.themes());
     assert_eq!(names.len(), 38);
 
+    let hue_deg = |c: Hsla| c.h.rem_euclid(1.0) * 360.0;
+
     for name in names {
         let config = registry.themes().get(&name).unwrap();
         let mut theme = Theme::default();
@@ -604,11 +605,6 @@ fn test_search_highlight_colors_contrast_and_diff_separation_across_all_themes()
 
         let bg = theme.background;
         let colors = SearchHighlightColors::from_theme(&theme);
-        let unsaved = UnsavedChangeColors::from_theme(&theme);
-        let opaque_over = |c: Hsla| if c.a >= 1.0 { c } else { blend_opaque(bg, c, c.a) };
-        let diff_mod = ensure_contrast(opaque_over(theme.yellow), bg, 3.0);
-        let diff_rem = ensure_contrast(opaque_over(theme.danger), bg, 3.0);
-        let diff_add = ensure_contrast(opaque_over(theme.success), bg, 3.0);
 
         assert_eq!(colors.match_active.a, 1.0, "Theme '{name}' match_active must be opaque");
         assert_eq!(colors.match_passive.a, 1.0, "Theme '{name}' match_passive must be opaque");
@@ -636,30 +632,69 @@ fn test_search_highlight_colors_contrast_and_diff_separation_across_all_themes()
             colors.scrollbar_active_mark, colors.scrollbar_mark,
             "Theme '{name}' scrollbar active vs passive must differ"
         );
+        assert!(colors.match_active.s >= 0.30, "Theme '{name}' match_active saturation too low");
         assert!(colors.scrollbar_mark.s >= 0.30, "Theme '{name}' scrollbar_mark saturation too low");
 
-        if diff_mod.s >= 0.15 {
-            assert!(
-                hue_distance_deg(colors.scrollbar_mark.h, diff_mod.h) >= 40.0,
-                "Theme '{name}' search vs diff modified hue too close"
-            );
-        }
-        if diff_rem.s >= 0.15 {
-            assert!(
-                hue_distance_deg(colors.scrollbar_mark.h, diff_rem.h) >= 35.0,
-                "Theme '{name}' search vs diff removed hue too close"
-            );
-        }
-        if diff_add.s >= 0.15 {
-            assert!(
-                hue_distance_deg(colors.scrollbar_mark.h, diff_add.h) >= 40.0,
-                "Theme '{name}' search vs diff added hue too close"
-            );
-        }
         assert!(
-            hue_distance_deg(colors.scrollbar_mark.h, unsaved.modified.h) >= 40.0,
-            "Theme '{name}' search vs unsaved modified hue too close"
+            (20.0..=65.0).contains(&hue_deg(colors.match_active)),
+            "Theme '{name}' match_active hue {:.1}° outside warning yellow/amber range",
+            hue_deg(colors.match_active)
         );
+        assert!(
+            (20.0..=65.0).contains(&hue_deg(colors.scrollbar_mark)),
+            "Theme '{name}' scrollbar_mark hue {:.1}° outside warning yellow/amber range",
+            hue_deg(colors.scrollbar_mark)
+        );
+        assert!(
+            (20.0..=65.0).contains(&hue_deg(colors.scrollbar_active_mark)),
+            "Theme '{name}' scrollbar_active_mark hue {:.1}° outside warning yellow/amber range",
+            hue_deg(colors.scrollbar_active_mark)
+        );
+    }
+}
+
+#[test]
+fn test_search_highlight_colors_uses_theme_warning_and_fallbacks() {
+    use super::SearchHighlightColors;
+    use gpui_kit::Hsla;
+
+    let hue_deg = |c: Hsla| c.h.rem_euclid(1.0) * 360.0;
+
+    // Valid yellow/amber theme.warning preserves warning hue
+    let mut theme = test_theme();
+    theme.warning = hsla(48.0 / 360.0, 0.90, 0.55, 1.0);
+    let colors = SearchHighlightColors::from_theme(&theme);
+    assert!((hue_deg(colors.match_active) - 48.0).abs() < 1.0);
+    assert!((hue_deg(colors.scrollbar_mark) - 48.0).abs() < 1.0);
+    assert!(contrast_ratio(colors.match_active, theme.background) >= 3.0);
+    assert!(contrast_ratio(colors.scrollbar_mark, theme.background) >= 3.0);
+    assert!(contrast_ratio(colors.scrollbar_active_mark, theme.background) >= 4.5);
+
+    // Desaturated or non-yellow theme.warning falls back to warning yellow on dark background
+    for bad_warning in [hsla(0.0, 0.05, 0.50, 1.0), hsla(275.0 / 360.0, 0.80, 0.60, 1.0)] {
+        let mut dark_theme = test_theme();
+        dark_theme.warning = bad_warning;
+        let dark_colors = SearchHighlightColors::from_theme(&dark_theme);
+        assert!((20.0..=65.0).contains(&hue_deg(dark_colors.match_active)));
+        assert!((20.0..=65.0).contains(&hue_deg(dark_colors.scrollbar_mark)));
+        assert!((20.0..=65.0).contains(&hue_deg(dark_colors.scrollbar_active_mark)));
+        assert!(contrast_ratio(dark_colors.match_active, dark_theme.background) >= 3.0);
+        assert!(contrast_ratio(dark_colors.scrollbar_mark, dark_theme.background) >= 3.0);
+        assert!(contrast_ratio(dark_colors.scrollbar_active_mark, dark_theme.background) >= 4.5);
+    }
+
+    // Desaturated or non-yellow theme.warning falls back to warning yellow on light background
+    for bad_warning in [hsla(0.0, 0.10, 0.50, 1.0), hsla(275.0 / 360.0, 0.80, 0.60, 1.0)] {
+        let mut light_theme = test_theme();
+        light_theme.background = hsla(0.0, 0.0, 1.0, 1.0);
+        light_theme.warning = bad_warning;
+        let light_colors = SearchHighlightColors::from_theme(&light_theme);
+        assert!((20.0..=65.0).contains(&hue_deg(light_colors.match_active)));
+        assert!((20.0..=65.0).contains(&hue_deg(light_colors.scrollbar_mark)));
+        assert!((20.0..=65.0).contains(&hue_deg(light_colors.scrollbar_active_mark)));
+        assert!(contrast_ratio(light_colors.match_active, light_theme.background) >= 3.0);
+        assert!(contrast_ratio(light_colors.scrollbar_mark, light_theme.background) >= 3.0);
+        assert!(contrast_ratio(light_colors.scrollbar_active_mark, light_theme.background) >= 4.5);
     }
 }
 
@@ -982,8 +1017,8 @@ fn test_collect_scrollbar_marks_search_only_active_emphasis_and_tail_ranges() {
     let total_rows = 1000;
     let track_height = 200.0; // 100 buckets (2px each)
 
-    let passive_color = hsla(0.76, 0.72, 0.60, 1.0);
-    let active_color = hsla(0.76, 0.85, 0.80, 1.0);
+    let passive_color = hsla(0.12, 0.85, 0.55, 1.0);
+    let active_color = hsla(0.12, 0.95, 0.78, 1.0);
     let input = ScrollbarSearchMarksInput {
         ranges: Arc::new(vec![0..4, 200 * 16..200 * 16 + 4]),
         tail_ranges: Arc::new(vec![900 * 16..900 * 16 + 4]),
@@ -1051,14 +1086,14 @@ fn test_collect_scrollbar_marks_dual_lane_with_diff_and_unsaved() {
     let diff_yellow = hsla(0.14, 0.9, 0.5, 1.0);
     let highlights = vec![(0..16, diff_yellow)]; // bucket 0 diff highlight
 
-    let passive_purple = hsla(0.76, 0.72, 0.60, 1.0);
-    let active_purple = hsla(0.76, 0.85, 0.80, 1.0);
+    let passive_warning = hsla(0.12, 0.85, 0.55, 1.0);
+    let active_warning = hsla(0.12, 0.95, 0.78, 1.0);
     let search_input = ScrollbarSearchMarksInput {
         ranges: Arc::new(vec![0..4, 200 * 16..200 * 16 + 4]),
         tail_ranges: Arc::new(Vec::new()),
         current_range: Some(0..4),
-        color: passive_purple,
-        current_color: active_purple,
+        color: passive_warning,
+        current_color: active_warning,
     };
 
     let marks = collect_scrollbar_marks(
@@ -1080,11 +1115,11 @@ fn test_collect_scrollbar_marks_dual_lane_with_diff_and_unsaved() {
 
     // Search marks occupy Right lane without overwriting Change/Diff marks
     assert_eq!(marks[2].lane, ScrollbarMarkLane::Right);
-    assert_eq!(marks[2].color, passive_purple);
+    assert_eq!(marks[2].color, passive_warning);
     assert!((marks[2].position - 0.20).abs() < 0.02);
 
     assert_eq!(marks[3].lane, ScrollbarMarkLane::Right);
-    assert_eq!(marks[3].color, active_purple);
+    assert_eq!(marks[3].color, active_warning);
     assert_eq!(marks[3].height, SCROLLBAR_MARK_ACTIVE_HEIGHT);
     assert!(marks[3].position < 0.02);
 

@@ -2877,10 +2877,10 @@ mod tests {
     #[test]
     fn test_build_search_highlights_distinguishes_active_and_includes_truncated_current() {
         let colors = SearchHighlightColors {
-            match_passive: hsla(0.76, 0.50, 0.32, 1.0),
-            match_active: hsla(0.76, 0.85, 0.60, 1.0),
-            scrollbar_mark: hsla(0.76, 0.75, 0.58, 1.0),
-            scrollbar_active_mark: hsla(0.76, 0.85, 0.76, 1.0),
+            match_passive: hsla(0.12, 0.50, 0.32, 1.0),
+            match_active: hsla(0.12, 0.85, 0.55, 1.0),
+            scrollbar_mark: hsla(0.12, 0.85, 0.55, 1.0),
+            scrollbar_active_mark: hsla(0.12, 0.95, 0.78, 1.0),
         };
         let ranges = [0..4, 10..14, 20..24];
 
@@ -2912,10 +2912,10 @@ mod tests {
     #[allow(clippy::single_range_in_vec_init)]
     fn test_build_scrollbar_search_marks_visibility_and_colors() {
         let colors = SearchHighlightColors {
-            match_passive: hsla(0.76, 0.50, 0.32, 1.0),
-            match_active: hsla(0.76, 0.85, 0.60, 1.0),
-            scrollbar_mark: hsla(0.76, 0.72, 0.60, 1.0),
-            scrollbar_active_mark: hsla(0.76, 0.86, 0.80, 1.0),
+            match_passive: hsla(0.12, 0.50, 0.32, 1.0),
+            match_active: hsla(0.12, 0.85, 0.55, 1.0),
+            scrollbar_mark: hsla(0.12, 0.85, 0.55, 1.0),
+            scrollbar_active_mark: hsla(0.12, 0.95, 0.78, 1.0),
         };
         let ranges = Arc::new(vec![0..4, 16..20]);
         let tail_ranges = Arc::new(vec![500..504]);

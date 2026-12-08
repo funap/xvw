@@ -101,17 +101,7 @@ fn opaque_over_bg(bg: Hsla, c: Hsla) -> Hsla {
     if c.a >= 1.0 { c } else { blend_opaque(bg, c, c.a) }
 }
 
-/// Returns the shortest angular distance in degrees (`0.0..=180.0`) between two normalized hues (`0.0..1.0`).
-#[inline]
-pub fn hue_distance_deg(h1: f32, h2: f32) -> f32 {
-    let d1 = h1.rem_euclid(1.0) * 360.0;
-    let d2 = h2.rem_euclid(1.0) * 360.0;
-    let diff = (d1 - d2).abs();
-    diff.min(360.0 - diff)
-}
-
-/// Theme-adaptive Violet/Purple palette for binary search highlights and scrollbar overview ticks.
-/// Deliberately separated from Diff (yellow/red/green), Unsaved Changes (orange/green/red), and Selection (blue).
+/// Theme-adaptive Warning (yellow/amber) palette for binary search highlights and scrollbar overview ticks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SearchHighlightColors {
     pub match_passive: Hsla,
@@ -124,26 +114,17 @@ impl SearchHighlightColors {
     pub fn from_theme(theme: &gpui_kit::component::theme::Theme) -> Self {
         let bg = theme.background;
         let is_dark = rel_luminance(bg) < 0.2;
-        let magenta = opaque_over_bg(bg, theme.magenta);
-        let yellow = opaque_over_bg(bg, theme.yellow);
-        let danger = opaque_over_bg(bg, theme.danger);
-        let success = opaque_over_bg(bg, theme.success);
-        let selection = opaque_over_bg(bg, theme.selection);
+        let warning = opaque_over_bg(bg, theme.warning);
 
-        let mh = magenta.h.rem_euclid(1.0) * 360.0;
-        let magenta_usable = magenta.s >= 0.30
-            && (245.0..=320.0).contains(&mh)
-            && (yellow.s < 0.15 || hue_distance_deg(magenta.h, yellow.h) >= 40.0)
-            && (danger.s < 0.15 || hue_distance_deg(magenta.h, danger.h) >= 35.0)
-            && (success.s < 0.15 || hue_distance_deg(magenta.h, success.h) >= 40.0)
-            && (selection.s < 0.15 || hue_distance_deg(magenta.h, selection.h) >= 25.0);
+        let wh = warning.h.rem_euclid(1.0) * 360.0;
+        let warning_usable = warning.s >= 0.30 && (20.0..=65.0).contains(&wh);
 
-        let base = if magenta_usable {
-            magenta
+        let base = if warning_usable {
+            warning
         } else if is_dark {
-            hsla(275.0 / 360.0, 0.80, 0.65, 1.0)
+            hsla(45.0 / 360.0, 0.90, 0.55, 1.0)
         } else {
-            hsla(272.0 / 360.0, 0.72, 0.48, 1.0)
+            hsla(42.0 / 360.0, 0.88, 0.42, 1.0)
         };
 
         let match_active = ensure_contrast(base, bg, 3.0);
