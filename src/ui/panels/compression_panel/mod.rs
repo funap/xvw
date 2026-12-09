@@ -82,7 +82,7 @@ impl fmt::Debug for CompressionPanelEvent {
     }
 }
 
-/// Sidebar panel for finding embedded compressed streams (Zlib / Zstd) and opening decompressed payloads in new tabs.
+/// Sidebar panel for finding embedded compressed streams (Zlib / Gzip / Zstd) and opening decompressed payloads in new tabs.
 pub struct CompressionPanel {
     editor: Option<Entity<Editor>>,
     focus_handle: FocusHandle,
@@ -675,10 +675,11 @@ impl CompressionPanel {
                 let tooltip_text = algo.description();
                 div()
                     .id(pill_id)
-                    .px_2p5()
+                    .px_2()
                     .py_1()
                     .rounded_sm()
                     .text_xs()
+                    .whitespace_nowrap()
                     .when(!controls_disabled, |el| el.cursor_pointer())
                     .when(controls_disabled, |el| el.opacity(0.5))
                     .when(is_active, |el| el.bg(theme.background).text_color(theme.foreground).font_semibold().shadow_xs())
@@ -698,6 +699,7 @@ impl CompressionPanel {
 
         h_flex()
             .w_full()
+            .flex_wrap()
             .justify_between()
             .items_center()
             .gap_2()

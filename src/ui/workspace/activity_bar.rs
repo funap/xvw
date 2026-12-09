@@ -32,7 +32,7 @@ pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> &'static s
             }
         }
         Activity::Strings => "Strings",
-        Activity::Compression => "Compressed Streams (Zlib / Zstd)",
+        Activity::Compression => "Compressed Streams (Zlib / Gzip / Zstd)",
         Activity::Structure => "Structure Tree (Kaitai / Protobuf)",
         Activity::Inspector => "Data Inspector",
         Activity::Map => "Visual Map",
@@ -224,6 +224,7 @@ mod tests {
         }
         assert!(activity_tooltip(Activity::Search, true).contains("⌘"));
         assert!(activity_tooltip(Activity::Search, false).contains("Ctrl"));
+        assert!(activity_tooltip(Activity::Compression, false).contains("Gzip"));
         assert!(settings_tooltip(true).contains("⌘"));
         assert!(settings_tooltip(false).contains("Ctrl"));
     }

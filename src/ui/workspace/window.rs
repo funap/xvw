@@ -1,10 +1,29 @@
 use super::Workspace;
 use crate::actions::*;
 use crate::app_state::{AppState, InsertModeState};
+use crate::core::compression::CompressionAlgorithm;
 use crate::ui::panels::left_panel::LeftPanelTab;
 use gpui_kit::component::{Root, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+
+pub(super) fn resolve_cli_panel(panel_name: &str) -> Option<(LeftPanelTab, Option<CompressionAlgorithm>)> {
+    match panel_name.to_lowercase().as_str() {
+        "files" => Some((LeftPanelTab::Files, None)),
+        "search" => Some((LeftPanelTab::Search, None)),
+        "strings" => Some((LeftPanelTab::Strings, None)),
+        "compression" => Some((LeftPanelTab::Compression, None)),
+        "zlib" => Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zlib))),
+        "gzip" => Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Gzip))),
+        "zstd" => Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zstd))),
+        "structure" => Some((LeftPanelTab::Structure, None)),
+        "inspector" => Some((LeftPanelTab::Inspector, None)),
+        "map" | "visual_map" => Some((LeftPanelTab::Map, None)),
+        "checksum" => Some((LeftPanelTab::Checksum, None)),
+        "bookmarks" => Some((LeftPanelTab::Bookmarks, None)),
+        _ => None,
+    }
+}
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -600,29 +619,22 @@ impl Workspace {
                                 });
                             }
 
-                            if let Some(panel_name) = panel_name {
-                                let tab = match panel_name.to_lowercase().as_str() {
-                                    "files" => Some(LeftPanelTab::Files),
-                                    "search" => Some(LeftPanelTab::Search),
-                                    "strings" => Some(LeftPanelTab::Strings),
-                                    "compression" | "zlib" | "zstd" => Some(LeftPanelTab::Compression),
-                                    "structure" => Some(LeftPanelTab::Structure),
-                                    "inspector" => Some(LeftPanelTab::Inspector),
-                                    "map" | "visual_map" => Some(LeftPanelTab::Map),
-                                    "checksum" => Some(LeftPanelTab::Checksum),
-                                    "bookmarks" => Some(LeftPanelTab::Bookmarks),
-                                    _ => None,
-                                };
-                                if let Some(tab) = tab {
-                                    let _ = window.update(|window, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.left_panel.update(cx, |p, cx| {
-                                                p.set_tab(tab, cx);
-                                            });
-                                            this.set_left_panel_visible(true, window, cx);
+                            if let Some(panel_name) = panel_name
+                                && let Some((tab, compression_algorithm)) = resolve_cli_panel(&panel_name)
+                            {
+                                let _ = window.update(|window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.left_panel.update(cx, |p, cx| {
+                                            p.set_tab(tab, cx);
+                                            if let Some(algorithm) = compression_algorithm {
+                                                p.compression_panel.update(cx, |cp, cx| {
+                                                    cp.set_algorithm(algorithm, cx);
+                                                });
+                                            }
                                         });
+                                        this.set_left_panel_visible(true, window, cx);
                                     });
-                                }
+                                });
                             }
 
                             if args.sidebar == Some(false) || (args.diff.is_some() && args.sidebar != Some(true)) {
