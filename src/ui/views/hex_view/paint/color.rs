@@ -34,18 +34,11 @@ pub fn darken_cursor_color(color: Hsla) -> Hsla {
     }
 }
 
-/// Computes the selection background color with appropriate alpha for focused/unfocused
-/// states and dark/light theme modes.
+/// Computes the selection background color for focused and unfocused states.
+/// Uses the theme's selection color as-is when focused, and dims it with `opacity(0.5)` when unfocused.
 #[inline]
-pub fn selection_background_color(selection_color: Hsla, is_focused: bool, is_dark: bool) -> Hsla {
-    let alpha = if is_focused {
-        if is_dark { 0.55 } else { 0.40 }
-    } else if is_dark {
-        0.28
-    } else {
-        0.20
-    };
-    selection_color.alpha(alpha)
+pub fn selection_background_color(selection_color: Hsla, is_focused: bool) -> Hsla {
+    crate::theme::selection_background(selection_color, is_focused)
 }
 
 /// Git-diff-style colors for modified (orange), inserted (green), and deleted (red) unsaved markers.

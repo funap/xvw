@@ -856,7 +856,7 @@ impl Render for BookmarkPanel {
             let mut list = v_flex().id("bookmarks-scroll").flex_1().min_h_0().overflow_y_scroll().gap_1().p_1();
 
             for (item, is_hidden) in visible_bookmarks {
-                list = list.child(self.render_bookmark_item(item, &theme, &address_map, hex_case, is_hidden, window, cx));
+                list = list.child(self.render_bookmark_item(item, &theme, &address_map, hex_case, is_hidden, is_focused, window, cx));
             }
 
             list.into_any_element()
@@ -894,6 +894,7 @@ impl BookmarkPanel {
         address_map: &crate::core::address_map::AddressMap,
         hex_case: HexCase,
         is_item_hidden: bool,
+        is_focused: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -915,7 +916,11 @@ impl BookmarkPanel {
         let item_id_nav = item_id.clone();
         let item_id_vis = item_id.clone();
 
-        let bg_color = if is_selected { theme.selection } else { theme.sidebar };
+        let bg_color = if is_selected {
+            crate::theme::selection_background(theme.selection, is_focused)
+        } else {
+            theme.sidebar
+        };
 
         let mut row_container = v_flex()
             .w_full()

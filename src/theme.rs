@@ -141,6 +141,13 @@ pub fn all_theme_names(cx: &App) -> Vec<SharedString> {
     theme_names(ThemeRegistry::global(cx).themes())
 }
 
+/// Returns the unified selection background color for focused and unfocused states.
+/// Uses the theme's selection color as-is when focused, and dims it with `opacity(0.5)` when unfocused.
+#[inline]
+pub fn selection_background(selection_color: Hsla, is_focused: bool) -> Hsla {
+    if is_focused { selection_color } else { selection_color.opacity(0.5) }
+}
+
 pub const FOLLOW_APP_THEME_OPTION: &str = "Follow App Theme";
 
 /// Returns dropdown options for Diff HTML theme selection: `"Follow App Theme"` followed by all `xvw` theme names.
@@ -657,6 +664,27 @@ mod tests {
                 "{name} scrollbar thumb hover should be distinct from idle thumb"
             );
         }
+    }
+
+    #[test]
+    fn test_embedded_themes_selection_background_is_translucent() {
+        let registry = load_themes_from_assets(&Assets);
+        for (name, config) in registry.themes() {
+            let mut theme = Theme::default();
+            theme.apply_config(config);
+            assert!(
+                theme.selection.a > 0.0 && theme.selection.a <= 0.35,
+                "theme '{name}' selection alpha {:.3} should remain translucent (<= 0.35)",
+                theme.selection.a
+            );
+        }
+    }
+
+    #[test]
+    fn test_selection_background_focused_and_unfocused() {
+        let base = gpui_kit::hsla(0.58, 0.85, 0.55, 0.30);
+        assert_eq!(selection_background(base, true), base);
+        assert_eq!(selection_background(base, false), base.opacity(0.5));
     }
 
     fn parse_css_hex(hex: &str) -> Rgba {
