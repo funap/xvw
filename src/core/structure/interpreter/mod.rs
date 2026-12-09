@@ -928,7 +928,7 @@ impl KaitaiInterpreter {
 
         let site_opt = if frame_type_ptr != 0 && inst_attr.pos.is_some() && !matches!(&inst_attr.pos, Some(KsyValue::Expr(e)) if expr_uses_ident(e, "_index")) {
             self.resolve_pos(&inst_attr, stream)
-                .map(|p| (frame_type_ptr, id.to_string(), origin.abs_base.saturating_add(usize::try_from(p).unwrap_or(0))))
+                .map(|p| (frame_type_ptr, id.to_string(), origin.abs_base.saturating_add(p)))
         } else {
             None
         };

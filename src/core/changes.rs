@@ -544,23 +544,19 @@ fn push_normalized_hunk(out: &mut Vec<ChangeHunk>, hunk: ChangeHunk, read_after:
     if hunk.len == 0 && hunk.saved_bytes.is_empty() {
         return;
     }
-    if let Some(prev) = out.last() {
-        if prev.kind == ChangeKind::Inserted && hunk.kind == ChangeKind::Deleted && prev.end() == hunk.offset {
-            let prev = out.pop().expect("checked non-empty");
-            let current = read_after(prev.offset, prev.end());
-            for reconciled in reconcile_saved_and_current(prev.offset, &hunk.saved_bytes, &current) {
-                push_coalesced(out, reconciled);
-            }
-            return;
+    if let Some(prev) = out.pop_if(|prev| prev.kind == ChangeKind::Inserted && hunk.kind == ChangeKind::Deleted && prev.end() == hunk.offset) {
+        let current = read_after(prev.offset, prev.end());
+        for reconciled in reconcile_saved_and_current(prev.offset, &hunk.saved_bytes, &current) {
+            push_coalesced(out, reconciled);
         }
-        if prev.kind == ChangeKind::Deleted && hunk.kind == ChangeKind::Inserted && prev.offset == hunk.offset {
-            let prev = out.pop().expect("checked non-empty");
-            let current = read_after(hunk.offset, hunk.end());
-            for reconciled in reconcile_saved_and_current(hunk.offset, &prev.saved_bytes, &current) {
-                push_coalesced(out, reconciled);
-            }
-            return;
+        return;
+    }
+    if let Some(prev) = out.pop_if(|prev| prev.kind == ChangeKind::Deleted && hunk.kind == ChangeKind::Inserted && prev.offset == hunk.offset) {
+        let current = read_after(hunk.offset, hunk.end());
+        for reconciled in reconcile_saved_and_current(hunk.offset, &prev.saved_bytes, &current) {
+            push_coalesced(out, reconciled);
         }
+        return;
     }
     push_coalesced(out, hunk);
 }
