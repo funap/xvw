@@ -860,7 +860,7 @@ impl Render for StringsPanel {
         let is_input_focused =
             self.min_length_input.read(cx).focus_handle(cx).is_focused(window) || self.filter_input.read(cx).focus_handle(cx).is_focused(window);
         let is_table_focused = self.table_state.read(cx).focus_handle(cx).is_focused(window);
-        let is_focused = self.focus_handle.is_focused(window) || is_input_focused || is_table_focused;
+        let is_focused = self.focus_handle.contains_focused(window, cx) || is_input_focused || is_table_focused;
         let has_editor = self.editor.is_some();
         let minimum_length_is_valid = self.minimum_length(cx).is_some();
         let total_count = self.results.len();
@@ -1049,7 +1049,7 @@ impl Render for StringsPanel {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !this.min_length_input.read(cx).focus_handle(cx).is_focused(window) && !this.filter_input.read(cx).focus_handle(cx).is_focused(window) {
+                    if !this.focus_handle.contains_focused(window, cx) {
                         this.focus_handle.focus(window, cx);
                     }
                 }),
