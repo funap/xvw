@@ -712,7 +712,7 @@ impl Render for CompressionPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let is_table_focused = self.table_state.read(cx).focus_handle(cx).is_focused(window);
-        let is_focused = self.focus_handle.is_focused(window) || is_table_focused;
+        let is_focused = self.focus_handle.contains_focused(window, cx) || is_table_focused;
         let has_editor = self.editor.is_some();
         let controls_disabled = self.is_scanning || self.is_decompressing;
         let can_decompress_selected = has_editor && self.selected_index.is_some() && !controls_disabled;
@@ -859,7 +859,9 @@ impl Render for CompressionPanel {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.focus_handle.focus(window, cx);
+                    if !this.focus_handle.contains_focused(window, cx) {
+                        this.focus_handle.focus(window, cx);
+                    }
                 }),
             )
             .on_action(cx.listener(Self::confirm_select))

@@ -730,7 +730,7 @@ impl Render for SearchPanel {
         let theme = cx.theme();
         let is_input_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let is_table_focused = self.table_state.read(cx).focus_handle(cx).is_focused(window);
-        let is_focused = self.focus_handle.is_focused(window) || is_input_focused || is_table_focused;
+        let is_focused = self.focus_handle.contains_focused(window, cx) || is_input_focused || is_table_focused;
         let has_editor = self.editor.is_some();
         let is_query_empty = self.input.read(cx).value().trim().is_empty();
         let count = self.results.len();
@@ -979,7 +979,7 @@ impl Render for SearchPanel {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !this.input.read(cx).focus_handle(cx).is_focused(window) {
+                    if !this.focus_handle.contains_focused(window, cx) {
                         this.focus_handle.focus(window, cx);
                     }
                 }),
