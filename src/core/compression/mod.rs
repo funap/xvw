@@ -41,11 +41,11 @@ impl CompressionAlgorithm {
     pub const ALL: [Self; 5] = [Self::Zlib, Self::Gzip, Self::RawDeflate, Self::Zstd, Self::Base64];
 
     /// Compression algorithms supported by the embedded stream scanner panel.
-    pub const SCANNABLE: [Self; 2] = [Self::Zlib, Self::Zstd];
+    pub const SCANNABLE: [Self; 3] = [Self::Zlib, Self::Gzip, Self::Zstd];
 
     /// Returns `true` if `CompressionPanel` supports embedded stream scanning for this algorithm.
     pub const fn supports_scan(self) -> bool {
-        matches!(self, Self::Zlib | Self::Zstd)
+        matches!(self, Self::Zlib | Self::Gzip | Self::Zstd)
     }
 
     /// Display label for UI controls and headings.
@@ -85,7 +85,7 @@ impl CompressionAlgorithm {
     pub const fn scanning_hint(self) -> &'static str {
         match self {
             Self::Zlib => "Searching for valid zlib headers and compressed payloads",
-            Self::Gzip => "Decompresses RFC 1952 gzip byte selections",
+            Self::Gzip => "Searching for valid gzip headers and compressed payloads",
             Self::RawDeflate => "Decompresses RFC 1951 raw deflate byte selections",
             Self::Zstd => "Searching for valid zstd frames and compressed payloads",
             Self::Base64 => "Decodes RFC 4648 Base64 byte selections",
@@ -233,8 +233,9 @@ pub fn find_compressed_streams_segmented(
 ) -> CompressionScanResult {
     match algorithm {
         CompressionAlgorithm::Zlib => zlib::find_zlib_streams_segmented(data, ranges, max_results, cancel),
+        CompressionAlgorithm::Gzip => gzip::find_gzip_streams_segmented(data, ranges, max_results, cancel),
         CompressionAlgorithm::Zstd => zstd::find_zstd_streams_segmented(data, ranges, max_results, cancel),
-        CompressionAlgorithm::Gzip | CompressionAlgorithm::RawDeflate | CompressionAlgorithm::Base64 => CompressionScanResult {
+        CompressionAlgorithm::RawDeflate | CompressionAlgorithm::Base64 => CompressionScanResult {
             matches: Vec::new(),
             is_truncated: false,
             cancelled: false,
@@ -408,10 +409,13 @@ mod tests {
                 CompressionAlgorithm::Base64,
             ]
         );
-        assert_eq!(CompressionAlgorithm::SCANNABLE, [CompressionAlgorithm::Zlib, CompressionAlgorithm::Zstd]);
+        assert_eq!(
+            CompressionAlgorithm::SCANNABLE,
+            [CompressionAlgorithm::Zlib, CompressionAlgorithm::Gzip, CompressionAlgorithm::Zstd]
+        );
         assert!(CompressionAlgorithm::Zlib.supports_scan());
+        assert!(CompressionAlgorithm::Gzip.supports_scan());
         assert!(CompressionAlgorithm::Zstd.supports_scan());
-        assert!(!CompressionAlgorithm::Gzip.supports_scan());
         assert!(!CompressionAlgorithm::RawDeflate.supports_scan());
         assert!(!CompressionAlgorithm::Base64.supports_scan());
 
@@ -589,7 +593,12 @@ mod tests {
         assert_eq!(zlib_matches[0].offset, zlib_off);
         assert_eq!(decompress_stream_at(CompressionAlgorithm::Zlib, &blob, zlib_off, None).unwrap(), zlib_payload);
 
-        assert!(find_compressed_streams(CompressionAlgorithm::Gzip, &blob).is_empty());
+        let gzip_matches = find_compressed_streams(CompressionAlgorithm::Gzip, &blob);
+        assert_eq!(gzip_matches.len(), 1);
+        assert_eq!(gzip_matches[0].algorithm, CompressionAlgorithm::Gzip);
+        assert_eq!(gzip_matches[0].offset, gzip_off);
+        assert_eq!(gzip_matches[0].compressed_len, gzip_bytes.len());
+        assert_eq!(gzip_matches[0].decompressed_len, gzip_payload.len());
         assert_eq!(
             decompress_stream_at(CompressionAlgorithm::Gzip, &blob, gzip_off, Some(gzip_bytes.len())).unwrap(),
             gzip_payload
