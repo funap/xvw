@@ -512,7 +512,9 @@ impl Workspace {
                 ..Default::default()
             };
 
-            let (window_handle, workspace) = cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Self::new(window, cx))))?;
+            let (window_handle, workspace) = cx
+                .update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Self::new(window, cx))))
+                .await?;
 
             let window: WindowHandle<Root> = window_handle
                 .downcast::<Root>()
