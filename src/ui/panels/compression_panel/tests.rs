@@ -78,35 +78,37 @@ fn test_compression_address_contrast_across_all_embedded_themes() {
 fn test_sort_compression_indices_all_columns() {
     let rows = vec![
         make_row(CompressionAlgorithm::Zlib, 0x30, 30, 100, "bbb"),
+        make_row(CompressionAlgorithm::Gzip, 0x40, 40, 150, "ddd"),
         make_row(CompressionAlgorithm::Zstd, 0x10, 80, 50, "ccc"),
         make_row(CompressionAlgorithm::Zlib, 0x20, 50, 200, "aaa"),
     ];
 
-    let mut indices = vec![0, 1, 2];
+    let mut indices = vec![0, 1, 2, 3];
     sort_compression_indices(&rows, &mut indices, Some((0, ColumnSort::Ascending)));
-    assert_eq!(indices, vec![1, 2, 0]);
+    assert_eq!(indices, vec![2, 3, 0, 1]);
 
     sort_compression_indices(&rows, &mut indices, Some((1, ColumnSort::Descending)));
-    assert_eq!(indices, vec![1, 2, 0]);
+    assert_eq!(indices, vec![2, 3, 1, 0]);
 
     sort_compression_indices(&rows, &mut indices, Some((2, ColumnSort::Descending)));
-    assert_eq!(indices, vec![2, 0, 1]);
+    assert_eq!(indices, vec![3, 1, 0, 2]);
 
     sort_compression_indices(&rows, &mut indices, Some((3, ColumnSort::Ascending)));
-    assert_eq!(indices, vec![2, 0, 1]);
+    assert_eq!(indices, vec![3, 0, 2, 1]);
 
     sort_compression_indices(&rows, &mut indices, Some((3, ColumnSort::Default)));
-    assert_eq!(indices, vec![0, 1, 2]);
+    assert_eq!(indices, vec![0, 1, 2, 3]);
 }
 
 #[test]
 fn test_build_compression_rows_and_address_cache() {
     let matches = [
         CompressedStreamMatch::from_sample(CompressionAlgorithm::Zlib, 0x1A, 42, 128, b"hello zlib"),
+        CompressedStreamMatch::from_sample(CompressionAlgorithm::Gzip, 0x4C, 54, 192, b"hello gzip"),
         CompressedStreamMatch::from_sample(CompressionAlgorithm::Zstd, 0x80, 64, 256, b"hello zstd"),
     ];
     let rows = build_compression_rows(&matches);
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].algorithm, CompressionAlgorithm::Zlib);
     assert_eq!(rows[0].offset, 0x1A);
     assert_eq!(rows[0].compressed_label.as_ref(), "42 B");
@@ -114,22 +116,29 @@ fn test_build_compression_rows_and_address_cache() {
     assert_eq!(rows[0].preview.as_ref(), "hello zlib…");
     assert_eq!(rows[0].preview_char_count, 11);
 
-    assert_eq!(rows[1].algorithm, CompressionAlgorithm::Zstd);
-    assert_eq!(rows[1].offset, 0x80);
-    assert_eq!(rows[1].compressed_label.as_ref(), "64 B");
-    assert_eq!(rows[1].decompressed_label.as_ref(), "256 B");
-    assert_eq!(rows[1].preview.as_ref(), "hello zstd…");
+    assert_eq!(rows[1].algorithm, CompressionAlgorithm::Gzip);
+    assert_eq!(rows[1].offset, 0x4C);
+    assert_eq!(rows[1].compressed_label.as_ref(), "54 B");
+    assert_eq!(rows[1].decompressed_label.as_ref(), "192 B");
+    assert_eq!(rows[1].preview.as_ref(), "hello gzip…");
+
+    assert_eq!(rows[2].algorithm, CompressionAlgorithm::Zstd);
+    assert_eq!(rows[2].offset, 0x80);
+    assert_eq!(rows[2].compressed_label.as_ref(), "64 B");
+    assert_eq!(rows[2].decompressed_label.as_ref(), "256 B");
+    assert_eq!(rows[2].preview.as_ref(), "hello zstd…");
 
     let map = AddressMap::from_segments(vec![MemorySegment {
         buffer_offset: 0,
         address: 0x0800_0000,
         length: 256,
     }]);
-    let mut cache = AddressLabelCache::new(1, None, HexCase::Upper, map, 2);
+    let mut cache = AddressLabelCache::new(1, None, HexCase::Upper, map, 3);
     assert_eq!(cache.get_or_format(0, 0x1A).as_ref(), "0x0800001A");
-    assert_eq!(cache.get_or_format(1, 0x80).as_ref(), "0x08000080");
-    assert!(cache.matches(1, None, HexCase::Upper, 2));
-    assert!(!cache.matches(1, None, HexCase::Lower, 2));
+    assert_eq!(cache.get_or_format(1, 0x4C).as_ref(), "0x0800004C");
+    assert_eq!(cache.get_or_format(2, 0x80).as_ref(), "0x08000080");
+    assert!(cache.matches(1, None, HexCase::Upper, 3));
+    assert!(!cache.matches(1, None, HexCase::Lower, 3));
 }
 
 #[test]
@@ -148,31 +157,35 @@ fn test_state_cache_separates_algorithms_evicts_lru_and_clears_editor() {
         }),
     };
 
-    let mut cache = CompressionStateCache::new(2);
+    let mut cache = CompressionStateCache::new(3);
     cache.insert((id1, CompressionAlgorithm::Zlib), make_state(1));
-    cache.insert((id1, CompressionAlgorithm::Zstd), make_state(2));
-    assert_eq!(cache.len(), 2);
+    cache.insert((id1, CompressionAlgorithm::Gzip), make_state(2));
+    cache.insert((id1, CompressionAlgorithm::Zstd), make_state(3));
+    assert_eq!(cache.len(), 3);
 
-    // Inserting a third entry evicts oldest ((id1, Zlib))
-    cache.insert((id2, CompressionAlgorithm::Zlib), make_state(3));
-    assert_eq!(cache.len(), 2);
+    // Inserting a fourth entry evicts oldest ((id1, Zlib))
+    cache.insert((id2, CompressionAlgorithm::Gzip), make_state(4));
+    assert_eq!(cache.len(), 3);
     assert!(cache.take((id1, CompressionAlgorithm::Zlib)).is_none());
-    assert_eq!(cache.take((id1, CompressionAlgorithm::Zstd)).unwrap().results_id, 2);
-    assert_eq!(cache.take((id2, CompressionAlgorithm::Zlib)).unwrap().results_id, 3);
+    assert_eq!(cache.take((id1, CompressionAlgorithm::Gzip)).unwrap().results_id, 2);
+    assert_eq!(cache.take((id1, CompressionAlgorithm::Zstd)).unwrap().results_id, 3);
+    assert_eq!(cache.take((id2, CompressionAlgorithm::Gzip)).unwrap().results_id, 4);
     assert_eq!(cache.len(), 0);
 
     // remove_for_editor removes all algorithms for the edited document while preserving others
-    cache.insert((id1, CompressionAlgorithm::Zlib), make_state(10));
-    cache.insert((id1, CompressionAlgorithm::Zstd), make_state(11));
-    let mut larger_cache = CompressionStateCache::new(4);
+    let mut larger_cache = CompressionStateCache::new(5);
     larger_cache.insert((id1, CompressionAlgorithm::Zlib), make_state(10));
-    larger_cache.insert((id1, CompressionAlgorithm::Zstd), make_state(11));
-    larger_cache.insert((id2, CompressionAlgorithm::Zstd), make_state(12));
+    larger_cache.insert((id1, CompressionAlgorithm::Gzip), make_state(11));
+    larger_cache.insert((id1, CompressionAlgorithm::Zstd), make_state(12));
+    larger_cache.insert((id2, CompressionAlgorithm::Gzip), make_state(13));
+    larger_cache.insert((id2, CompressionAlgorithm::Zstd), make_state(14));
     larger_cache.remove_for_editor(id1);
-    assert_eq!(larger_cache.len(), 1);
+    assert_eq!(larger_cache.len(), 2);
     assert!(larger_cache.take((id1, CompressionAlgorithm::Zlib)).is_none());
+    assert!(larger_cache.take((id1, CompressionAlgorithm::Gzip)).is_none());
     assert!(larger_cache.take((id1, CompressionAlgorithm::Zstd)).is_none());
-    assert_eq!(larger_cache.take((id2, CompressionAlgorithm::Zstd)).unwrap().results_id, 12);
+    assert_eq!(larger_cache.take((id2, CompressionAlgorithm::Gzip)).unwrap().results_id, 13);
+    assert_eq!(larger_cache.take((id2, CompressionAlgorithm::Zstd)).unwrap().results_id, 14);
 }
 
 #[test]

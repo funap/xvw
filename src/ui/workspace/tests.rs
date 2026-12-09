@@ -794,3 +794,18 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
         assert_eq!(path2.file_name().unwrap().to_string_lossy(), expected_name_2);
     }
 }
+
+#[test]
+fn test_resolve_cli_panel_supports_compression_algorithms() {
+    use super::window::resolve_cli_panel;
+    use crate::core::compression::CompressionAlgorithm;
+    use crate::ui::panels::left_panel::LeftPanelTab;
+
+    assert_eq!(resolve_cli_panel("compression"), Some((LeftPanelTab::Compression, None)));
+    assert_eq!(resolve_cli_panel("zlib"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zlib))));
+    assert_eq!(resolve_cli_panel("gzip"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Gzip))));
+    assert_eq!(resolve_cli_panel("GZIP"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Gzip))));
+    assert_eq!(resolve_cli_panel("zstd"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zstd))));
+    assert_eq!(resolve_cli_panel("files"), Some((LeftPanelTab::Files, None)));
+    assert_eq!(resolve_cli_panel("unknown_panel"), None);
+}
