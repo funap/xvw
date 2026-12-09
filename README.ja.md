@@ -51,7 +51,7 @@ Zed の GPUI で構築された、クロスプラットフォーム対応のバ�
 - 📊 **2Dビジュアルマップ＆エントロピー表示**  
   バイト値をグレースケール、バイトカテゴリ、レインボーなどのカラーモードで2Dビットマップ可視化。コード領域、圧縮領域、暗号化ペイロードなどを視覚的に識別可能。
 - 📦 **圧縮ストリーム検索＆選択範囲展開（Zlib / Gzip / Raw Deflate / Zstd / Base64）**  
-  Compressionパネルでアルゴリズム（**Zlib** または **Zstd**）を指定してバイナリ内の埋め込み圧縮ストリーム（Adler-32 / XXH64チェックサム検証済み）をスキャンし、アドレス・サイズ・プレビューでのソート、該当領域へのジャンプ、および展開結果の新規ドキュメントタブ作成が可能。さらに、任意の選択範囲を右クリックメニュー（または **Analysis** メニュー）の **Decompress Selection** から **Zlib** / **Gzip** / **Raw Deflate** / **Zstd** / **Base64** として新しい編集可能バッファタブに直接展開可能。
+  Compressionパネルでアルゴリズム（**Zlib** / **Gzip** / **Zstd**）を指定してバイナリ内の埋め込み圧縮ストリーム（Adler-32 / CRC-32・ISIZE / XXH64チェックサム検証済み）をスキャンし、アドレス・サイズ・プレビューでのソート、該当領域へのジャンプ、および展開結果の新規ドキュメントタブ作成が可能。さらに、任意の選択範囲を右クリックメニュー（または **Analysis** メニュー）の **Decompress Selection** から **Zlib** / **Gzip** / **Raw Deflate** / **Zstd** / **Base64** として新しい編集可能バッファタブに直接展開可能。
 - ⚖️ **2画面同期バイナリDiff（差分比較）＆ HTMLレポート出力**  
   2つのバイナリファイルを左右に並べて比較（同期スクロール、差分カウンター、差分ハイライト）できるほか、比較結果を自己完結型 HTML5 レポートとして出力可能。出力モーダルや **Settings → DIFF HTML EXPORT** のデフォルト設定から、レイアウト（Side-by-Side / Unified）、アプリ連動または任意の `xvw` 組み込みテーマ、コンテキスト折り畳み、SHA-256/CRC32 チェックサム、HTML内のインタラクティブJS機能（ナビゲーション・レイアウト切り替え・バイトインスペクタ）の有無、印刷用スタイルを柔軟に設定可能。
 - 📝 **統合スクラッチパッド**  
@@ -172,7 +172,7 @@ xvw --diff a.bin b.bin --export-html report.html \
   --diff-layout unified --diff-theme "Tokyo Night" --diff-no-interactive
 
 # 特定サイドバーパネルの初期表示指定
-# (指定可能: files, strings, compression (zlib/zstdも可), structure, inspector, map, checksum, bookmarks)
+# (指定可能: files, strings, compression (zlib/gzip/zstdも可), structure, inspector, map, checksum, bookmarks)
 xvw binary.bin --panel map
 
 # 全CLIオプション・Diff HTMLエクスポート用フラグの一覧表示

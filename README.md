@@ -51,7 +51,7 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
 - 📊 **2D Visual Map & Entropy View**  
   Render byte values as a 2D bitmap with grayscale, byte-category, and rainbow color modes to visually identify code segments, compressed sections, and encrypted payloads.
 - 📦 **Compressed Stream Search & Selection Extraction (Zlib, Gzip, Raw Deflate, Zstd & Base64)**  
-  Select **Zlib** or **Zstd** in the Compression panel to scan binaries for embedded compressed streams (with Adler-32 / XXH64 checksum verification), sort results by address, size, or preview, jump straight to each stream, and open the decompressed payload in a new editable document tab — or right-click any selected byte range (or open the **Analysis** menu) and choose **Decompress Selection** (**Zlib**, **Gzip**, **Raw Deflate**, **Zstd**, or **Base64**) to extract it directly into a new buffer tab.
+  Select **Zlib**, **Gzip**, or **Zstd** in the Compression panel to scan binaries for embedded compressed streams (with Adler-32 / CRC-32 & ISIZE / XXH64 checksum verification), sort results by address, size, or preview, jump straight to each stream, and open the decompressed payload in a new editable document tab — or right-click any selected byte range (or open the **Analysis** menu) and choose **Decompress Selection** (**Zlib**, **Gzip**, **Raw Deflate**, **Zstd**, or **Base64**) to extract it directly into a new buffer tab.
 - ⚖️ **Synchronized Side-by-Side Diff & HTML Report Export**  
   Compare two binary files side by side with synchronized scrolling, difference counters, and clear delta highlights, and export comparisons as self-contained HTML5 diff reports via an options modal (with persistent defaults in **Settings → DIFF HTML EXPORT**), supporting Side-by-Side/Unified layouts, Follow App or any embedded `xvw` theme, toggleable inline interactive JS features (navigation, layout switcher, byte inspector), SHA-256/CRC32 checksums, and print stylesheets.
 - 📝 **Integrated Scratchpad**  
@@ -172,7 +172,7 @@ xvw --diff a.bin b.bin --export-html report.html \
   --diff-layout unified --diff-theme "Tokyo Night" --diff-no-interactive
 
 # Open a file directly with a specific sidebar panel
-# (Options: files, strings, compression (or zlib/zstd), structure, inspector, map, checksum, bookmarks)
+# (Options: files, strings, compression (or zlib/gzip/zstd), structure, inspector, map, checksum, bookmarks)
 xvw binary.bin --panel map
 
 # Show full CLI options and headless Diff HTML export flags
