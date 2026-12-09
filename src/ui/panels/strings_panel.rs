@@ -822,20 +822,21 @@ pub(crate) struct StringsRowColors {
 
 pub(crate) fn strings_row_colors(is_selected: bool, is_table_focused: bool, theme: &Theme) -> StringsRowColors {
     if is_selected {
+        let selection_bg = crate::theme::selection_background(theme.selection, is_table_focused);
         if is_table_focused {
             StringsRowColors {
-                bg_color: theme.selection,
+                bg_color: selection_bg,
                 border_color: theme.list_active_border,
-                hover_bg: theme.selection,
+                hover_bg: selection_bg,
                 address_color: theme.accent_foreground,
                 size_color: theme.accent_foreground,
                 value_color: theme.accent_foreground,
             }
         } else {
             StringsRowColors {
-                bg_color: theme.muted,
+                bg_color: selection_bg,
                 border_color: theme.border,
-                hover_bg: theme.muted,
+                hover_bg: selection_bg,
                 address_color: theme.foreground,
                 size_color: theme.muted_foreground,
                 value_color: theme.foreground,
@@ -1172,7 +1173,8 @@ mod tests {
         use super::strings_row_colors;
         let theme = super::Theme::default();
         let colors = strings_row_colors(true, false, &theme);
-        assert_eq!(colors.bg_color, theme.muted);
+        assert_eq!(colors.bg_color, theme.selection.opacity(0.5));
+        assert_eq!(colors.hover_bg, theme.selection.opacity(0.5));
         assert_eq!(colors.border_color, theme.border);
         assert_eq!(colors.address_color, theme.foreground);
         assert_eq!(colors.size_color, theme.muted_foreground);

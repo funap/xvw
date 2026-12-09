@@ -238,7 +238,7 @@ impl Element for VisualMapElement {
                     let sel_y = bounds.origin.y + px((r - start_row) as f32 * pixel_size);
                     let sel_w = px(c_count as f32 * pixel_size);
                     let sel_h = px(pixel_size);
-                    window.paint_quad(fill(Bounds::new(point(sel_x, sel_y), size(sel_w, sel_h)), theme.selection.opacity(0.45)));
+                    window.paint_quad(fill(Bounds::new(point(sel_x, sel_y), size(sel_w, sel_h)), theme.selection));
                 }
             }
         }

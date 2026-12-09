@@ -1043,7 +1043,7 @@ impl Render for FileTreePanel {
                             window.dispatch_action(Box::new(crate::actions::LoadChildren { path: item_id }), cx);
                         }
 
-                        let selection_bg = if is_focused { cx.theme().selection } else { cx.theme().muted };
+                        let selection_bg = crate::theme::selection_background(cx.theme().selection, is_focused);
 
                         ListItem::new(ix)
                             .selected(false)

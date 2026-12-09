@@ -65,24 +65,11 @@ fn insert_cursor_advances_through_four_byte_group() {
 fn test_selection_background_color() {
     let base = hsla(0.6, 0.8, 0.5, 0.3);
 
-    // Dark mode focused
-    let dark_focused = selection_background_color(base, true, true);
-    assert_eq!(dark_focused.h, base.h);
-    assert_eq!(dark_focused.s, base.s);
-    assert_eq!(dark_focused.l, base.l);
-    assert_eq!(dark_focused.a, 0.55);
+    let focused = selection_background_color(base, true);
+    assert_eq!(focused, base);
 
-    // Dark mode unfocused
-    let dark_unfocused = selection_background_color(base, false, true);
-    assert_eq!(dark_unfocused.a, 0.28);
-
-    // Light mode focused
-    let light_focused = selection_background_color(base, true, false);
-    assert_eq!(light_focused.a, 0.40);
-
-    // Light mode unfocused
-    let light_unfocused = selection_background_color(base, false, false);
-    assert_eq!(light_unfocused.a, 0.20);
+    let unfocused = selection_background_color(base, false);
+    assert_eq!(unfocused, base.opacity(0.5));
 }
 
 #[allow(clippy::field_reassign_with_default)]

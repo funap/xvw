@@ -378,7 +378,7 @@ impl RowThemeColors {
             ..theme.muted
         };
         Self {
-            selection_bg: crate::ui::views::hex_view::paint::selection_background_color(theme.selection, is_focused, is_dark),
+            selection_bg: crate::ui::views::hex_view::paint::selection_background_color(theme.selection, is_focused),
             active_row_bg,
             caret_color: theme.caret,
             muted_color: theme.muted_foreground,
