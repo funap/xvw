@@ -605,9 +605,10 @@ impl Workspace {
                                         });
                                     }
                                     Err(e) => {
+                                        let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                                         eprintln!("Failed to open file {:?}: {:?}", file_path, e);
                                         let _ = window.update(|window, cx| {
-                                            window.push_notification(crate::ui::notification::error(format!("Failed to open file: {e}")), cx);
+                                            window.push_notification(crate::ui::notification::error(format!("Failed to open file: {detail}")), cx);
                                         });
                                     }
                                 }

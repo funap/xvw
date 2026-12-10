@@ -3,7 +3,6 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use anyhow::Context as _;
 use gpui_kit::{App, Task};
 
 use crate::core::address_map::AddressMap;
@@ -13,10 +12,45 @@ use crate::core::diff::{DiffResult, compute_simple_diff};
 use crate::core::diff_export::{DiffHtmlExportConfig, DiffHtmlExportSummary, DiffHtmlSideInput, write_diff_html};
 use crate::core::document::Document;
 
+/// Typed errors returned by [`DiffService`] and headless diff export helpers.
+#[derive(Debug)]
+pub enum DiffServiceError {
+    OpenFile { path: PathBuf, source: std::io::Error },
+    ReadMetadata { path: PathBuf, source: std::io::Error },
+    IsDirectory { path: PathBuf },
+    MemoryMap { path: PathBuf, source: std::io::Error },
+    CreateOutputDir { path: PathBuf, source: std::io::Error },
+    CreateOutputFile { path: PathBuf, source: std::io::Error },
+    WriteReport { path: PathBuf, source: std::io::Error },
+    FlushReport { path: PathBuf, source: std::io::Error },
+}
+
+impl std::fmt::Display for DiffServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for DiffServiceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::OpenFile { source, .. }
+            | Self::ReadMetadata { source, .. }
+            | Self::MemoryMap { source, .. }
+            | Self::CreateOutputDir { source, .. }
+            | Self::CreateOutputFile { source, .. }
+            | Self::WriteReport { source, .. }
+            | Self::FlushReport { source, .. } => Some(source),
+            Self::IsDirectory { .. } => None,
+        }
+    }
+}
+
 /// Snapshot of one compared document side for off-thread HTML diff export.
 #[derive(Clone)]
 pub struct DiffExportSideSnapshot {
     pub path: PathBuf,
+    pub fallback_name: Option<String>,
     pub buffer: Buffer,
     pub address_map: AddressMap,
     pub is_dirty: bool,
@@ -63,20 +97,27 @@ impl<W: Write> Write for CountingWriter<W> {
     }
 }
 
-fn display_name_from_path(path: &Path, fallback: &str) -> String {
+fn display_name_from_path(path: &Path, fallback: Option<&str>) -> String {
     path.file_name()
         .and_then(|n| n.to_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| fallback.to_string())
+        .or_else(|| fallback.map(str::to_string))
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 /// Opens a binary file into a `Buffer`, using memory mapping for non-empty files.
-pub fn load_binary_buffer(path: &Path) -> anyhow::Result<Buffer> {
-    let file = File::open(path).with_context(|| format!("failed to open '{}'", path.display()))?;
-    let metadata = file.metadata().with_context(|| format!("failed to read metadata for '{}'", path.display()))?;
+pub fn load_binary_buffer(path: &Path) -> Result<Buffer, DiffServiceError> {
+    let file = File::open(path).map_err(|source| DiffServiceError::OpenFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let metadata = file.metadata().map_err(|source| DiffServiceError::ReadMetadata {
+        path: path.to_path_buf(),
+        source,
+    })?;
     if metadata.is_dir() {
-        anyhow::bail!("'{}' is a directory, expected a file", path.display());
+        return Err(DiffServiceError::IsDirectory { path: path.to_path_buf() });
     }
     if metadata.len() == 0 {
         return Ok(Buffer::empty());
@@ -84,12 +125,15 @@ pub fn load_binary_buffer(path: &Path) -> anyhow::Result<Buffer> {
     // SAFETY: Memory mapping the opened file is safe as long as the file is not
     // concurrently truncated or modified outside this process. Buffer encapsulates
     // read-only access to this memory mapping.
-    let mmap = unsafe { memmap2::MmapOptions::new().map(&file) }.with_context(|| format!("failed to memory-map '{}'", path.display()))?;
+    let mmap = unsafe { memmap2::MmapOptions::new().map(&file) }.map_err(|source| DiffServiceError::MemoryMap {
+        path: path.to_path_buf(),
+        source,
+    })?;
     Ok(Buffer::from_mmap(mmap))
 }
 
 /// Synchronously generates and writes an HTML diff report from two document snapshots.
-pub fn execute_diff_html_export(request: DiffExportRequest) -> anyhow::Result<DiffHtmlExportResult> {
+pub fn execute_diff_html_export(request: DiffExportRequest) -> Result<DiffHtmlExportResult, DiffServiceError> {
     let left_data = request.left.buffer.data();
     let right_data = request.right.buffer.data();
     let diff = request.diff_result.unwrap_or_else(|| compute_simple_diff(left_data, right_data));
@@ -105,8 +149,8 @@ pub fn execute_diff_html_export(request: DiffExportRequest) -> anyhow::Result<Di
         (None, None, None, None)
     };
 
-    let left_name = display_name_from_path(&request.left.path, "Left");
-    let right_name = display_name_from_path(&request.right.path, "Right");
+    let left_name = display_name_from_path(&request.left.path, request.left.fallback_name.as_deref());
+    let right_name = display_name_from_path(&request.right.path, request.right.fallback_name.as_deref());
     let left_full = request.config.settings.include_full_paths.then(|| request.left.path.display().to_string());
     let right_full = request.config.settings.include_full_paths.then(|| request.right.path.display().to_string());
 
@@ -132,16 +176,25 @@ pub fn execute_diff_html_export(request: DiffExportRequest) -> anyhow::Result<Di
     };
 
     if let Some(parent) = request.output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).with_context(|| format!("failed to create output directory '{}'", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|source| DiffServiceError::CreateOutputDir {
+            path: parent.to_path_buf(),
+            source,
+        })?;
     }
 
-    let file = File::create(&request.output_path).with_context(|| format!("failed to create '{}'", request.output_path.display()))?;
+    let file = File::create(&request.output_path).map_err(|source| DiffServiceError::CreateOutputFile {
+        path: request.output_path.clone(),
+        source,
+    })?;
     let mut writer = CountingWriter::new(BufWriter::new(file));
-    let summary = write_diff_html(&mut writer, &left_input, &right_input, &diff, &request.config)
-        .with_context(|| format!("failed to write HTML report to '{}'", request.output_path.display()))?;
-    writer
-        .flush()
-        .with_context(|| format!("failed to flush HTML report to '{}'", request.output_path.display()))?;
+    let summary = write_diff_html(&mut writer, &left_input, &right_input, &diff, &request.config).map_err(|source| DiffServiceError::WriteReport {
+        path: request.output_path.clone(),
+        source,
+    })?;
+    writer.flush().map_err(|source| DiffServiceError::FlushReport {
+        path: request.output_path.clone(),
+        source,
+    })?;
 
     Ok(DiffHtmlExportResult {
         output_path: request.output_path,
@@ -156,7 +209,7 @@ pub fn export_diff_html_from_paths(
     right_path: &Path,
     output_path: &Path,
     config: DiffHtmlExportConfig,
-) -> anyhow::Result<DiffHtmlExportResult> {
+) -> Result<DiffHtmlExportResult, DiffServiceError> {
     let left_canonical = left_path.canonicalize().unwrap_or_else(|_| left_path.to_path_buf());
     let right_canonical = right_path.canonicalize().unwrap_or_else(|_| right_path.to_path_buf());
 
@@ -166,6 +219,7 @@ pub fn export_diff_html_from_paths(
     execute_diff_html_export(DiffExportRequest {
         left: DiffExportSideSnapshot {
             path: left_canonical,
+            fallback_name: None,
             buffer: left_buf,
             address_map: AddressMap::default(),
             is_dirty: false,
@@ -173,6 +227,7 @@ pub fn export_diff_html_from_paths(
         },
         right: DiffExportSideSnapshot {
             path: right_canonical,
+            fallback_name: None,
             buffer: right_buf,
             address_map: AddressMap::default(),
             is_dirty: false,
@@ -225,7 +280,7 @@ impl DiffService {
     }
 
     /// Asynchronously generates and writes an HTML diff report on a background executor.
-    pub fn export_diff_html(&self, request: DiffExportRequest, cx: &App) -> Task<anyhow::Result<DiffHtmlExportResult>> {
+    pub fn export_diff_html(&self, request: DiffExportRequest, cx: &App) -> Task<Result<DiffHtmlExportResult, DiffServiceError>> {
         cx.background_executor().spawn(async move { execute_diff_html_export(request) })
     }
 }
@@ -348,7 +403,7 @@ mod tests {
         std::fs::write(&existing, b"123").expect("write existing");
 
         let err = export_diff_html_from_paths(&missing, &existing, &out, test_config(true)).expect_err("missing input must error");
-        assert!(err.to_string().contains("failed to open"));
+        assert!(matches!(err, DiffServiceError::OpenFile { .. }), "expected OpenFile error, got {err:?}");
         assert!(!out.exists());
     }
 }

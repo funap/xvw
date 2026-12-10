@@ -201,3 +201,36 @@ errors:
     unresolved_type: "type non résolu '%{raw}' dans la portée '%{scope}'"
     extend_target_not_message: "la cible de extend '%{raw}' n'est pas un message"
     invalid_map_key_type: "type de clé de map invalide '%{key}' dans le champ '%{field}'"
+  bookmark:
+    yaml_parse: "YAML de signets invalide : %{detail}"
+    yaml_serialize: "Échec de la sérialisation des signets : %{detail}"
+  document:
+    read_only: "Le document est en lecture seule"
+    base64_parse: "Échec de l'analyse du fichier Base64 : %{detail}"
+    hex_import_parse: "Échec de l'analyse du fichier HEX/S-Record : %{detail}"
+    task_join: "La tâche de fichier en arrière-plan a échoué : %{detail}"
+  diff:
+    open_file: "Échec de l'ouverture de '%{path}' : %{detail}"
+    read_metadata: "Échec de la lecture des métadonnées de '%{path}' : %{detail}"
+    is_directory: "'%{path}' est un répertoire, un fichier était attendu"
+    memory_map: "Échec du mappage mémoire de '%{path}' : %{detail}"
+    create_output_dir: "Échec de la création du répertoire de sortie '%{path}' : %{detail}"
+    create_output_file: "Échec de la création de '%{path}' : %{detail}"
+    write_report: "Échec de l'écriture du rapport HTML vers '%{path}' : %{detail}"
+    flush_report: "Échec du vidage du rapport HTML vers '%{path}' : %{detail}"
+  scratch:
+    config_dir_not_found: "Impossible de déterminer le répertoire de configuration de l'application"
+    no_parent_directory: "Le chemin cible n'a pas de répertoire parent"
+
+formats:
+  binary: "Binaire"
+  base64: "Base64"
+  intel_hex: "Intel HEX"
+  motorola_srec: "Motorola S-Record"
+  motorola_srec_s19: "Motorola S-Record (S19)"
+  motorola_srec_s28: "Motorola S-Record (S28)"
+  motorola_srec_s37: "Motorola S-Record (S37)"
+  hex_or_mot: "Intel HEX ou Motorola S-Record"
+
+scratchpad:
+  default_title: "Bloc-notes %{id}"

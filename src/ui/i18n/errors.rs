@@ -263,7 +263,6 @@ pub fn format_compression_error(err: &CompressionError) -> String {
 }
 
 /// Formats a [`Base64ImportError`] into a localized UI error message.
-#[allow(dead_code)]
 pub fn format_base64_import_error(err: &Base64ImportError) -> String {
     match err {
         Base64ImportError::EmptyInput => t!("errors.format.empty_input").into_owned(),
@@ -274,7 +273,6 @@ pub fn format_base64_import_error(err: &Base64ImportError) -> String {
 }
 
 /// Formats a [`HexImportError`] into a localized UI error message.
-#[allow(dead_code)]
 pub fn format_hex_import_error(err: &HexImportError) -> String {
     match err {
         HexImportError::EmptyInput => t!("errors.format.empty_input").into_owned(),
@@ -417,5 +415,73 @@ pub fn format_proto_load_error(err: &crate::service::structure_service::ProtoLoa
     match err {
         crate::service::structure_service::ProtoLoadError::Read(io) => io.to_string(),
         crate::service::structure_service::ProtoLoadError::Schema(schema) => format_proto_schema_error(schema),
+    }
+}
+
+/// Formats a [`crate::core::bookmark::BookmarkYamlError`] into a localized UI error message.
+pub fn format_bookmark_yaml_error(err: &crate::core::bookmark::BookmarkYamlError) -> String {
+    match err {
+        crate::core::bookmark::BookmarkYamlError::Parse(e) => t!("errors.bookmark.yaml_parse", detail = e.to_string()).into_owned(),
+        crate::core::bookmark::BookmarkYamlError::Serialize(e) => t!("errors.bookmark.yaml_serialize", detail = e.to_string()).into_owned(),
+    }
+}
+
+/// Formats a [`crate::service::bookmark_service::BookmarkServiceError`] into a localized UI error message.
+pub fn format_bookmark_service_error(err: &crate::service::bookmark_service::BookmarkServiceError) -> String {
+    match err {
+        crate::service::bookmark_service::BookmarkServiceError::Io(io) => io.to_string(),
+        crate::service::bookmark_service::BookmarkServiceError::Yaml(yaml) => format_bookmark_yaml_error(yaml),
+    }
+}
+
+/// Formats a [`crate::service::document_service::DocumentServiceError`] into a localized UI error message.
+pub fn format_document_service_error(err: &crate::service::document_service::DocumentServiceError) -> String {
+    match err {
+        crate::service::document_service::DocumentServiceError::Io(io) => io.to_string(),
+        crate::service::document_service::DocumentServiceError::ReadOnly => t!("errors.document.read_only").into_owned(),
+        crate::service::document_service::DocumentServiceError::Base64Parse(e) => {
+            t!("errors.document.base64_parse", detail = format_base64_import_error(e)).into_owned()
+        }
+        crate::service::document_service::DocumentServiceError::HexImportParse(e) => {
+            t!("errors.document.hex_import_parse", detail = format_hex_import_error(e)).into_owned()
+        }
+        crate::service::document_service::DocumentServiceError::TaskJoin(msg) => t!("errors.document.task_join", detail = msg).into_owned(),
+    }
+}
+
+/// Formats a [`crate::service::diff_service::DiffServiceError`] into a localized UI error message.
+pub fn format_diff_service_error(err: &crate::service::diff_service::DiffServiceError) -> String {
+    match err {
+        crate::service::diff_service::DiffServiceError::OpenFile { path, source } => {
+            t!("errors.diff.open_file", path = path.display().to_string(), detail = source.to_string()).into_owned()
+        }
+        crate::service::diff_service::DiffServiceError::ReadMetadata { path, source } => {
+            t!("errors.diff.read_metadata", path = path.display().to_string(), detail = source.to_string()).into_owned()
+        }
+        crate::service::diff_service::DiffServiceError::IsDirectory { path } => t!("errors.diff.is_directory", path = path.display().to_string()).into_owned(),
+        crate::service::diff_service::DiffServiceError::MemoryMap { path, source } => {
+            t!("errors.diff.memory_map", path = path.display().to_string(), detail = source.to_string()).into_owned()
+        }
+        crate::service::diff_service::DiffServiceError::CreateOutputDir { path, source } => {
+            t!("errors.diff.create_output_dir", path = path.display().to_string(), detail = source.to_string()).into_owned()
+        }
+        crate::service::diff_service::DiffServiceError::CreateOutputFile { path, source } => {
+            t!("errors.diff.create_output_file", path = path.display().to_string(), detail = source.to_string()).into_owned()
+        }
+        crate::service::diff_service::DiffServiceError::WriteReport { path, source } => {
+            t!("errors.diff.write_report", path = path.display().to_string(), detail = source.to_string()).into_owned()
+        }
+        crate::service::diff_service::DiffServiceError::FlushReport { path, source } => {
+            t!("errors.diff.flush_report", path = path.display().to_string(), detail = source.to_string()).into_owned()
+        }
+    }
+}
+
+/// Formats a [`crate::service::scratch_service::ScratchServiceError`] into a localized UI error message.
+pub fn format_scratch_service_error(err: &crate::service::scratch_service::ScratchServiceError) -> String {
+    match err {
+        crate::service::scratch_service::ScratchServiceError::ConfigDirNotFound => t!("errors.scratch.config_dir_not_found").into_owned(),
+        crate::service::scratch_service::ScratchServiceError::NoParentDirectory => t!("errors.scratch.no_parent_directory").into_owned(),
+        crate::service::scratch_service::ScratchServiceError::Io(io) => io.to_string(),
     }
 }

@@ -329,8 +329,9 @@ impl ScratchpadView {
             return false;
         }
         if let Err(e) = crate::service::ScratchService::save_scratch_atomic(&self.file_path, &self.cached_content) {
-            eprintln!("Failed to save scratchpad to {}: {}", self.file_path.display(), e);
-            self.save_error = Some(e.to_string());
+            let detail = crate::ui::i18n::errors::format_scratch_service_error(&e);
+            eprintln!("Failed to save scratchpad to {}: {}", self.file_path.display(), detail);
+            self.save_error = Some(detail);
             false
         } else {
             self.is_dirty = false;
@@ -573,11 +574,7 @@ impl Render for ScratchpadView {
                 } else {
                     for entry in recent.into_iter().take(15) {
                         let is_current = entry.path == current_file_path;
-                        let label = if entry.title != entry.filename {
-                            format!("{} ({})", entry.title, entry.filename)
-                        } else {
-                            entry.title
-                        };
+                        let label = crate::ui::i18n::labels::scratch_entry_menu_label(&entry);
                         menu = menu.menu_with_check(label, is_current, Box::new(crate::actions::OpenScratchpadFile { path: entry.path }));
                     }
                 }

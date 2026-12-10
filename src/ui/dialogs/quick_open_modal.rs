@@ -292,7 +292,8 @@ pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<Quick
                 }
             }
             QuickOpenCandidate::Note(entry) => {
-                let title_res = matcher.score_match_with_positions(&entry.title);
+                let title = crate::ui::i18n::labels::scratch_entry_title(entry);
+                let title_res = matcher.score_match_with_positions(&title);
                 let filename_res = matcher.score_match_with_positions(&entry.filename);
 
                 if title_res.is_some() || filename_res.is_some() {
@@ -570,8 +571,9 @@ impl Render for QuickOpenModal {
                             .and_then(|n| n.to_str())
                             .map(|s| s.to_string());
 
-                        CommandItem::new().label(entry.title.clone()).child(move |_window, _cx| {
-                            let title_element = render_highlighted_text(&entry.title, &title_matches, theme_clone.foreground, theme_clone.primary, true);
+                        let display_title = crate::ui::i18n::labels::scratch_entry_title(&entry);
+                        CommandItem::new().label(display_title.clone()).child(move |_window, _cx| {
+                            let title_element = render_highlighted_text(&display_title, &title_matches, theme_clone.foreground, theme_clone.primary, true);
                             let filename_element = if filename_matches.is_empty() {
                                 div()
                                     .text_xs()
@@ -794,7 +796,7 @@ pub(crate) mod tests {
                 id: Some(1),
                 filename: "scratch_1.md".to_string(),
                 path: PathBuf::from("scratch_1.md"),
-                title: "Rust Notes".to_string(),
+                title: Some("Rust Notes".to_string()),
                 modified: None,
                 target_file: None,
             }),
@@ -811,7 +813,7 @@ pub(crate) mod tests {
             _ => panic!("expected workspace file"),
         }
         match &items[2] {
-            QuickOpenItem::Note { entry, .. } => assert_eq!(entry.title, "Rust Notes"),
+            QuickOpenItem::Note { entry, .. } => assert_eq!(entry.title.as_deref(), Some("Rust Notes")),
             _ => panic!("expected note"),
         }
         assert_eq!(items[3], QuickOpenItem::NewNote { query: String::new() });
@@ -824,7 +826,7 @@ pub(crate) mod tests {
                 id: Some(1),
                 filename: "scratch_1.md".to_string(),
                 path: PathBuf::from("scratch_1.md"),
-                title: "format_table".to_string(),
+                title: Some("format_table".to_string()),
                 modified: None,
                 target_file: None,
             },
@@ -832,7 +834,7 @@ pub(crate) mod tests {
                 id: Some(2),
                 filename: "scratch_2.md".to_string(),
                 path: PathBuf::from("scratch_2.md"),
-                title: "file_management_tool".to_string(),
+                title: Some("file_management_tool".to_string()),
                 modified: None,
                 target_file: None,
             },
@@ -840,7 +842,7 @@ pub(crate) mod tests {
                 id: Some(3),
                 filename: "scratch_3.md".to_string(),
                 path: PathBuf::from("scratch_3.md"),
-                title: "FastMessageThread".to_string(),
+                title: Some("FastMessageThread".to_string()),
                 modified: None,
                 target_file: None,
             },
@@ -852,7 +854,7 @@ pub(crate) mod tests {
             QuickOpenItem::Note {
                 entry, score, title_matches, ..
             } => {
-                assert_eq!(entry.title, "file_management_tool");
+                assert_eq!(entry.title.as_deref(), Some("file_management_tool"));
                 assert_eq!(*score, 22);
                 assert!(!title_matches.is_empty());
             }
@@ -862,7 +864,7 @@ pub(crate) mod tests {
             QuickOpenItem::Note {
                 entry, score, title_matches, ..
             } => {
-                assert_eq!(entry.title, "FastMessageThread");
+                assert_eq!(entry.title.as_deref(), Some("FastMessageThread"));
                 assert_eq!(*score, 19);
                 assert!(!title_matches.is_empty());
             }
@@ -872,7 +874,7 @@ pub(crate) mod tests {
             QuickOpenItem::Note {
                 entry, score, title_matches, ..
             } => {
-                assert_eq!(entry.title, "format_table");
+                assert_eq!(entry.title.as_deref(), Some("format_table"));
                 assert_eq!(*score, 18);
                 assert!(!title_matches.is_empty());
             }

@@ -201,3 +201,36 @@ errors:
     unresolved_type: "スコープ '%{scope}' 内の型 '%{raw}' を解決できません"
     extend_target_not_message: "extend 対象 '%{raw}' は message ではありません"
     invalid_map_key_type: "フィールド '%{field}' の map キー型 '%{key}' は無効です"
+  bookmark:
+    yaml_parse: "無効なブックマーク YAML: %{detail}"
+    yaml_serialize: "ブックマークのシリアライズに失敗しました: %{detail}"
+  document:
+    read_only: "ドキュメントは読み取り専用です"
+    base64_parse: "Base64 ファイルの解析に失敗しました: %{detail}"
+    hex_import_parse: "Intel HEX / S-Record ファイルの解析に失敗しました: %{detail}"
+    task_join: "バックグラウンドファイル処理に失敗しました: %{detail}"
+  diff:
+    open_file: "'%{path}' を開けませんでした: %{detail}"
+    read_metadata: "'%{path}' のメタデータを読み込めませんでした: %{detail}"
+    is_directory: "'%{path}' はディレクトリです（ファイルを指定してください）"
+    memory_map: "'%{path}' のメモリマップに失敗しました: %{detail}"
+    create_output_dir: "出力ディレクトリ '%{path}' の作成に失敗しました: %{detail}"
+    create_output_file: "'%{path}' の作成に失敗しました: %{detail}"
+    write_report: "'%{path}' への HTML レポート書き込みに失敗しました: %{detail}"
+    flush_report: "'%{path}' への HTML レポート出力フラッシュに失敗しました: %{detail}"
+  scratch:
+    config_dir_not_found: "アプリケーション設定ディレクトリを特定できませんでした"
+    no_parent_directory: "保存先パスに親ディレクトリがありません"
+
+formats:
+  binary: "バイナリ"
+  base64: "Base64"
+  intel_hex: "Intel HEX"
+  motorola_srec: "Motorola S-Record"
+  motorola_srec_s19: "Motorola S-Record (S19)"
+  motorola_srec_s28: "Motorola S-Record (S28)"
+  motorola_srec_s37: "Motorola S-Record (S37)"
+  hex_or_mot: "Intel HEX / Motorola S-Record"
+
+scratchpad:
+  default_title: "スクラッチパッド %{id}"

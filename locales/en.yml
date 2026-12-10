@@ -201,3 +201,36 @@ errors:
     unresolved_type: "unresolved type '%{raw}' in scope '%{scope}'"
     extend_target_not_message: "extend target '%{raw}' is not a message"
     invalid_map_key_type: "invalid map key type '%{key}' in field '%{field}'"
+  bookmark:
+    yaml_parse: "Invalid bookmark YAML: %{detail}"
+    yaml_serialize: "Failed to serialize bookmarks: %{detail}"
+  document:
+    read_only: "Document is read-only"
+    base64_parse: "Failed to parse Base64 file: %{detail}"
+    hex_import_parse: "Failed to parse hex/mot file: %{detail}"
+    task_join: "Background file task failed: %{detail}"
+  diff:
+    open_file: "Failed to open '%{path}': %{detail}"
+    read_metadata: "Failed to read metadata for '%{path}': %{detail}"
+    is_directory: "'%{path}' is a directory, expected a file"
+    memory_map: "Failed to memory-map '%{path}': %{detail}"
+    create_output_dir: "Failed to create output directory '%{path}': %{detail}"
+    create_output_file: "Failed to create '%{path}': %{detail}"
+    write_report: "Failed to write HTML report to '%{path}': %{detail}"
+    flush_report: "Failed to flush HTML report to '%{path}': %{detail}"
+  scratch:
+    config_dir_not_found: "Could not determine application config directory"
+    no_parent_directory: "Target path has no parent directory"
+
+formats:
+  binary: "Binary"
+  base64: "Base64"
+  intel_hex: "Intel HEX"
+  motorola_srec: "Motorola S-Record"
+  motorola_srec_s19: "Motorola S-Record (S19)"
+  motorola_srec_s28: "Motorola S-Record (S28)"
+  motorola_srec_s37: "Motorola S-Record (S37)"
+  hex_or_mot: "Intel HEX or Motorola S-Record"
+
+scratchpad:
+  default_title: "Scratchpad %{id}"

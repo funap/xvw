@@ -934,6 +934,7 @@ impl DiffView {
             let doc = self.left_document.read().expect("left document read lock");
             DiffExportSideSnapshot {
                 path: doc.path().to_path_buf(),
+                fallback_name: None,
                 buffer: doc.buffer.clone(),
                 address_map: doc.address_map.clone(),
                 is_dirty: doc.is_dirty(),
@@ -944,6 +945,7 @@ impl DiffView {
             let doc = self.right_document.read().expect("right document read lock");
             DiffExportSideSnapshot {
                 path: doc.path().to_path_buf(),
+                fallback_name: None,
                 buffer: doc.buffer.clone(),
                 address_map: doc.address_map.clone(),
                 is_dirty: doc.is_dirty(),
@@ -1052,8 +1054,9 @@ impl DiffView {
                         }
                     }
                     Err(error) => {
-                        eprintln!("Failed to save diff document: {error}");
-                        window.push_notification(notification::error(format!("Failed to save document: {error}")), cx);
+                        let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+                        eprintln!("Failed to save diff document: {detail}");
+                        window.push_notification(notification::error(format!("Failed to save document: {detail}")), cx);
                     }
                 });
             })
@@ -1075,8 +1078,9 @@ impl DiffView {
                     }
                 }
                 Err(error) => {
-                    eprintln!("Failed to save diff document: {error}");
-                    window.push_notification(notification::error(format!("Failed to save document: {error}")), cx);
+                    let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+                    eprintln!("Failed to save diff document: {detail}");
+                    window.push_notification(notification::error(format!("Failed to save document: {detail}")), cx);
                 }
             });
         })

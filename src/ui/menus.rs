@@ -1022,11 +1022,7 @@ fn build_scratch_menu() -> MenuDef {
         recent_items.push(MenuItemDef::placeholder("No Recent Scratches"));
     } else {
         for entry in recent_scratches.into_iter().take(15) {
-            let label = if entry.title != entry.filename {
-                format!("{} ({})", entry.title, entry.filename)
-            } else {
-                entry.title
-            };
+            let label = crate::ui::i18n::labels::scratch_entry_menu_label(&entry);
             recent_items.push(MenuItemDef::action(label, crate::actions::OpenScratchpadFile { path: entry.path }));
         }
     }
@@ -1370,30 +1366,22 @@ mod tests {
             id: Some(1),
             filename: "scratch_1.md".to_string(),
             path: PathBuf::from("scratch_1.md"),
-            title: "Scratchpad".to_string(),
+            title: Some("Scratchpad".to_string()),
             modified: None,
             target_file: None,
         };
-        let label1 = if entry_same_title.title != entry_same_title.filename {
-            format!("{} ({})", entry_same_title.title, entry_same_title.filename)
-        } else {
-            entry_same_title.title
-        };
+        let label1 = crate::ui::i18n::labels::scratch_entry_menu_label(&entry_same_title);
         assert_eq!(label1, "Scratchpad (scratch_1.md)");
 
         let entry_custom = ScratchEntry {
             id: Some(2),
             filename: "scratch_2.md".to_string(),
             path: PathBuf::from("scratch_2.md"),
-            title: "My Custom Notes".to_string(),
+            title: Some("My Custom Notes".to_string()),
             modified: None,
             target_file: None,
         };
-        let label2 = if entry_custom.title != entry_custom.filename {
-            format!("{} ({})", entry_custom.title, entry_custom.filename)
-        } else {
-            entry_custom.title
-        };
+        let label2 = crate::ui::i18n::labels::scratch_entry_menu_label(&entry_custom);
         assert_eq!(label2, "My Custom Notes (scratch_2.md)");
     }
 

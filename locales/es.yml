@@ -201,3 +201,36 @@ errors:
     unresolved_type: "tipo sin resolver '%{raw}' en el ámbito '%{scope}'"
     extend_target_not_message: "el destino de extend '%{raw}' no es un mensaje"
     invalid_map_key_type: "tipo de clave de mapa no válido '%{key}' en el campo '%{field}'"
+  bookmark:
+    yaml_parse: "YAML de marcadores no válido: %{detail}"
+    yaml_serialize: "Error al serializar marcadores: %{detail}"
+  document:
+    read_only: "El documento es de solo lectura"
+    base64_parse: "Error al analizar el archivo Base64: %{detail}"
+    hex_import_parse: "Error al analizar el archivo HEX/S-Record: %{detail}"
+    task_join: "La tarea de archivo en segundo plano falló: %{detail}"
+  diff:
+    open_file: "Error al abrir '%{path}': %{detail}"
+    read_metadata: "Error al leer los metadatos de '%{path}': %{detail}"
+    is_directory: "'%{path}' es un directorio; se esperaba un archivo"
+    memory_map: "Error al mapear en memoria '%{path}': %{detail}"
+    create_output_dir: "Error al crear el directorio de salida '%{path}': %{detail}"
+    create_output_file: "Error al crear '%{path}': %{detail}"
+    write_report: "Error al escribir el informe HTML en '%{path}': %{detail}"
+    flush_report: "Error al vaciar el informe HTML en '%{path}': %{detail}"
+  scratch:
+    config_dir_not_found: "No se pudo determinar el directorio de configuración de la aplicación"
+    no_parent_directory: "La ruta de destino no tiene directorio padre"
+
+formats:
+  binary: "Binario"
+  base64: "Base64"
+  intel_hex: "Intel HEX"
+  motorola_srec: "Motorola S-Record"
+  motorola_srec_s19: "Motorola S-Record (S19)"
+  motorola_srec_s28: "Motorola S-Record (S28)"
+  motorola_srec_s37: "Motorola S-Record (S37)"
+  hex_or_mot: "Intel HEX o Motorola S-Record"
+
+scratchpad:
+  default_title: "Bloc de notas %{id}"

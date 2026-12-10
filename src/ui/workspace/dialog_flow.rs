@@ -112,9 +112,10 @@ impl Workspace {
                             .ok();
                     }
                     Err(e) => {
+                        let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                         eprintln!("Failed to open file: {:?}", e);
                         let _ = window.update(|window, cx| {
-                            window.push_notification(notification::error(format!("Failed to open file: {e}")), cx);
+                            window.push_notification(notification::error(format!("Failed to open file: {detail}")), cx);
                         });
                     }
                 }
@@ -174,15 +175,17 @@ impl Workspace {
                         });
                     }
                     (Err(e), _) => {
+                        let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                         eprintln!("Failed to open left diff file: {:?}", e);
                         let _ = window.update(|window, cx| {
-                            window.push_notification(notification::error(format!("Failed to open diff file: {e}")), cx);
+                            window.push_notification(notification::error(format!("Failed to open diff file: {detail}")), cx);
                         });
                     }
                     (_, Err(e)) => {
+                        let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                         eprintln!("Failed to open right diff file: {:?}", e);
                         let _ = window.update(|window, cx| {
-                            window.push_notification(notification::error(format!("Failed to open diff file: {e}")), cx);
+                            window.push_notification(notification::error(format!("Failed to open diff file: {detail}")), cx);
                         });
                     }
                 }
@@ -344,8 +347,9 @@ impl Workspace {
                                         window.push_notification(notification::info(format!("Exported {} bookmark(s)", items.len())), cx);
                                     }
                                     Err(e) => {
-                                        eprintln!("Failed to export bookmarks: {}", e);
-                                        window.push_notification(notification::error(format!("Failed to export bookmarks: {e}")), cx);
+                                        let detail = crate::ui::i18n::errors::format_bookmark_service_error(&e);
+                                        eprintln!("Failed to export bookmarks: {}", detail);
+                                        window.push_notification(notification::error(format!("Failed to export bookmarks: {detail}")), cx);
                                     }
                                 }
                             }
@@ -383,8 +387,9 @@ impl Workspace {
                                         window.push_notification(notification::info(format!("Imported {count} bookmark(s)")), cx);
                                     }
                                     Err(e) => {
-                                        eprintln!("Failed to import bookmarks: {}", e);
-                                        window.push_notification(notification::error(format!("Failed to import bookmarks: {e}")), cx);
+                                        let detail = crate::ui::i18n::errors::format_bookmark_service_error(&e);
+                                        eprintln!("Failed to import bookmarks: {}", detail);
+                                        window.push_notification(notification::error(format!("Failed to import bookmarks: {detail}")), cx);
                                     }
                                 }
                                 if let Some(ref p) = doc_path {
@@ -430,14 +435,16 @@ impl Workspace {
                                 } else {
                                     String::new()
                                 };
-                                window.push_notification(notification::info(format!("Imported {} successfully{gap_msg}", opened.format_label)), cx);
+                                let format_label = crate::ui::i18n::labels::opened_document_format_label(opened.format);
+                                window.push_notification(notification::info(format!("Imported {format_label} successfully{gap_msg}")), cx);
                             });
                         })
                         .ok();
                 }
                 Err(e) => {
+                    let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to import file: {e}")), cx);
+                        window.push_notification(notification::error(format!("Failed to import file: {detail}")), cx);
                     });
                 }
             }
@@ -560,8 +567,9 @@ impl Workspace {
                     });
                 }
                 Err(e) => {
+                    let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to export {}: {}", format_label, e)), cx);
+                        window.push_notification(notification::error(format!("Failed to export {}: {}", format_label, detail)), cx);
                     });
                 }
             }
@@ -678,8 +686,9 @@ impl Workspace {
                             });
                         }
                         Err(e) => {
+                            let detail = crate::ui::i18n::errors::format_diff_service_error(&e);
                             let _ = window.update(|window, cx| {
-                                window.push_notification(notification::error(format!("Failed to export Diff HTML: {e}")), cx);
+                                window.push_notification(notification::error(format!("Failed to export Diff HTML: {detail}")), cx);
                             });
                         }
                     }
@@ -963,8 +972,9 @@ impl Workspace {
                             editor.update(cx, |_, cx| cx.notify());
                         }
                         Err(error) => {
-                            eprintln!("Failed to save document: {error}");
-                            window.push_notification(notification::error(format!("Failed to save document: {error}")), cx);
+                            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+                            eprintln!("Failed to save document: {detail}");
+                            window.push_notification(notification::error(format!("Failed to save document: {detail}")), cx);
                         }
                     }
                     cx.notify();
@@ -1133,8 +1143,9 @@ impl Workspace {
                             editor.update(cx, |_, cx| cx.notify());
                         }
                         Err(error) => {
-                            eprintln!("Failed to save document as: {error}");
-                            window.push_notification(notification::error(format!("Failed to save document: {error}")), cx);
+                            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+                            eprintln!("Failed to save document as: {detail}");
+                            window.push_notification(notification::error(format!("Failed to save document: {detail}")), cx);
                         }
                     }
                     cx.notify();
@@ -1331,9 +1342,10 @@ impl Workspace {
 
             // Perform deletion
             if let Err(error) = crate::service::ScratchService::delete_scratch(&file_path) {
-                eprintln!("Failed to delete scratchpad {}: {error}", file_path.display());
+                let detail = crate::ui::i18n::errors::format_scratch_service_error(&error);
+                eprintln!("Failed to delete scratchpad {}: {detail}", file_path.display());
                 let _ = window.update(|window, cx| {
-                    window.push_notification(notification::error(format!("Failed to delete scratchpad \"{title}\": {error}")), cx);
+                    window.push_notification(notification::error(format!("Failed to delete scratchpad \"{title}\": {detail}")), cx);
                 });
                 return;
             }
@@ -1419,9 +1431,10 @@ async fn save_single_dirty_document(
             return Err(());
         };
         if let Err(error) = save_task.await {
-            eprintln!("Failed to save document before closing: {error}");
+            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+            eprintln!("Failed to save document before closing: {detail}");
             let _ = window.update(|window, cx| {
-                window.push_notification(notification::error(format!("Failed to save {title}: {error}")), cx);
+                window.push_notification(notification::error(format!("Failed to save {title}: {detail}")), cx);
             });
             return Err(());
         }
@@ -1434,9 +1447,10 @@ async fn save_single_dirty_document(
             return Err(());
         };
         if let Err(error) = save_task.await {
-            eprintln!("Failed to save document before closing: {error}");
+            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+            eprintln!("Failed to save document before closing: {detail}");
             let _ = window.update(|window, cx| {
-                window.push_notification(notification::error(format!("Failed to save {title}: {error}")), cx);
+                window.push_notification(notification::error(format!("Failed to save {title}: {detail}")), cx);
             });
             return Err(());
         }

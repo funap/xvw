@@ -18,11 +18,86 @@ pub fn export_document_bytes(contents: &[u8], address_map: &AddressMap, format: 
     format.encode_bytes(contents, address_map)
 }
 
+/// Typed format classification for documents opened or imported via [`DocumentService`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenedDocumentFormat {
+    Binary,
+    Base64,
+    IntelHex,
+    MotorolaSrec,
+    MotorolaSrecS19,
+    MotorolaSrecS28,
+    MotorolaSrecS37,
+    HexOrMot,
+}
+
+impl From<FileFormat> for OpenedDocumentFormat {
+    fn from(value: FileFormat) -> Self {
+        match value {
+            FileFormat::Binary => Self::Binary,
+            FileFormat::Base64 => Self::Base64,
+            FileFormat::IntelHex => Self::IntelHex,
+            FileFormat::MotorolaSrec => Self::MotorolaSrec,
+            FileFormat::HexOrMot => Self::HexOrMot,
+        }
+    }
+}
+
+impl From<crate::core::format::HexFormat> for OpenedDocumentFormat {
+    fn from(value: crate::core::format::HexFormat) -> Self {
+        match value {
+            crate::core::format::HexFormat::IntelHex => Self::IntelHex,
+            crate::core::format::HexFormat::MotorolaS19 => Self::MotorolaSrecS19,
+            crate::core::format::HexFormat::MotorolaS28 => Self::MotorolaSrecS28,
+            crate::core::format::HexFormat::MotorolaS37 => Self::MotorolaSrecS37,
+        }
+    }
+}
+
+/// Typed errors returned by [`DocumentService`] operations.
+#[derive(Debug)]
+pub enum DocumentServiceError {
+    Io(std::io::Error),
+    ReadOnly,
+    Base64Parse(crate::core::format::Base64ImportError),
+    HexImportParse(crate::core::format::HexImportError),
+    TaskJoin(String),
+}
+
+impl std::fmt::Display for DocumentServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for DocumentServiceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Base64Parse(err) => Some(err),
+            Self::HexImportParse(err) => Some(err),
+            Self::ReadOnly | Self::TaskJoin(_) => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for DocumentServiceError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<tokio::task::JoinError> for DocumentServiceError {
+    fn from(value: tokio::task::JoinError) -> Self {
+        Self::TaskJoin(value.to_string())
+    }
+}
+
 /// Result of opening or importing a document through DocumentService.
 pub struct OpenedDocument {
     pub document: Arc<RwLock<Document>>,
     pub detected_format: FileFormat,
-    pub format_label: &'static str,
+    pub format: OpenedDocumentFormat,
     pub address_gaps_count: usize,
 }
 
@@ -158,26 +233,20 @@ impl DocumentService {
     /// If the file is already in the cache, it returns the cached document.
     /// Otherwise, it reads the file from disk, adds it to the cache, and returns it.
     /// This operation is thread-safe.
-    pub async fn open_file(&self, path: PathBuf) -> anyhow::Result<Arc<RwLock<Document>>> {
+    pub async fn open_file(&self, path: PathBuf) -> Result<Arc<RwLock<Document>>, DocumentServiceError> {
         let opened = self.open_or_import_file(path, None).await?;
         Ok(opened.document)
     }
 
     /// Opens or imports a file asynchronously according to optional format instructions.
     /// Caches the resulting document in `documents`.
-    pub async fn open_or_import_file(&self, path: PathBuf, format_hint: Option<FileFormat>) -> anyhow::Result<OpenedDocument> {
+    pub async fn open_or_import_file(&self, path: PathBuf, format_hint: Option<FileFormat>) -> Result<OpenedDocument, DocumentServiceError> {
         let path = path.canonicalize().unwrap_or(path);
 
         if let Some(document) = self.documents.read().expect("documents read lock").get(&path) {
             let doc_read = document.read().expect("document read lock");
             let detected_format = doc_read.format;
-            let format_label = match detected_format {
-                FileFormat::Base64 => "Base64",
-                FileFormat::IntelHex => "Intel HEX",
-                FileFormat::MotorolaSrec => "Motorola S-Record",
-                FileFormat::HexOrMot => "Intel HEX or Motorola S-Record",
-                FileFormat::Binary => "Binary",
-            };
+            let format = OpenedDocumentFormat::from(detected_format);
             let address_gaps_count = if doc_read.address_map.has_gaps() {
                 doc_read.address_map.segments.len()
             } else {
@@ -186,7 +255,7 @@ impl DocumentService {
             return Ok(OpenedDocument {
                 document: document.clone(),
                 detected_format,
-                format_label,
+                format,
                 address_gaps_count,
             });
         }
@@ -194,24 +263,24 @@ impl DocumentService {
         let is_import = format_hint.map(|f| f.is_import()).unwrap_or(false);
         let path_clone = path.clone();
 
-        let (doc, detected_format, format_label, address_gaps_count) = if is_import {
-            tokio::task::spawn_blocking(move || -> anyhow::Result<(Document, FileFormat, &'static str, usize)> {
+        let (doc, detected_format, format, address_gaps_count) = if is_import {
+            tokio::task::spawn_blocking(move || -> Result<(Document, FileFormat, OpenedDocumentFormat, usize), DocumentServiceError> {
                 let content = std::fs::read_to_string(&path_clone)?;
                 if format_hint == Some(FileFormat::Base64) {
-                    let data = crate::core::format::parse_base64(&content).map_err(|e| anyhow::anyhow!("Failed to parse Base64 file: {e}"))?;
+                    let data = crate::core::format::parse_base64(&content).map_err(DocumentServiceError::Base64Parse)?;
                     let buffer = Buffer::new(data);
                     let doc = Document::new_read_only(path_clone, buffer).with_format(FileFormat::Base64);
-                    Ok((doc, FileFormat::Base64, "Base64", 0))
+                    Ok((doc, FileFormat::Base64, OpenedDocumentFormat::Base64, 0))
                 } else {
                     let parse_result = match format_hint {
                         Some(FileFormat::IntelHex) => crate::core::format::parse_intel_hex(&content),
                         Some(FileFormat::MotorolaSrec) => crate::core::format::parse_motorola_srec(&content),
                         _ => crate::core::format::parse_hex_or_mot(&content),
                     }
-                    .map_err(|e| anyhow::anyhow!("Failed to parse hex/mot file: {e}"))?;
+                    .map_err(DocumentServiceError::HexImportParse)?;
 
-                    let format = FileFormat::from(parse_result.format);
-                    let format_label = parse_result.format.label();
+                    let file_format = FileFormat::from(parse_result.format);
+                    let opened_format = OpenedDocumentFormat::from(parse_result.format);
                     let gaps = if parse_result.address_map.has_gaps() {
                         parse_result.address_map.segments.len()
                     } else {
@@ -220,13 +289,13 @@ impl DocumentService {
                     let buffer = Buffer::new(parse_result.data);
                     let doc = Document::new_read_only(path_clone, buffer)
                         .with_address_map(parse_result.address_map)
-                        .with_format(format);
-                    Ok((doc, format, format_label, gaps))
+                        .with_format(file_format);
+                    Ok((doc, file_format, opened_format, gaps))
                 }
             })
             .await??
         } else {
-            tokio::task::spawn_blocking(move || -> anyhow::Result<(Document, FileFormat, &'static str, usize)> {
+            tokio::task::spawn_blocking(move || -> Result<(Document, FileFormat, OpenedDocumentFormat, usize), DocumentServiceError> {
                 let file = std::fs::File::open(&path_clone)?;
                 let buffer = if file.metadata()?.len() == 0 {
                     Buffer::empty()
@@ -239,7 +308,7 @@ impl DocumentService {
                 };
                 let mut doc = Document::new_read_only(path_clone, buffer);
                 doc.format = FileFormat::Binary;
-                Ok((doc, FileFormat::Binary, "Binary", 0))
+                Ok((doc, FileFormat::Binary, OpenedDocumentFormat::Binary, 0))
             })
             .await??
         };
@@ -251,7 +320,7 @@ impl DocumentService {
             return Ok(OpenedDocument {
                 document: existing.clone(),
                 detected_format,
-                format_label,
+                format,
                 address_gaps_count,
             });
         }
@@ -260,7 +329,7 @@ impl DocumentService {
         Ok(OpenedDocument {
             document: new_document,
             detected_format,
-            format_label,
+            format,
             address_gaps_count,
         })
     }
@@ -275,11 +344,11 @@ impl DocumentService {
 
     /// Writes the current document snapshot to its path on a background
     /// executor. The document lock is released before any filesystem await.
-    pub fn save_document(&self, document: Arc<RwLock<Document>>, cx: &App) -> Task<anyhow::Result<()>> {
+    pub fn save_document(&self, document: Arc<RwLock<Document>>, cx: &App) -> Task<Result<(), DocumentServiceError>> {
         let (path, buffer, address_map, format) = {
             let document = document.read().expect("document read lock");
             if document.is_read_only() {
-                return cx.background_executor().spawn(async { Err(anyhow::anyhow!("document is read-only")) });
+                return cx.background_executor().spawn(async { Err(DocumentServiceError::ReadOnly) });
             }
             (
                 document.path().to_path_buf(),
@@ -297,7 +366,7 @@ impl DocumentService {
 
     /// Writes a document snapshot to an explicit path on a background
     /// executor. This is used by Save As workflows.
-    pub fn save_document_to_path(&self, document: Arc<RwLock<Document>>, path: PathBuf, cx: &App) -> Task<anyhow::Result<()>> {
+    pub fn save_document_to_path(&self, document: Arc<RwLock<Document>>, path: PathBuf, cx: &App) -> Task<Result<(), DocumentServiceError>> {
         let (buffer, address_map, format) = {
             let document = document.read().expect("document read lock");
             let target_format = determine_export_format(&path, document.format);
@@ -317,7 +386,7 @@ impl DocumentService {
         path: PathBuf,
         export_fn: fn(&[u8], &AddressMap) -> Vec<u8>,
         cx: &App,
-    ) -> Task<anyhow::Result<()>> {
+    ) -> Task<Result<(), DocumentServiceError>> {
         let (contents, address_map) = {
             let doc = document.read().expect("document read lock");
             (doc.buffer.data().to_vec(), doc.address_map.clone())

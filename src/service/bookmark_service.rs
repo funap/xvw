@@ -1,20 +1,54 @@
-use crate::core::bookmark::{BookmarkFile, BookmarkItem};
+use crate::core::bookmark::{BookmarkFile, BookmarkItem, BookmarkYamlError};
 use std::fs;
 use std::path::Path;
+
+/// Typed errors returned by [`BookmarkService`] file I/O and YAML operations.
+#[derive(Debug)]
+pub enum BookmarkServiceError {
+    Io(std::io::Error),
+    Yaml(BookmarkYamlError),
+}
+
+impl std::fmt::Display for BookmarkServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for BookmarkServiceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Yaml(err) => Some(err),
+        }
+    }
+}
+
+impl From<std::io::Error> for BookmarkServiceError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<BookmarkYamlError> for BookmarkServiceError {
+    fn from(value: BookmarkYamlError) -> Self {
+        Self::Yaml(value)
+    }
+}
 
 /// Service for bookmark persistence and file I/O operations.
 pub struct BookmarkService;
 
 impl BookmarkService {
     /// Saves bookmarks to a YAML file on disk.
-    pub fn export_to_file(path: &Path, bookmarks: &[BookmarkItem], doc_path: Option<&Path>) -> anyhow::Result<()> {
+    pub fn export_to_file(path: &Path, bookmarks: &[BookmarkItem], doc_path: Option<&Path>) -> Result<(), BookmarkServiceError> {
         let yaml = BookmarkFile::to_yaml(bookmarks, doc_path)?;
         fs::write(path, yaml)?;
         Ok(())
     }
 
     /// Loads bookmarks from a YAML file on disk.
-    pub fn import_from_file(path: &Path) -> anyhow::Result<Vec<BookmarkItem>> {
+    pub fn import_from_file(path: &Path) -> Result<Vec<BookmarkItem>, BookmarkServiceError> {
         let content = fs::read_to_string(path)?;
         Ok(BookmarkFile::from_yaml(&content)?)
     }

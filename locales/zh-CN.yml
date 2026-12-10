@@ -201,3 +201,36 @@ errors:
     unresolved_type: "无法在作用域 '%{scope}' 中解析类型 '%{raw}'"
     extend_target_not_message: "extend 目标 '%{raw}' 不是 message"
     invalid_map_key_type: "字段 '%{field}' 中的 map 键类型 '%{key}' 无效"
+  bookmark:
+    yaml_parse: "无效的书签 YAML：%{detail}"
+    yaml_serialize: "序列化书签失败：%{detail}"
+  document:
+    read_only: "文档为只读模式"
+    base64_parse: "解析 Base64 文件失败：%{detail}"
+    hex_import_parse: "解析 Intel HEX / S-Record 文件失败：%{detail}"
+    task_join: "后台文件任务失败：%{detail}"
+  diff:
+    open_file: "无法打开 '%{path}'：%{detail}"
+    read_metadata: "无法读取 '%{path}' 的元数据：%{detail}"
+    is_directory: "'%{path}' 是目录，需要文件"
+    memory_map: "无法内存映射 '%{path}'：%{detail}"
+    create_output_dir: "无法创建输出目录 '%{path}'：%{detail}"
+    create_output_file: "无法创建 '%{path}'：%{detail}"
+    write_report: "无法将 HTML 报告写入 '%{path}'：%{detail}"
+    flush_report: "无法刷新输出到 '%{path}' 的 HTML 报告：%{detail}"
+  scratch:
+    config_dir_not_found: "无法确定应用程序配置目录"
+    no_parent_directory: "目标路径没有父目录"
+
+formats:
+  binary: "二进制"
+  base64: "Base64"
+  intel_hex: "Intel HEX"
+  motorola_srec: "Motorola S-Record"
+  motorola_srec_s19: "Motorola S-Record (S19)"
+  motorola_srec_s28: "Motorola S-Record (S28)"
+  motorola_srec_s37: "Motorola S-Record (S37)"
+  hex_or_mot: "Intel HEX 或 Motorola S-Record"
+
+scratchpad:
+  default_title: "草稿本 %{id}"

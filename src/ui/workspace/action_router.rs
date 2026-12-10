@@ -1151,8 +1151,9 @@ impl Workspace {
 
         // Persist initial scratch file immediately so it appears on disk and in menus
         if let Err(e) = ScratchService::save_scratch_atomic(&path, &content) {
-            eprintln!("Failed to save initial scratchpad to {}: {}", path.display(), e);
-            window.push_notification(crate::ui::notification::error(format!("Failed to create scratchpad: {e}")), cx);
+            let detail = crate::ui::i18n::errors::format_scratch_service_error(&e);
+            eprintln!("Failed to save initial scratchpad to {}: {}", path.display(), detail);
+            window.push_notification(crate::ui::notification::error(format!("Failed to create scratchpad: {detail}")), cx);
         }
 
         self.scratchpad_panel.update(cx, |sp, cx| {
@@ -1318,10 +1319,11 @@ impl Workspace {
                                 .ok();
                         }
                         Err(e) => {
+                            let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                             window
                                 .update(|window, cx| {
                                     window.push_notification(
-                                        crate::ui::notification::error(format!("Failed to open target file {}: {}", target_path_clone.display(), e)),
+                                        crate::ui::notification::error(format!("Failed to open target file {}: {}", target_path_clone.display(), detail)),
                                         cx,
                                     );
                                 })
