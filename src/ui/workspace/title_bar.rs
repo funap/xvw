@@ -248,7 +248,7 @@ impl AppMenuBar {
             let menus = crate::ui::menus::application_menus()
                 .iter()
                 .enumerate()
-                .map(|(ix, menu_def)| AppMenu::new(ix, menu_def.name.into(), workspace.clone(), menu_bar.clone(), window, cx))
+                .map(|(ix, menu_def)| AppMenu::new(ix, menu_def.name.clone(), workspace.clone(), menu_bar.clone(), window, cx))
                 .collect();
             Self { menus, selected_ix: None }
         })

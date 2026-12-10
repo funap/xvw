@@ -421,7 +421,7 @@ impl Render for StatusBar {
             .gap_2()
             .text_xs()
             .when(!unsaved_summary_parts.is_empty(), |el| {
-                let next_shortcut = crate::ui::menus::shortcut_for_label("Go", "Next Unsaved Change").unwrap_or("Alt+F5");
+                let next_shortcut = crate::ui::menus::shortcut_for_action::<NextUnsavedChange>().unwrap_or("Alt+F5");
                 let tooltip_text: SharedString = format!(
                     "Unsaved changes ({} modified, {} inserted, {} deleted). Click for next change ({next_shortcut}), right-click for options",
                     unsaved_summary.modified_bytes, unsaved_summary.inserted_bytes, unsaved_summary.deleted_bytes

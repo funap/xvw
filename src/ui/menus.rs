@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::sync::{Arc, Mutex};
 
 use crate::core::encoding::Encoding;
@@ -70,6 +71,7 @@ pub enum MenuItemDef {
     Action {
         label: SharedString,
         action: Arc<dyn Fn() -> Box<dyn Action> + Send + Sync>,
+        action_type: TypeId,
         is_enabled: Option<fn(&MenuEditorState) -> bool>,
         is_checked: Option<StatePredicate>,
         os_action: Option<OsAction>,
@@ -90,6 +92,7 @@ impl MenuItemDef {
         Self::Action {
             label: label.into(),
             action: Arc::new(move || Box::new(action.clone())),
+            action_type: TypeId::of::<A>(),
             is_enabled: None,
             is_checked: None,
             os_action: None,
@@ -104,6 +107,7 @@ impl MenuItemDef {
         Self::Action {
             label: label.into(),
             action: Arc::new(move || Box::new(action.clone())),
+            action_type: TypeId::of::<A>(),
             is_enabled: Some(is_enabled),
             is_checked: None,
             os_action: None,
@@ -118,6 +122,7 @@ impl MenuItemDef {
         Self::Action {
             label: label.into(),
             action: Arc::new(move || Box::new(action.clone())),
+            action_type: TypeId::of::<A>(),
             is_enabled: None,
             is_checked: Some(Arc::new(is_checked)),
             os_action: None,
@@ -132,6 +137,7 @@ impl MenuItemDef {
         Self::Action {
             label: label.into(),
             action: Arc::new(move || Box::new(action.clone())),
+            action_type: TypeId::of::<A>(),
             is_enabled: Some(is_enabled),
             is_checked: Some(Arc::new(is_checked)),
             os_action: None,
@@ -147,6 +153,7 @@ impl MenuItemDef {
         Self::Action {
             label: label.into(),
             action: Arc::new(move || Box::new(action.clone())),
+            action_type: TypeId::of::<A>(),
             is_enabled: Some(is_enabled),
             is_checked: None,
             os_action: Some(os_action),
@@ -173,6 +180,7 @@ impl MenuItemDef {
                 is_enabled,
                 is_checked,
                 os_action,
+                ..
             } => MenuItem::Action {
                 name: label.clone(),
                 action: (action)(),
@@ -227,14 +235,14 @@ impl MenuItemDef {
 
 #[derive(Clone)]
 pub struct MenuDef {
-    pub name: &'static str,
+    pub name: SharedString,
     pub items: Vec<MenuItemDef>,
 }
 
 impl MenuDef {
     pub fn to_gpui_menu(&self, state: &MenuEditorState) -> Menu {
         Menu {
-            name: self.name.into(),
+            name: self.name.clone(),
             items: self.items.iter().map(|item| item.to_gpui_menu_item(state)).collect(),
             disabled: false,
         }
@@ -265,199 +273,111 @@ impl PaletteCommand {
     }
 }
 
-pub(crate) fn shortcut_for_label(category: &str, label: &str) -> Option<&'static str> {
-    #[cfg(target_os = "macos")]
-    {
-        match (category, label) {
-            ("File", "New File...") => Some("⌘N"),
-            ("File", "Open File...") => Some("⌘O"),
-            ("File", "Quick Open...") => Some("⌘P"),
-            ("File", "Open Folder...") => Some("⇧⌘O"),
-            ("File", "Save") => Some("⌘S"),
-            ("File", "Save As...") => Some("⇧⌘S"),
-            ("File", "Close Tab") => Some("⌘W"),
-            ("File", "Settings...") => Some("⌘,"),
-            ("File", "Quit") => Some("⌘Q"),
-            ("Edit", "Undo") => Some("⌘Z"),
-            ("Edit", "Redo") => Some("⇧⌘Z"),
-            ("Edit", "Cut") => Some("⌘X"),
-            ("Edit", "Copy") => Some("⌘C"),
-            ("Edit", "Paste") => Some("⌘V"),
-            ("Edit", "as Hex Dump") | ("Edit > Copy As", "as Hex Dump") => Some("⇧⌘C"),
-            ("Edit", "Select All") => Some("⌘A"),
-            ("Edit", "Find") => Some("⌘F"),
-            ("Edit", "Replace...") => Some("⌥⌘F"),
-            ("Edit", "Find in File (Scan All)") => Some("⇧⌘F"),
-            ("Edit", "Find Next") | ("Go", "Find Next") => Some("⌘G"),
-            ("Edit", "Find Previous") | ("Go", "Find Previous") => Some("⇧⌘G"),
-            ("Edit", "Toggle Insert Mode") => Some("⌥⌘I"),
-            ("Edit", "Unfold at Cursor")
-            | ("Edit", "Unfold Bookmark at Cursor")
-            | ("Go", "Unfold Bookmark at Cursor")
-            | ("Go > Bookmark Visibility", "Unfold Bookmark at Cursor")
-            | ("Edit > Bookmark Visibility", "Unfold Bookmark at Cursor") => Some("⇧⌘]"),
-            ("View", "Toggle Left Panel") => Some("⌘B"),
-            ("View", "Toggle Right Panel (Scratchpad)") => Some("⌥⌘B"),
-            ("View", "Focus Active Editor") => Some("Esc"),
-            ("View", "Command Palette...") => Some("⇧⌘P"),
-            ("View", "Search") => Some("⇧⌘F"),
-            ("View", "Zoom In") => Some("⌘+"),
-            ("View", "Zoom Out") => Some("⌘-"),
-            ("View", "Reset Zoom") => Some("⌘0"),
-            ("View", "Break Line")
-            | ("View", "Add Line Break")
-            | ("Edit", "Break Line")
-            | ("Edit", "Add Line Break")
-            | ("Edit > Custom Line Breaks", "Add Line Break")
-            | ("View > Custom Line Breaks", "Break Line")
-            | ("View > Custom Line Breaks", "Add Line Break") => Some("Enter"),
-            ("View", "Join Lines")
-            | ("View", "Join Line")
-            | ("Edit", "Join Lines")
-            | ("Edit", "Join Line")
-            | ("Edit > Custom Line Breaks", "Join Line")
-            | ("View > Custom Line Breaks", "Join Line")
-            | ("View > Custom Line Breaks", "Join Lines") => Some("⌘J"),
-            ("View", "Reset Custom Breaks")
-            | ("View", "Clear All Line Breaks")
-            | ("Edit", "Reset Custom Breaks")
-            | ("Edit", "Clear All Line Breaks")
-            | ("Edit > Custom Line Breaks", "Clear All Line Breaks")
-            | ("View > Custom Line Breaks", "Reset Custom Breaks")
-            | ("View > Custom Line Breaks", "Clear All Line Breaks") => Some("⇧⌘Backspace"),
-            ("View", "Reset Breaks in Selection")
-            | ("Edit", "Reset Breaks in Selection")
-            | ("Edit > Custom Line Breaks", "Reset Breaks in Selection")
-            | ("View > Custom Line Breaks", "Reset Breaks in Selection") => Some("⇧Enter"),
-            ("Go", "Go to Address...") => Some("⌘L"),
-            ("Go", "Navigate Back") => Some("⌃-"),
-            ("Go", "Navigate Forward") => Some("⌃⇧-"),
-            ("Go", "Go to Beginning") | ("Go", "Beginning of File") => Some("⌘Home"),
-            ("Go", "Go to End") | ("Go", "End of File") => Some("⌘End"),
-            ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
-            ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
-            ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("⇧F3"),
-            ("Go", "Next Unsaved Change") => Some("⌥F5"),
-            ("Go", "Previous Unsaved Change") => Some("⇧⌥F5"),
-            ("Analysis", "Load Definition...") => Some("⇧⌘K"),
-            ("Analysis", "Toggle Inline Structure View") => Some("⇧⌘V"),
-            ("Analysis", "Compare Open Files...") => Some("⌥⌘D"),
-            ("Scratch", "Toggle Scratchpad Panel") => Some("⌥⌘B"),
-            ("Scratch", "New Scratchpad") => Some("⇧⌘N"),
-            ("Scratch", "Switch Note Palette...") => Some("⌘P"),
-            ("Scratch", "Toggle View Mode") => Some("⌘E"),
-            ("Scratch", "as Offset") => Some("⌥⌘O"),
-            ("Scratch", "as Hex Bytes") => Some("⌥⌘H"),
-            ("Scratch", "as Text / String") => Some("⌥⌘T"),
-            ("Window", "Split Right") => Some("⌘\\"),
-            ("Window", "Split Down") => Some("⇧⌘D"),
-            ("Window", "Next Tab") => Some("⌃Tab"),
-            ("Window", "Previous Tab") => Some("⌃⇧Tab"),
-            _ => None,
-        }
+/// Returns the platform-specific display shortcut string for an action type.
+pub(crate) fn shortcut_for_action<A: Action + 'static>() -> Option<&'static str> {
+    shortcut_for_action_type(TypeId::of::<A>())
+}
+
+/// Returns the platform-specific display shortcut string for a runtime action `TypeId`.
+pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> {
+    use crate::actions::*;
+
+    macro_rules! map_shortcuts {
+        ($($action:ty => ($mac:expr, $other:expr)),* $(,)?) => {
+            $(
+                if type_id == TypeId::of::<$action>() {
+                    #[cfg(target_os = "macos")]
+                    {
+                        return Some($mac);
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        return Some($other);
+                    }
+                }
+            )*
+        };
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        match (category, label) {
-            ("File", "New File...") => Some("Ctrl+N"),
-            ("File", "Open File...") => Some("Ctrl+O"),
-            ("File", "Quick Open...") => Some("Ctrl+P"),
-            ("File", "Open Folder...") => Some("Ctrl+Shift+O"),
-            ("File", "Save") => Some("Ctrl+S"),
-            ("File", "Save As...") => Some("Ctrl+Shift+S"),
-            ("File", "Close Tab") => Some("Ctrl+W"),
-            ("File", "Settings...") => Some("Ctrl+,"),
-            ("File", "Quit") => Some("Ctrl+Q"),
-            ("Edit", "Undo") => Some("Ctrl+Z"),
-            ("Edit", "Redo") => Some("Ctrl+Shift+Z"),
-            ("Edit", "Cut") => Some("Ctrl+X"),
-            ("Edit", "Copy") => Some("Ctrl+C"),
-            ("Edit", "Paste") => Some("Ctrl+V"),
-            ("Edit", "as Hex Dump") | ("Edit > Copy As", "as Hex Dump") => Some("Ctrl+Shift+C"),
-            ("Edit", "Select All") => Some("Ctrl+A"),
-            ("Edit", "Find") => Some("Ctrl+F"),
-            ("Edit", "Replace...") => Some("Ctrl+H"),
-            ("Edit", "Find in File (Scan All)") => Some("Ctrl+Shift+F"),
-            ("Edit", "Find Next") | ("Go", "Find Next") => Some("F3"),
-            ("Edit", "Find Previous") | ("Go", "Find Previous") => Some("Shift+F3"),
-            ("Edit", "Toggle Insert Mode") => Some("Insert"),
-            ("Edit", "Unfold at Cursor")
-            | ("Edit", "Unfold Bookmark at Cursor")
-            | ("Go", "Unfold Bookmark at Cursor")
-            | ("Go > Bookmark Visibility", "Unfold Bookmark at Cursor")
-            | ("Edit > Bookmark Visibility", "Unfold Bookmark at Cursor") => Some("Ctrl+Shift+]"),
-            ("View", "Toggle Left Panel") => Some("Ctrl+B"),
-            ("View", "Toggle Right Panel (Scratchpad)") => Some("Alt+Ctrl+B"),
-            ("View", "Focus Active Editor") => Some("Esc"),
-            ("View", "Command Palette...") => Some("Ctrl+Shift+P"),
-            ("View", "Search") => Some("Ctrl+Shift+F"),
-            ("View", "Zoom In") => Some("Ctrl++"),
-            ("View", "Zoom Out") => Some("Ctrl+-"),
-            ("View", "Reset Zoom") => Some("Ctrl+0"),
-            ("View", "Break Line")
-            | ("View", "Add Line Break")
-            | ("Edit", "Break Line")
-            | ("Edit", "Add Line Break")
-            | ("Edit > Custom Line Breaks", "Add Line Break")
-            | ("View > Custom Line Breaks", "Break Line")
-            | ("View > Custom Line Breaks", "Add Line Break") => Some("Enter"),
-            ("View", "Join Lines")
-            | ("View", "Join Line")
-            | ("Edit", "Join Lines")
-            | ("Edit", "Join Line")
-            | ("Edit > Custom Line Breaks", "Join Line")
-            | ("View > Custom Line Breaks", "Join Line")
-            | ("View > Custom Line Breaks", "Join Lines") => Some("Ctrl+J"),
-            ("View", "Reset Custom Breaks")
-            | ("View", "Clear All Line Breaks")
-            | ("Edit", "Reset Custom Breaks")
-            | ("Edit", "Clear All Line Breaks")
-            | ("Edit > Custom Line Breaks", "Clear All Line Breaks")
-            | ("View > Custom Line Breaks", "Reset Custom Breaks")
-            | ("View > Custom Line Breaks", "Clear All Line Breaks") => Some("Ctrl+Shift+Backspace"),
-            ("View", "Reset Breaks in Selection")
-            | ("Edit", "Reset Breaks in Selection")
-            | ("Edit > Custom Line Breaks", "Reset Breaks in Selection")
-            | ("View > Custom Line Breaks", "Reset Breaks in Selection") => Some("Shift+Enter"),
-            ("Go", "Go to Address...") => Some("Ctrl+L"),
-            ("Go", "Navigate Back") => Some("Alt+Left"),
-            ("Go", "Navigate Forward") => Some("Alt+Right"),
-            ("Go", "Go to Beginning") | ("Go", "Beginning of File") => Some("Ctrl+Home"),
-            ("Go", "Go to End") | ("Go", "End of File") => Some("Ctrl+End"),
-            ("Go", "Switch Hex / ASCII Column") => Some("Tab"),
-            ("Go", "Next Difference") | ("Analysis", "Next Difference") => Some("F3"),
-            ("Go", "Previous Difference") | ("Analysis", "Previous Difference") => Some("Shift+F3"),
-            ("Go", "Next Unsaved Change") => Some("Alt+F5"),
-            ("Go", "Previous Unsaved Change") => Some("Shift+Alt+F5"),
-            ("Analysis", "Load Definition...") => Some("Ctrl+Shift+K"),
-            ("Analysis", "Toggle Inline Structure View") => Some("Ctrl+Shift+V"),
-            ("Analysis", "Compare Open Files...") => Some("Alt+Ctrl+D"),
-            ("Scratch", "Toggle Scratchpad Panel") => Some("Alt+Ctrl+B"),
-            ("Scratch", "New Scratchpad") => Some("Ctrl+Shift+N"),
-            ("Scratch", "Switch Note Palette...") => Some("Ctrl+P"),
-            ("Scratch", "Toggle View Mode") => Some("Ctrl+E"),
-            ("Scratch", "as Offset") => Some("Alt+Ctrl+O"),
-            ("Scratch", "as Hex Bytes") => Some("Alt+Ctrl+H"),
-            ("Scratch", "as Text / String") => Some("Alt+Ctrl+T"),
-            ("Window", "Split Right") => Some("Ctrl+\\"),
-            ("Window", "Split Down") => Some("Ctrl+Shift+D"),
-            ("Window", "Next Tab") => Some("Ctrl+Tab"),
-            ("Window", "Previous Tab") => Some("Ctrl+Shift+Tab"),
-            _ => None,
-        }
-    }
+
+    map_shortcuts!(
+        NewFile => ("⌘N", "Ctrl+N"),
+        OpenFileDialog => ("⌘O", "Ctrl+O"),
+        QuickOpen => ("⌘P", "Ctrl+P"),
+        OpenFolder => ("⇧⌘O", "Ctrl+Shift+O"),
+        Save => ("⌘S", "Ctrl+S"),
+        SaveAs => ("⇧⌘S", "Ctrl+Shift+S"),
+        CloseActivePanel => ("⌘W", "Ctrl+W"),
+        OpenSettings => ("⌘,", "Ctrl+,"),
+        Quit => ("⌘Q", "Ctrl+Q"),
+        Undo => ("⌘Z", "Ctrl+Z"),
+        Redo => ("⇧⌘Z", "Ctrl+Shift+Z"),
+        Cut => ("⌘X", "Ctrl+X"),
+        Copy => ("⌘C", "Ctrl+C"),
+        Paste => ("⌘V", "Ctrl+V"),
+        CopyAsHexDump => ("⇧⌘C", "Ctrl+Shift+C"),
+        SelectAll => ("⌘A", "Ctrl+A"),
+        ToggleSearch => ("⌘F", "Ctrl+F"),
+        ToggleReplace => ("⌥⌘F", "Ctrl+H"),
+        ToggleSearchPanel => ("⇧⌘F", "Ctrl+Shift+F"),
+        ShowSearchTab => ("⇧⌘F", "Ctrl+Shift+F"),
+        SearchNext => ("⌘G", "F3"),
+        SearchPrev => ("⇧⌘G", "Shift+F3"),
+        ToggleInsertMode => ("⌥⌘I", "Insert"),
+        UnfoldBookmarkAtCursor => ("⇧⌘]", "Ctrl+Shift+]"),
+        ToggleLeftPanel => ("⌘B", "Ctrl+B"),
+        ToggleRightPanel => ("⌥⌘B", "Alt+Ctrl+B"),
+        FocusHexView => ("Esc", "Esc"),
+        CommandPalette => ("⇧⌘P", "Ctrl+Shift+P"),
+        ZoomIn => ("⌘+", "Ctrl++"),
+        ZoomOut => ("⌘-", "Ctrl+-"),
+        ResetZoom => ("⌘0", "Ctrl+0"),
+        AddCustomBreak => ("Enter", "Enter"),
+        JoinLine => ("⌘J", "Ctrl+J"),
+        ClearAllCustomBreaks => ("⇧⌘Backspace", "Ctrl+Shift+Backspace"),
+        RemoveCustomBreaksInRange => ("⇧Enter", "Shift+Enter"),
+        ToggleGoToAddress => ("⌘L", "Ctrl+L"),
+        NavigateBack => ("⌃-", "Alt+Left"),
+        NavigateForward => ("⌃⇧-", "Alt+Right"),
+        GoToBeginning => ("⌘Home", "Ctrl+Home"),
+        GoToEnd => ("⌘End", "Ctrl+End"),
+        ToggleEditColumn => ("Tab", "Tab"),
+        NextDifference => ("F3", "F3"),
+        PrevDifference => ("⇧F3", "Shift+F3"),
+        NextUnsavedChange => ("⌥F5", "Alt+F5"),
+        PrevUnsavedChange => ("⇧⌥F5", "Shift+Alt+F5"),
+        LoadStructureDefinition => ("⇧⌘K", "Ctrl+Shift+K"),
+        ToggleInlineStructureView => ("⇧⌘V", "Ctrl+Shift+V"),
+        CompareOpenFiles => ("⌥⌘D", "Alt+Ctrl+D"),
+        NewScratchpad => ("⇧⌘N", "Ctrl+Shift+N"),
+        ToggleScratchpadMode => ("⌘E", "Ctrl+E"),
+        InsertActiveOffsetOnly => ("⌥⌘O", "Alt+Ctrl+O"),
+        InsertActiveHexBytes => ("⌥⌘H", "Alt+Ctrl+H"),
+        InsertActiveText => ("⌥⌘T", "Alt+Ctrl+T"),
+        SplitRight => ("⌘\\", "Ctrl+\\"),
+        SplitDown => ("⇧⌘D", "Ctrl+Shift+D"),
+        ActivateNextTab => ("⌃Tab", "Ctrl+Tab"),
+        ActivatePreviousTab => ("⌃⇧Tab", "Ctrl+Shift+Tab"),
+    );
+
+    None
 }
 
 fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], out: &mut Vec<PaletteCommand>) {
     for item in items {
         match item {
-            MenuItemDef::Action { label, action, is_enabled, .. } => {
+            MenuItemDef::Action {
+                label,
+                action,
+                action_type,
+                is_enabled,
+                ..
+            } => {
                 let full_title = if prefix_path.is_empty() {
                     format!("{category}: {label}")
                 } else {
                     format!("{category}: {prefix_path} > {label}")
                 };
-                let shortcut = shortcut_for_label(category, label.as_ref()).map(SharedString::from);
+                let shortcut = shortcut_for_action_type(*action_type).map(SharedString::from);
                 out.push(PaletteCommand {
                     category: SharedString::from(category.to_string()),
                     label: label.clone(),
@@ -484,7 +404,7 @@ fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], 
 pub fn collect_palette_commands(menus: &[MenuDef]) -> Vec<PaletteCommand> {
     let mut commands = Vec::new();
     for menu in menus {
-        collect_items_into(menu.name, "", &menu.items, &mut commands);
+        collect_items_into(menu.name.as_ref(), "", &menu.items, &mut commands);
     }
     commands
 }
@@ -504,7 +424,7 @@ pub fn application_menus() -> Vec<MenuDef> {
 
 fn build_macos_app_menu() -> MenuDef {
     MenuDef {
-        name: "xvw",
+        name: "xvw".into(),
         items: vec![
             MenuItemDef::action("About xvw", crate::actions::OpenAbout),
             MenuItemDef::separator(),
@@ -550,7 +470,7 @@ pub fn update_application_menus(cx: &gpui_kit::App) {
 
 fn build_file_menu() -> MenuDef {
     MenuDef {
-        name: "File",
+        name: "File".into(),
         items: vec![
             MenuItemDef::action("New File...", crate::actions::NewFile),
             MenuItemDef::action("Open File...", crate::actions::OpenFileDialog),
@@ -604,7 +524,7 @@ fn build_file_menu() -> MenuDef {
 
 fn build_edit_menu() -> MenuDef {
     MenuDef {
-        name: "Edit",
+        name: "Edit".into(),
         items: vec![
             MenuItemDef::action_with_condition_and_os_action("Undo", crate::actions::Undo, |s| s.can_undo, OsAction::Undo),
             MenuItemDef::action_with_condition_and_os_action("Redo", crate::actions::Redo, |s| s.can_redo, OsAction::Redo),
@@ -794,7 +714,7 @@ fn build_view_menu() -> MenuDef {
     }
 
     MenuDef {
-        name: "View",
+        name: "View".into(),
         items: vec![
             MenuItemDef::action("Command Palette...", crate::actions::CommandPalette),
             MenuItemDef::separator(),
@@ -930,7 +850,7 @@ fn build_view_menu() -> MenuDef {
 
 fn build_go_menu() -> MenuDef {
     MenuDef {
-        name: "Go",
+        name: "Go".into(),
         items: vec![
             MenuItemDef::action_with_condition("Go to Address...", crate::actions::ToggleGoToAddress, |s| s.has_document()),
             MenuItemDef::separator(),
@@ -958,7 +878,7 @@ fn build_go_menu() -> MenuDef {
 
 fn build_analysis_menu() -> MenuDef {
     MenuDef {
-        name: "Analysis",
+        name: "Analysis".into(),
         items: vec![
             MenuItemDef::submenu(
                 "Structure",
@@ -1028,7 +948,7 @@ fn build_scratch_menu() -> MenuDef {
     }
 
     MenuDef {
-        name: "Scratch",
+        name: "Scratch".into(),
         items: vec![
             MenuItemDef::action("Toggle Scratchpad Panel", crate::actions::ToggleRightPanel),
             MenuItemDef::separator(),
@@ -1057,7 +977,7 @@ fn build_scratch_menu() -> MenuDef {
 
 fn build_window_menu() -> MenuDef {
     MenuDef {
-        name: "Window",
+        name: "Window".into(),
         items: vec![
             MenuItemDef::action_with_condition("Split Right", crate::actions::SplitRight, |s| s.has_active_tab()),
             MenuItemDef::action_with_condition("Split Down", crate::actions::SplitDown, |s| s.has_active_tab()),
@@ -1070,7 +990,7 @@ fn build_window_menu() -> MenuDef {
 
 fn build_help_menu() -> MenuDef {
     MenuDef {
-        name: "Help",
+        name: "Help".into(),
         items: vec![MenuItemDef::action("About xvw", crate::actions::OpenAbout)],
     }
 }
@@ -1099,7 +1019,7 @@ mod tests {
         let state = MenuEditorState::default();
         for menu in &menus {
             let gpui_menu = menu.to_gpui_menu(&state);
-            assert_eq!(gpui_menu.name.as_ref(), menu.name);
+            assert_eq!(gpui_menu.name, menu.name);
             assert!(!gpui_menu.items.is_empty());
         }
     }
@@ -1588,142 +1508,73 @@ mod tests {
     }
 
     #[test]
-    fn test_shortcut_for_label_alignment() {
-        use super::shortcut_for_label;
+    fn test_shortcut_for_action_alignment() {
+        use super::shortcut_for_action;
+        use crate::actions::*;
 
         // Next Difference and Previous Difference
-        assert_eq!(shortcut_for_label("Go", "Next Difference"), Some("F3"));
-        assert_eq!(shortcut_for_label("Analysis", "Next Difference"), Some("F3"));
+        assert_eq!(shortcut_for_action::<NextDifference>(), Some("F3"));
         #[cfg(target_os = "macos")]
-        {
-            assert_eq!(shortcut_for_label("Go", "Previous Difference"), Some("⇧F3"));
-            assert_eq!(shortcut_for_label("Analysis", "Previous Difference"), Some("⇧F3"));
-        }
+        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("⇧F3"));
         #[cfg(not(target_os = "macos"))]
-        {
-            assert_eq!(shortcut_for_label("Go", "Previous Difference"), Some("Shift+F3"));
-            assert_eq!(shortcut_for_label("Analysis", "Previous Difference"), Some("Shift+F3"));
-        }
+        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("Shift+F3"));
 
         // Find Next / Find Previous
         #[cfg(target_os = "macos")]
         {
-            assert_eq!(shortcut_for_label("Edit", "Find Next"), Some("⌘G"));
-            assert_eq!(shortcut_for_label("Go", "Find Next"), Some("⌘G"));
-            assert_eq!(shortcut_for_label("Edit", "Find Previous"), Some("⇧⌘G"));
-            assert_eq!(shortcut_for_label("Go", "Find Previous"), Some("⇧⌘G"));
+            assert_eq!(shortcut_for_action::<SearchNext>(), Some("⌘G"));
+            assert_eq!(shortcut_for_action::<SearchPrev>(), Some("⇧⌘G"));
         }
         #[cfg(not(target_os = "macos"))]
         {
-            assert_eq!(shortcut_for_label("Edit", "Find Next"), Some("F3"));
-            assert_eq!(shortcut_for_label("Go", "Find Next"), Some("F3"));
-            assert_eq!(shortcut_for_label("Edit", "Find Previous"), Some("Shift+F3"));
-            assert_eq!(shortcut_for_label("Go", "Find Previous"), Some("Shift+F3"));
+            assert_eq!(shortcut_for_action::<SearchNext>(), Some("F3"));
+            assert_eq!(shortcut_for_action::<SearchPrev>(), Some("Shift+F3"));
         }
 
         // Toggle Insert Mode
         #[cfg(target_os = "macos")]
-        assert_eq!(shortcut_for_label("Edit", "Toggle Insert Mode"), Some("⌥⌘I"));
+        assert_eq!(shortcut_for_action::<ToggleInsertMode>(), Some("⌥⌘I"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(shortcut_for_label("Edit", "Toggle Insert Mode"), Some("Insert"));
+        assert_eq!(shortcut_for_action::<ToggleInsertMode>(), Some("Insert"));
 
         // Save As, Settings, Load Definition, Scratchpad shortcuts
         #[cfg(target_os = "macos")]
         {
-            assert_eq!(shortcut_for_label("File", "Save As..."), Some("⇧⌘S"));
-            assert_eq!(shortcut_for_label("File", "Settings..."), Some("⌘,"));
-            assert_eq!(shortcut_for_label("Analysis", "Load Definition..."), Some("⇧⌘K"));
-            assert_eq!(shortcut_for_label("Scratch", "Toggle Scratchpad Panel"), Some("⌥⌘B"));
-            assert_eq!(shortcut_for_label("Scratch", "Switch Note Palette..."), Some("⌘P"));
-            assert_eq!(shortcut_for_label("Scratch", "Toggle View Mode"), Some("⌘E"));
+            assert_eq!(shortcut_for_action::<SaveAs>(), Some("⇧⌘S"));
+            assert_eq!(shortcut_for_action::<OpenSettings>(), Some("⌘,"));
+            assert_eq!(shortcut_for_action::<LoadStructureDefinition>(), Some("⇧⌘K"));
+            assert_eq!(shortcut_for_action::<ToggleRightPanel>(), Some("⌥⌘B"));
+            assert_eq!(shortcut_for_action::<QuickOpen>(), Some("⌘P"));
+            assert_eq!(shortcut_for_action::<ToggleScratchpadMode>(), Some("⌘E"));
+            assert_eq!(shortcut_for_action::<CopyAsHexDump>(), Some("⇧⌘C"));
+            assert_eq!(shortcut_for_action::<GoToBeginning>(), Some("⌘Home"));
+            assert_eq!(shortcut_for_action::<GoToEnd>(), Some("⌘End"));
+            assert_eq!(shortcut_for_action::<UnfoldBookmarkAtCursor>(), Some("⇧⌘]"));
+            assert_eq!(shortcut_for_action::<JoinLine>(), Some("⌘J"));
+            assert_eq!(shortcut_for_action::<ClearAllCustomBreaks>(), Some("⇧⌘Backspace"));
+            assert_eq!(shortcut_for_action::<RemoveCustomBreaksInRange>(), Some("⇧Enter"));
+            assert_eq!(shortcut_for_action::<NextUnsavedChange>(), Some("⌥F5"));
         }
         #[cfg(not(target_os = "macos"))]
         {
-            assert_eq!(shortcut_for_label("File", "Save As..."), Some("Ctrl+Shift+S"));
-            assert_eq!(shortcut_for_label("File", "Settings..."), Some("Ctrl+,"));
-            assert_eq!(shortcut_for_label("Analysis", "Load Definition..."), Some("Ctrl+Shift+K"));
-            assert_eq!(shortcut_for_label("Scratch", "Toggle Scratchpad Panel"), Some("Alt+Ctrl+B"));
-            assert_eq!(shortcut_for_label("Scratch", "Switch Note Palette..."), Some("Ctrl+P"));
-            assert_eq!(shortcut_for_label("Scratch", "Toggle View Mode"), Some("Ctrl+E"));
+            assert_eq!(shortcut_for_action::<SaveAs>(), Some("Ctrl+Shift+S"));
+            assert_eq!(shortcut_for_action::<OpenSettings>(), Some("Ctrl+,"));
+            assert_eq!(shortcut_for_action::<LoadStructureDefinition>(), Some("Ctrl+Shift+K"));
+            assert_eq!(shortcut_for_action::<ToggleRightPanel>(), Some("Alt+Ctrl+B"));
+            assert_eq!(shortcut_for_action::<QuickOpen>(), Some("Ctrl+P"));
+            assert_eq!(shortcut_for_action::<ToggleScratchpadMode>(), Some("Ctrl+E"));
+            assert_eq!(shortcut_for_action::<CopyAsHexDump>(), Some("Ctrl+Shift+C"));
+            assert_eq!(shortcut_for_action::<GoToBeginning>(), Some("Ctrl+Home"));
+            assert_eq!(shortcut_for_action::<GoToEnd>(), Some("Ctrl+End"));
+            assert_eq!(shortcut_for_action::<UnfoldBookmarkAtCursor>(), Some("Ctrl+Shift+]"));
+            assert_eq!(shortcut_for_action::<JoinLine>(), Some("Ctrl+J"));
+            assert_eq!(shortcut_for_action::<ClearAllCustomBreaks>(), Some("Ctrl+Shift+Backspace"));
+            assert_eq!(shortcut_for_action::<RemoveCustomBreaksInRange>(), Some("Shift+Enter"));
+            assert_eq!(shortcut_for_action::<NextUnsavedChange>(), Some("Alt+F5"));
         }
 
-        // Copy as Hex Dump
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(shortcut_for_label("Edit", "as Hex Dump"), Some("⇧⌘C"));
-            assert_eq!(shortcut_for_label("Edit > Copy As", "as Hex Dump"), Some("⇧⌘C"));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert_eq!(shortcut_for_label("Edit", "as Hex Dump"), Some("Ctrl+Shift+C"));
-            assert_eq!(shortcut_for_label("Edit > Copy As", "as Hex Dump"), Some("Ctrl+Shift+C"));
-        }
-
-        // Beginning / End of File
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(shortcut_for_label("Go", "Beginning of File"), Some("⌘Home"));
-            assert_eq!(shortcut_for_label("Go", "Go to Beginning"), Some("⌘Home"));
-            assert_eq!(shortcut_for_label("Go", "End of File"), Some("⌘End"));
-            assert_eq!(shortcut_for_label("Go", "Go to End"), Some("⌘End"));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert_eq!(shortcut_for_label("Go", "Beginning of File"), Some("Ctrl+Home"));
-            assert_eq!(shortcut_for_label("Go", "Go to Beginning"), Some("Ctrl+Home"));
-            assert_eq!(shortcut_for_label("Go", "End of File"), Some("Ctrl+End"));
-            assert_eq!(shortcut_for_label("Go", "Go to End"), Some("Ctrl+End"));
-        }
-
-        // Unfold Bookmark at Cursor
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(shortcut_for_label("Edit", "Unfold at Cursor"), Some("⇧⌘]"));
-            assert_eq!(shortcut_for_label("Edit", "Unfold Bookmark at Cursor"), Some("⇧⌘]"));
-            assert_eq!(shortcut_for_label("Go > Bookmark Visibility", "Unfold Bookmark at Cursor"), Some("⇧⌘]"));
-            assert_eq!(shortcut_for_label("Edit > Bookmark Visibility", "Unfold Bookmark at Cursor"), Some("⇧⌘]"));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert_eq!(shortcut_for_label("Edit", "Unfold at Cursor"), Some("Ctrl+Shift+]"));
-            assert_eq!(shortcut_for_label("Edit", "Unfold Bookmark at Cursor"), Some("Ctrl+Shift+]"));
-            assert_eq!(
-                shortcut_for_label("Go > Bookmark Visibility", "Unfold Bookmark at Cursor"),
-                Some("Ctrl+Shift+]")
-            );
-            assert_eq!(
-                shortcut_for_label("Edit > Bookmark Visibility", "Unfold Bookmark at Cursor"),
-                Some("Ctrl+Shift+]")
-            );
-        }
-
-        // Custom Line Breaks
-        assert_eq!(shortcut_for_label("View", "Break Line"), Some("Enter"));
-        assert_eq!(shortcut_for_label("View", "Add Line Break"), Some("Enter"));
-        assert_eq!(shortcut_for_label("Edit > Custom Line Breaks", "Add Line Break"), Some("Enter"));
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(shortcut_for_label("View", "Join Lines"), Some("⌘J"));
-            assert_eq!(shortcut_for_label("View", "Join Line"), Some("⌘J"));
-            assert_eq!(shortcut_for_label("Edit > Custom Line Breaks", "Join Line"), Some("⌘J"));
-            assert_eq!(shortcut_for_label("View", "Reset Custom Breaks"), Some("⇧⌘Backspace"));
-            assert_eq!(shortcut_for_label("View", "Clear All Line Breaks"), Some("⇧⌘Backspace"));
-            assert_eq!(shortcut_for_label("Edit > Custom Line Breaks", "Clear All Line Breaks"), Some("⇧⌘Backspace"));
-            assert_eq!(shortcut_for_label("View", "Reset Breaks in Selection"), Some("⇧Enter"));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert_eq!(shortcut_for_label("View", "Join Lines"), Some("Ctrl+J"));
-            assert_eq!(shortcut_for_label("View", "Join Line"), Some("Ctrl+J"));
-            assert_eq!(shortcut_for_label("Edit > Custom Line Breaks", "Join Line"), Some("Ctrl+J"));
-            assert_eq!(shortcut_for_label("View", "Reset Custom Breaks"), Some("Ctrl+Shift+Backspace"));
-            assert_eq!(shortcut_for_label("View", "Clear All Line Breaks"), Some("Ctrl+Shift+Backspace"));
-            assert_eq!(shortcut_for_label("View", "Reset Breaks in Selection"), Some("Shift+Enter"));
-            assert_eq!(
-                shortcut_for_label("Edit > Custom Line Breaks", "Clear All Line Breaks"),
-                Some("Ctrl+Shift+Backspace")
-            );
-        }
+        // Custom Line Breaks (Enter)
+        assert_eq!(shortcut_for_action::<AddCustomBreak>(), Some("Enter"));
     }
 
     #[test]
@@ -2077,7 +1928,7 @@ mod tests {
     #[test]
     fn test_command_palette_omits_placeholders_and_includes_shortcuts() {
         let menus = vec![super::MenuDef {
-            name: "Scratch",
+            name: "Scratch".into(),
             items: vec![
                 MenuItemDef::action("New Scratchpad", crate::actions::NewScratchpad),
                 MenuItemDef::submenu("Recent Scratches", vec![MenuItemDef::placeholder("No Recent Scratches")]),

@@ -106,7 +106,7 @@ pub(crate) fn radio_index_to_display_mode(index: usize) -> Option<bool> {
 pub struct DiffHtmlExportModal {
     pub context: DiffHtmlExportDialogContext,
     pub settings: DiffHtmlExportSettings,
-    pub theme_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub theme_select: Entity<SelectState<SearchableVec<crate::theme::DiffHtmlThemeOption>>>,
     pub context_rows_input: Entity<InputState>,
     pub max_rows_input: Entity<InputState>,
     pub parsed_context_rows: Result<usize, String>,
@@ -118,9 +118,8 @@ impl EventEmitter<DiffHtmlExportModalEvent> for DiffHtmlExportModal {}
 impl DiffHtmlExportModal {
     pub fn new(context: DiffHtmlExportDialogContext, defaults: DiffHtmlExportSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let defaults = defaults.sanitized();
-        let theme_options = crate::theme::diff_html_theme_options(&crate::theme::all_theme_names(cx));
-        let initial_theme_opt = crate::theme::diff_html_theme_to_option(&defaults.theme);
-        let initial_theme_idx = theme_options.iter().position(|t| t == &initial_theme_opt).unwrap_or(0);
+        let theme_options = crate::theme::diff_html_theme_items(&crate::theme::all_theme_names(cx), crate::theme::FOLLOW_APP_THEME_OPTION);
+        let initial_theme_idx = theme_options.iter().position(|opt| opt.theme == defaults.theme).unwrap_or(0);
         let theme_select =
             cx.new(|cx| SelectState::new(SearchableVec::new(theme_options), Some(IndexPath::new(initial_theme_idx)), window, cx).searchable(true));
 
@@ -137,12 +136,15 @@ impl DiffHtmlExportModal {
         let parsed_context_rows = Ok(defaults.context_rows);
         let parsed_max_rows = Ok(defaults.max_rows);
 
-        cx.subscribe(&theme_select, |this, _, event: &SelectEvent<SearchableVec<SharedString>>, cx| {
-            if let SelectEvent::Confirm(Some(selected)) = event {
-                this.settings.theme = crate::theme::diff_html_theme_from_option(selected.as_ref());
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &theme_select,
+            |this, _, event: &SelectEvent<SearchableVec<crate::theme::DiffHtmlThemeOption>>, cx| {
+                if let SelectEvent::Confirm(Some(selected)) = event {
+                    this.settings.theme = selected.clone();
+                    cx.notify();
+                }
+            },
+        )
         .detach();
 
         cx.subscribe(&context_rows_input, |this, input, event: &input::InputEvent, cx| match event {

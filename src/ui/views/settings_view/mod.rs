@@ -115,15 +115,15 @@ pub(crate) fn matches_settings_filter(query: &str, section: &str, label: &str, d
     if trimmed.is_empty() {
         return true;
     }
-    let haystack = format!("{section} {label} {description}").to_ascii_lowercase();
-    trimmed.split_whitespace().all(|term| haystack.contains(&term.to_ascii_lowercase()))
+    let haystack = format!("{section} {label} {description}").to_lowercase();
+    trimmed.split_whitespace().all(|term| haystack.contains(&term.to_lowercase()))
 }
 
 pub struct SettingsView {
     focus_handle: FocusHandle,
     filter_input: Entity<InputState>,
     theme_select: Entity<SelectState<ThemeListDelegate>>,
-    diff_html_theme_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    diff_html_theme_select: Entity<SelectState<SearchableVec<crate::theme::DiffHtmlThemeOption>>>,
     font_family_input: Entity<InputState>,
     font_size_input: Entity<InputState>,
     bytes_per_row_input: Entity<InputState>,
@@ -155,9 +155,9 @@ impl SettingsView {
         let theme_select = cx.new(|cx| SelectState::new(delegate, Some(IndexPath::new(current_idx)), window, cx));
         *select_handle.borrow_mut() = Some(theme_select.downgrade());
 
-        let diff_theme_options = crate::theme::diff_html_theme_options(&all_themes);
-        let current_diff_theme_opt = crate::theme::diff_html_theme_to_option(&cx.global::<DiffHtmlExportSettings>().theme);
-        let current_diff_theme_idx = diff_theme_options.iter().position(|t| t == &current_diff_theme_opt).unwrap_or(0);
+        let diff_theme_options = crate::theme::diff_html_theme_items(&all_themes, crate::theme::FOLLOW_APP_THEME_OPTION);
+        let current_diff_theme = &cx.global::<DiffHtmlExportSettings>().theme;
+        let current_diff_theme_idx = diff_theme_options.iter().position(|opt| &opt.theme == current_diff_theme).unwrap_or(0);
         let diff_html_theme_select =
             cx.new(|cx| SelectState::new(SearchableVec::new(diff_theme_options), Some(IndexPath::new(current_diff_theme_idx)), window, cx).searchable(true));
 
@@ -420,16 +420,17 @@ impl SettingsView {
             }
         }));
 
-        subscriptions.push(
-            cx.subscribe(&diff_html_theme_select, |_, _, event: &SelectEvent<SearchableVec<SharedString>>, cx| {
+        subscriptions.push(cx.subscribe(
+            &diff_html_theme_select,
+            |_, _, event: &SelectEvent<SearchableVec<crate::theme::DiffHtmlThemeOption>>, cx| {
                 if let SelectEvent::Confirm(Some(selected)) = event {
-                    let next_theme = crate::theme::diff_html_theme_from_option(selected.as_ref());
+                    let next_theme = selected.clone();
                     cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = next_theme);
                     crate::settings::save_current(cx);
                     cx.notify();
                 }
-            }),
-        );
+            },
+        ));
 
         subscriptions.push(cx.subscribe_in(&theme_select, window, |this, _, _event: &DismissEvent, window, cx| {
             let origin = this.theme_preview_state.borrow_mut().cancel();
@@ -499,7 +500,7 @@ impl SettingsView {
         let diff_export = cx.global::<DiffHtmlExportSettings>();
         let diff_ctx_str = diff_export.context_rows.to_string();
         let diff_max_str = diff_export.max_rows.to_string();
-        let diff_theme_opt = crate::theme::diff_html_theme_to_option(&diff_export.theme);
+        let diff_theme = diff_export.theme.clone();
 
         let active_theme = cx.theme().theme_name().clone();
         self.theme_select.update(cx, |select, cx| {
@@ -508,8 +509,8 @@ impl SettingsView {
             }
         });
         self.diff_html_theme_select.update(cx, |select, cx| {
-            if select.selected_value() != Some(&diff_theme_opt) {
-                select.set_selected_value(&diff_theme_opt, window, cx);
+            if select.selected_value() != Some(&diff_theme) {
+                select.set_selected_value(&diff_theme, window, cx);
                 if select.selected_value().is_none() {
                     select.set_selected_index(Some(IndexPath::new(0)), window, cx);
                 }
