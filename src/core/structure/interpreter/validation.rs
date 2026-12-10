@@ -57,17 +57,17 @@ impl KaitaiInterpreter {
         if has_expected {
             if let FieldValue::Bytes(actual_bytes) = actual {
                 if actual_bytes != &expected_bytes {
-                    self.errors.borrow_mut().push(ParseError {
-                        message: "contents mismatch".into(),
-                        offset: stream.pos() as usize,
-                    });
+                    self.errors.borrow_mut().push(ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::ContentsMismatch,
+                        stream.pos() as usize,
+                    ));
                     return false;
                 }
             } else {
-                self.errors.borrow_mut().push(ParseError {
-                    message: "contents mismatch: actual value is not bytes".into(),
-                    offset: stream.pos() as usize,
-                });
+                self.errors.borrow_mut().push(ParseError::new(
+                    crate::core::structure::types::ParseErrorKind::ContentsMismatchNotBytes,
+                    stream.pos() as usize,
+                ));
                 return false;
             }
         }
@@ -82,37 +82,46 @@ impl KaitaiInterpreter {
                 if let Some(eq_val) = map.get("eq")
                     && !self.check_val_eq(eq_val, actual, stream)
                 {
-                    self.errors.borrow_mut().push(ParseError {
-                        message: format!("validation failed: value {:?} does not equal expected {:?}", actual, eq_val),
+                    self.errors.borrow_mut().push(ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::ValidationNotEqual {
+                            actual: format!("{actual:?}"),
+                            expected: format!("{eq_val:?}"),
+                        },
                         offset,
-                    });
+                    ));
                     ok = false;
                 }
                 if let Some(min_val) = map.get("min")
                     && !self.check_val_min(min_val, actual, stream)
                 {
-                    self.errors.borrow_mut().push(ParseError {
-                        message: format!("validation failed: value {:?} is less than min {:?}", actual, min_val),
+                    self.errors.borrow_mut().push(ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::ValidationLessThanMin {
+                            actual: format!("{actual:?}"),
+                            min: format!("{min_val:?}"),
+                        },
                         offset,
-                    });
+                    ));
                     ok = false;
                 }
                 if let Some(max_val) = map.get("max")
                     && !self.check_val_max(max_val, actual, stream)
                 {
-                    self.errors.borrow_mut().push(ParseError {
-                        message: format!("validation failed: value {:?} is greater than max {:?}", actual, max_val),
+                    self.errors.borrow_mut().push(ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::ValidationGreaterThanMax {
+                            actual: format!("{actual:?}"),
+                            max: format!("{max_val:?}"),
+                        },
                         offset,
-                    });
+                    ));
                     ok = false;
                 }
                 if let Some(any_of) = map.get("any-of").and_then(|v| v.as_sequence()) {
                     let matched = any_of.iter().any(|expected| self.check_val_eq(expected, actual, stream));
                     if !matched {
-                        self.errors.borrow_mut().push(ParseError {
-                            message: format!("validation failed: value {:?} not in any-of set", actual),
+                        self.errors.borrow_mut().push(ParseError::new(
+                            crate::core::structure::types::ParseErrorKind::ValidationNotInAnyOf { actual: format!("{actual:?}") },
                             offset,
-                        });
+                        ));
                         ok = false;
                     }
                 }
@@ -120,10 +129,13 @@ impl KaitaiInterpreter {
                     && in_enum
                     && self.resolve_enum_label(attr, actual, scope).is_none()
                 {
-                    self.errors.borrow_mut().push(ParseError {
-                        message: format!("validation failed: value {:?} is not in enum {:?}", actual, attr.enum_ref),
+                    self.errors.borrow_mut().push(ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::ValidationNotInEnum {
+                            actual: format!("{actual:?}"),
+                            enum_name: attr.enum_ref.clone(),
+                        },
                         offset,
-                    });
+                    ));
                     ok = false;
                 }
                 if let Some(expr_val) = map.get("expr").and_then(|v| v.as_str()) {
@@ -136,10 +148,10 @@ impl KaitaiInterpreter {
                     self.record_field_value(&full_underscore_id, actual);
                     let ctx = self.make_eval_ctx(stream);
                     if !ExprEvaluator::eval_bool(expr_val, &ctx) {
-                        self.errors.borrow_mut().push(ParseError {
-                            message: format!("validation expression failed: {}", expr_val),
+                        self.errors.borrow_mut().push(ParseError::new(
+                            crate::core::structure::types::ParseErrorKind::ValidationExprFailed(expr_val.to_string()),
                             offset,
-                        });
+                        ));
                         ok = false;
                     }
                 }
@@ -147,10 +159,13 @@ impl KaitaiInterpreter {
             serde_yaml::Value::Number(_) | serde_yaml::Value::String(_) | serde_yaml::Value::Bool(_) | serde_yaml::Value::Sequence(_)
                 if !self.check_val_eq(valid, actual, stream) =>
             {
-                self.errors.borrow_mut().push(ParseError {
-                    message: format!("validation failed: value {:?} does not equal expected {:?}", actual, valid),
+                self.errors.borrow_mut().push(ParseError::new(
+                    crate::core::structure::types::ParseErrorKind::ValidationNotEqual {
+                        actual: format!("{actual:?}"),
+                        expected: format!("{valid:?}"),
+                    },
                     offset,
-                });
+                ));
                 ok = false;
             }
             _ => {}

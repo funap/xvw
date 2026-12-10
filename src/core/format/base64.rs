@@ -16,12 +16,7 @@ pub enum Base64ImportError {
 
 impl fmt::Display for Base64ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Base64ImportError::EmptyInput => write!(f, "File is empty"),
-            Base64ImportError::InvalidCharacter { char } => write!(f, "Invalid base64 character: '{}'", char),
-            Base64ImportError::InvalidLength => write!(f, "Invalid base64 length"),
-            Base64ImportError::InvalidPadding => write!(f, "Invalid base64 padding"),
-        }
+        write!(f, "{self:?}")
     }
 }
 

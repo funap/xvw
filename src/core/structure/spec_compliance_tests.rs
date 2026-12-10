@@ -4712,7 +4712,10 @@ types:
     let mut s_end = KaitaiStream::new(endian_data);
     let r_end = KaitaiInterpreter::new(endian_exc_ksy).parse(&mut s_end);
     assert!(
-        r_end.errors.iter().any(|e| e.message.contains("UndecidedEndianness")),
+        r_end
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::UndecidedEndianness),
         "expected UndecidedEndiannessError, got: {:?}",
         r_end.errors
     );
@@ -4749,7 +4752,10 @@ types:
     let mut s_cat = KaitaiStream::new(nav_codes_data);
     let r_cat = KaitaiInterpreter::new(debug_arr_ksy).parse(&mut s_cat);
     assert!(
-        r_cat.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        r_cat
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::EndOfStream),
         "expected EndOfStreamError on cat[2].chirp, got: {:?}",
         r_cat.errors
     );
@@ -4780,12 +4786,19 @@ seq:
     let term_strz_data: &[u8] = &[0x66, 0x6f, 0x6f, 0x7c, 0x62, 0x61, 0x72, 0x7c, 0x62, 0x61, 0x7a, 0x40];
     let eof_u4 = parse_ksy("meta:\n  id: eof_u4\nseq:\n  - id: pre\n    size: 9\n  - id: fail\n    type: u4le");
     let r_u4 = KaitaiInterpreter::new(eof_u4).parse(&mut KaitaiStream::new(term_strz_data));
-    assert!(r_u4.errors.iter().any(|e| e.message.contains("EndOfStreamError")), "u4 EOF: {:?}", r_u4.errors);
+    assert!(
+        r_u4.errors.iter().any(|e| e.kind == crate::core::structure::types::ParseErrorKind::EndOfStream),
+        "u4 EOF: {:?}",
+        r_u4.errors
+    );
 
     let eof_bytes = parse_ksy("meta:\n  id: eof_bytes\nseq:\n  - id: buf\n    size: 13");
     let r_bytes = KaitaiInterpreter::new(eof_bytes).parse(&mut KaitaiStream::new(term_strz_data));
     assert!(
-        r_bytes.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        r_bytes
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::EndOfStream),
         "bytes EOF: {:?}",
         r_bytes.errors
     );
@@ -4793,7 +4806,10 @@ seq:
     let eof_bits = parse_ksy("meta:\n  id: eof_bits\n  bit-endian: be\nseq:\n  - id: pre\n    type: b7\n  - id: fail\n    type: b18");
     let r_bits = KaitaiInterpreter::new(eof_bits).parse(&mut KaitaiStream::new(&[0x01, 0x42, 0xff]));
     assert!(
-        r_bits.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        r_bits
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::EndOfStream),
         "bits EOF: {:?}",
         r_bits.errors
     );
@@ -4803,7 +4819,10 @@ seq:
     );
     let r_eos = KaitaiInterpreter::new(eos_sized).parse(&mut KaitaiStream::new(term_strz_data));
     assert!(
-        r_eos.errors.iter().any(|e| e.message.contains("EndOfStreamError")),
+        r_eos
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::EndOfStream),
         "eos sized: {:?}",
         r_eos.errors
     );

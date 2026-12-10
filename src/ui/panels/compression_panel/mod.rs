@@ -482,7 +482,8 @@ impl CompressionPanel {
                             }
                             Err(CompressionError::Cancelled { .. }) => {}
                             Err(err) => {
-                                window.push_notification(Notification::error(format!("Failed to decompress {} stream: {err}", algorithm.tag())), cx);
+                                let detail = crate::ui::i18n::errors::format_compression_error(&err);
+                                window.push_notification(Notification::error(format!("Failed to decompress {} stream: {detail}", algorithm.tag())), cx);
                             }
                         }
                         cx.notify();

@@ -1,4 +1,5 @@
-use crate::core::new_file::{format_fill_preview, format_size_preview, parse_buffer_size, parse_fill_byte};
+use crate::core::new_file::{BufferSizeError, FillByteError, parse_buffer_size, parse_fill_byte};
+use crate::ui::i18n::errors::{format_buffer_size_error, format_fill_byte_error, format_fill_preview, format_size_preview};
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -16,8 +17,8 @@ pub enum NewFileModalEvent {
 pub struct NewFileModal {
     pub size_input: Entity<InputState>,
     pub fill_input: Entity<InputState>,
-    pub parsed_size: Result<usize, String>,
-    pub parsed_fill: Result<u8, String>,
+    pub parsed_size: Result<usize, BufferSizeError>,
+    pub parsed_fill: Result<u8, FillByteError>,
 }
 
 impl EventEmitter<NewFileModalEvent> for NewFileModal {}
@@ -102,7 +103,7 @@ impl NewFileModal {
     fn render_size_section(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let (size_preview_text, size_preview_color) = match &self.parsed_size {
             Ok(size) => (format_size_preview(*size), theme.muted_foreground),
-            Err(err) => (err.clone(), theme.danger),
+            Err(err) => (format_buffer_size_error(*err), theme.danger),
         };
         let current_size = self.parsed_size.as_ref().ok().copied();
 
@@ -152,7 +153,7 @@ impl NewFileModal {
     fn render_fill_section(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let (fill_preview_text, fill_preview_color) = match &self.parsed_fill {
             Ok(fill) => (format_fill_preview(*fill), theme.muted_foreground),
-            Err(err) => (err.clone(), theme.danger),
+            Err(err) => (format_fill_byte_error(*err), theme.danger),
         };
         let current_fill = self.parsed_fill.as_ref().ok().copied();
 

@@ -206,9 +206,7 @@ impl BookmarkStore {
         let is_unbookmarked = matched_items.is_empty();
         let primary = matched_items.first().copied();
         let color = primary.map(|it| it.color).unwrap_or_default();
-        let comment = primary
-            .map(|it| it.comment.clone())
-            .unwrap_or_else(|| if is_unbookmarked { "Unbookmarked".to_string() } else { String::new() });
+        let comment = primary.map(|it| it.comment.clone()).unwrap_or_default();
         let bookmark_ids = matched_items.iter().map(|it| it.id.clone()).collect();
 
         Some(FoldedBookmarkSummary {

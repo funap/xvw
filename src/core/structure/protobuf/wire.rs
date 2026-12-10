@@ -375,26 +375,7 @@ impl WireDecodeError {
 
 impl fmt::Display for WireDecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            WireDecodeErrorKind::TruncatedVarint => write!(f, "Truncated varint"),
-            WireDecodeErrorKind::VarintOverflow => write!(f, "Varint exceeds 10 bytes"),
-            WireDecodeErrorKind::InvalidFieldNumber(num) => write!(f, "Invalid field number: {num}"),
-            WireDecodeErrorKind::InvalidWireType(wt) => write!(f, "Invalid wire type: {wt}"),
-            WireDecodeErrorKind::UnexpectedEndGroup(num) => write!(f, "Unexpected end-group tag for field #{num}"),
-            WireDecodeErrorKind::UnclosedGroup(num) => write!(f, "Unclosed group for field #{num}"),
-            WireDecodeErrorKind::TruncatedFixed32 => write!(f, "Truncated 32-bit fixed value (expected 4 bytes)"),
-            WireDecodeErrorKind::TruncatedFixed64 => write!(f, "Truncated 64-bit fixed value (expected 8 bytes)"),
-            WireDecodeErrorKind::TruncatedLengthPayload { declared, available } => {
-                write!(f, "Truncated length-delimited payload (declared {declared} B, available {available} B)")
-            }
-            WireDecodeErrorKind::LengthExceedsLimit(len) => write!(f, "Length-delimited size {len} exceeds platform address space"),
-            WireDecodeErrorKind::RecursionLimitExceeded => write!(f, "Maximum message nesting depth exceeded"),
-            WireDecodeErrorKind::FieldLimitExceeded => write!(f, "Maximum decoded field limit exceeded"),
-            WireDecodeErrorKind::InvalidStartOffset { start_offset, data_len } => {
-                write!(f, "Start offset 0x{start_offset:X} exceeds buffer size (0x{data_len:X})")
-            }
-            WireDecodeErrorKind::Cancelled => write!(f, "Parsing cancelled"),
-        }
+        write!(f, "{:?}@0x{:X}", self.kind, self.offset)
     }
 }
 

@@ -294,10 +294,68 @@ impl ParsedField {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Structured error code emitted while parsing a binary structure (Kaitai Struct or Protobuf).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseErrorKind {
+    WireDecode(crate::core::structure::protobuf::wire::WireDecodeErrorKind),
+    EndOfStream,
+    UndecidedEndianness,
+    MaxRecursionDepth(usize),
+    ContentsMismatch,
+    ContentsMismatchNotBytes,
+    EmptyExpression,
+    UnknownEncoding(String),
+    UnknownSizeofType(String),
+    DivisionByZeroFloat,
+    DivisionByZeroInt,
+    IntegerDivisionOverflow,
+    ModuloByZero,
+    IntegerModuloOverflow,
+    UnresolvedIdentifier(String),
+    InvalidIntegerConversion {
+        radix: u32,
+        value: String,
+    },
+    ValidationNotEqual {
+        actual: String,
+        expected: String,
+    },
+    ValidationLessThanMin {
+        actual: String,
+        min: String,
+    },
+    ValidationGreaterThanMax {
+        actual: String,
+        max: String,
+    },
+    ValidationNotInAnyOf {
+        actual: String,
+    },
+    ValidationNotInEnum {
+        actual: String,
+        enum_name: Option<String>,
+    },
+    ValidationExprFailed(String),
+    #[allow(dead_code)]
+    Custom(String),
+}
+
+impl std::fmt::Display for ParseErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
-    pub message: String,
+    pub kind: ParseErrorKind,
     pub offset: usize,
+}
+
+impl ParseError {
+    pub const fn new(kind: ParseErrorKind, offset: usize) -> Self {
+        Self { kind, offset }
+    }
 }
 
 #[derive(Debug, Clone)]

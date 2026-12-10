@@ -225,17 +225,16 @@ pub fn load_ksy_for_ui(path: &std::path::Path) -> Result<KsyDefinition, KsyLoadE
 #[derive(Debug)]
 pub enum ProtoLoadError {
     Read(std::io::Error),
-    Parse(String),
+    Schema(crate::core::structure::protobuf::schema::ProtoSchemaError),
 }
 
 impl std::fmt::Display for ProtoLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Read(err) => write!(f, "{err}"),
-            Self::Parse(msg) => write!(f, "{msg}"),
-        }
+        write!(f, "{self:?}")
     }
 }
+
+impl std::error::Error for ProtoLoadError {}
 
 fn find_proto_disk_import(base_dir: &std::path::Path, import_key: &str) -> Option<std::path::PathBuf> {
     let rel = import_key.trim_start_matches('/');
@@ -263,10 +262,13 @@ pub fn load_proto_for_ui(path: &std::path::Path) -> Result<ProtoSchema, ProtoLoa
         let Some(target) = find_proto_disk_import(base_dir, import_key) else {
             return Ok(None);
         };
-        let text = std::fs::read_to_string(&target).map_err(|e| format!("Failed to read {}: {e}", target.display()))?;
+        let text = std::fs::read_to_string(&target).map_err(|e| crate::core::structure::protobuf::schema::ProtoSchemaError::ImportReadFailed {
+            path: target.display().to_string(),
+            detail: e.to_string(),
+        })?;
         Ok(Some(text))
     })
-    .map_err(ProtoLoadError::Parse)
+    .map_err(ProtoLoadError::Schema)
 }
 
 /// Service managing asynchronous structure parsing, progress streaming,

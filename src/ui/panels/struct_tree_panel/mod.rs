@@ -1724,16 +1724,16 @@ impl Render for StructTreePanel {
             if let Some(ref error) = self.proto_input_error {
                 Some((IconName::TriangleAlert, error.clone(), error.clone(), theme.danger))
             } else if let Some(res) = visible_result.as_ref().filter(|r| !r.errors.is_empty()) {
-                let first = &res.errors[0];
+                let first_msg = crate::ui::i18n::errors::format_parse_error(&res.errors[0]);
                 let summary = if res.errors.len() > 1 {
-                    format!("{} (+{} more)", first.message, res.errors.len() - 1)
+                    format!("{} (+{} more)", first_msg, res.errors.len() - 1)
                 } else {
-                    first.message.clone()
+                    first_msg
                 };
                 let full_details = res
                     .errors
                     .iter()
-                    .map(|err| format!("@0x{:X}: {}", err.offset, err.message))
+                    .map(|err| format!("@0x{:X}: {}", err.offset, crate::ui::i18n::errors::format_parse_error(err)))
                     .collect::<Vec<_>>()
                     .join("\n");
                 Some((IconName::TriangleAlert, summary, full_details, theme.warning))

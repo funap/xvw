@@ -443,13 +443,13 @@ pub fn decompress_zstd_at_cancellable(
 
     let mut decoder = Decoder::new().map_err(|err| CompressionError::DecompressionFailed {
         algorithm: CompressionAlgorithm::Zstd,
-        message: err.to_string(),
+        detail: super::CompressionFailureDetail::Backend(err.to_string()),
     })?;
     decoder
         .set_parameter(DParameter::WindowLogMax(ZSTD_WINDOW_LOG_MAX))
         .map_err(|err| CompressionError::DecompressionFailed {
             algorithm: CompressionAlgorithm::Zstd,
-            message: err.to_string(),
+            detail: super::CompressionFailureDetail::Backend(err.to_string()),
         })?;
 
     let mut scratch = vec![0u8; DECOMPRESS_SCRATCH_LEN];
@@ -472,7 +472,7 @@ pub fn decompress_zstd_at_cancellable(
             .run_on_buffers(&slice[in_pos..], &mut scratch)
             .map_err(|err| CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Zstd,
-                message: err.to_string(),
+                detail: super::CompressionFailureDetail::Backend(err.to_string()),
             })?;
         in_pos += status.bytes_read;
 

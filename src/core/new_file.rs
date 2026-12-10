@@ -1,12 +1,77 @@
 /// Maximum buffer size limit (1 GB) to prevent out-of-memory allocations.
 pub const MAX_BUFFER_SIZE: usize = 1024 * 1024 * 1024;
 
+/// Structured error code returned when parsing a new buffer size specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BufferSizeError {
+    Empty,
+    InvalidHexSize,
+    InvalidHexNumber,
+    ExceedsMaxLimit,
+    MissingNumberBeforeUnit,
+    InvalidNumber,
+    Negative,
+    Overflow,
+}
+
+impl std::fmt::Display for BufferSizeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for BufferSizeError {}
+
+/// Structured error code returned when parsing a single fill byte specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillByteError {
+    InvalidBinary,
+    InvalidHex,
+    DecimalExceedsMax,
+    InvalidFormat,
+}
+
+impl std::fmt::Display for FillByteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for FillByteError {}
+
+/// Semantic classification of a fill byte for localized preview formatting in the UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillByteKind {
+    Null,
+    Space,
+    Tab,
+    Lf,
+    Cr,
+    AllOnes,
+    PrintableAscii(char),
+    Other,
+}
+
+/// Classifies a byte for UI preview rendering.
+pub fn classify_fill_byte(byte: u8) -> FillByteKind {
+    match byte {
+        0x00 => FillByteKind::Null,
+        0x20 => FillByteKind::Space,
+        0x09 => FillByteKind::Tab,
+        0x0A => FillByteKind::Lf,
+        0x0D => FillByteKind::Cr,
+        0xFF => FillByteKind::AllOnes,
+        b if b.is_ascii_graphic() => FillByteKind::PrintableAscii(b as char),
+        _ => FillByteKind::Other,
+    }
+}
+
 /// Parses user-provided size text into a byte count.
 /// Supports plain numbers (`1024`), hex (`0x400`), and units (`1K`, `4KB`, `64KB`, `1MB`, `1.5MB`, `1GB`, etc.).
-pub fn parse_buffer_size(input: &str) -> Result<usize, String> {
+pub fn parse_buffer_size(input: &str) -> Result<usize, BufferSizeError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Size cannot be empty".to_string());
+        return Err(BufferSizeError::Empty);
     }
 
     let lower = trimmed.to_ascii_lowercase();
@@ -15,11 +80,11 @@ pub fn parse_buffer_size(input: &str) -> Result<usize, String> {
     if let Some(hex_str) = lower.strip_prefix("0x") {
         let hex_clean = hex_str.replace('_', "");
         if hex_clean.is_empty() {
-            return Err("Invalid hex size".to_string());
+            return Err(BufferSizeError::InvalidHexSize);
         }
-        let val = usize::from_str_radix(&hex_clean, 16).map_err(|_| "Invalid hex number".to_string())?;
+        let val = usize::from_str_radix(&hex_clean, 16).map_err(|_| BufferSizeError::InvalidHexNumber)?;
         if val > MAX_BUFFER_SIZE {
-            return Err("Size exceeds maximum limit of 1 GB".to_string());
+            return Err(BufferSizeError::ExceedsMaxLimit);
         }
         return Ok(val);
     }
@@ -48,27 +113,27 @@ pub fn parse_buffer_size(input: &str) -> Result<usize, String> {
 
     let num_clean = num_str.trim().replace('_', "");
     if num_clean.is_empty() {
-        return Err("Missing number before unit".to_string());
+        return Err(BufferSizeError::MissingNumberBeforeUnit);
     }
 
     // Allow float inputs for units (e.g. 1.5 MB)
     let bytes = if num_clean.contains('.') {
-        let float_val = num_clean.parse::<f64>().map_err(|_| "Invalid size number".to_string())?;
+        let float_val = num_clean.parse::<f64>().map_err(|_| BufferSizeError::InvalidNumber)?;
         if float_val < 0.0 {
-            return Err("Size cannot be negative".to_string());
+            return Err(BufferSizeError::Negative);
         }
         let total = float_val * (multiplier as f64);
         if total > (MAX_BUFFER_SIZE as f64) {
-            return Err("Size exceeds maximum limit of 1 GB".to_string());
+            return Err(BufferSizeError::ExceedsMaxLimit);
         }
         total as usize
     } else {
-        let int_val = num_clean.parse::<usize>().map_err(|_| "Invalid size number".to_string())?;
-        int_val.checked_mul(multiplier).ok_or_else(|| "Size overflow".to_string())?
+        let int_val = num_clean.parse::<usize>().map_err(|_| BufferSizeError::InvalidNumber)?;
+        int_val.checked_mul(multiplier).ok_or(BufferSizeError::Overflow)?
     };
 
     if bytes > MAX_BUFFER_SIZE {
-        return Err("Size exceeds maximum limit of 1 GB".to_string());
+        return Err(BufferSizeError::ExceedsMaxLimit);
     }
 
     Ok(bytes)
@@ -76,7 +141,7 @@ pub fn parse_buffer_size(input: &str) -> Result<usize, String> {
 
 /// Parses a fill byte specification into a `u8`.
 /// Supports hex (`0x00`, `FF`, `0x20`), decimal (`0`..`255`), binary (`0b11110000`), or char (`' '`).
-pub fn parse_fill_byte(input: &str) -> Result<u8, String> {
+pub fn parse_fill_byte(input: &str) -> Result<u8, FillByteError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Ok(0x00);
@@ -95,13 +160,13 @@ pub fn parse_fill_byte(input: &str) -> Result<u8, String> {
     // Check binary prefix (0b...)
     if let Some(bin_str) = lower.strip_prefix("0b") {
         let bin_clean = bin_str.replace('_', "");
-        return u8::from_str_radix(&bin_clean, 2).map_err(|_| "Invalid binary byte (e.g. 0b10101010)".to_string());
+        return u8::from_str_radix(&bin_clean, 2).map_err(|_| FillByteError::InvalidBinary);
     }
 
     // Check hex prefix (0x...)
     if let Some(hex_str) = lower.strip_prefix("0x") {
         let hex_clean = hex_str.replace('_', "");
-        return u8::from_str_radix(&hex_clean, 16).map_err(|_| "Invalid hex byte (0x00..0xFF)".to_string());
+        return u8::from_str_radix(&hex_clean, 16).map_err(|_| FillByteError::InvalidHex);
     }
 
     // Try decimal parse
@@ -109,7 +174,7 @@ pub fn parse_fill_byte(input: &str) -> Result<u8, String> {
         if dec_val <= 255 {
             return Ok(dec_val as u8);
         }
-        return Err("Decimal value exceeds 255 (0..255)".to_string());
+        return Err(FillByteError::DecimalExceedsMax);
     }
 
     // Try 1-2 char hex without prefix (e.g. FF, 00, aa, 20)
@@ -120,38 +185,7 @@ pub fn parse_fill_byte(input: &str) -> Result<u8, String> {
         return Ok(hex_val);
     }
 
-    Err("Invalid byte value (use hex e.g. 0x00, FF, or dec 0-255)".to_string())
-}
-
-/// Formats a byte size into a human-readable summary.
-pub fn format_size_preview(size: usize) -> String {
-    if size == 0 {
-        return "0 bytes (Empty)".to_string();
-    }
-    if size < 1024 {
-        format!("{size} bytes (0x{size:X})")
-    } else if size < 1024 * 1024 {
-        let kb = (size as f64) / 1024.0;
-        format!("{size} bytes (0x{size:X}, {kb:.2} KB)")
-    } else {
-        let mb = (size as f64) / (1024.0 * 1024.0);
-        format!("{size} bytes (0x{size:X}, {mb:.2} MB)")
-    }
-}
-
-/// Formats a fill byte into a human-readable preview.
-pub fn format_fill_preview(byte: u8) -> String {
-    let ascii_repr = match byte {
-        0x00 => "0x00 | Dec: 0 (Null / \\0)".to_string(),
-        0x20 => "0x20 | Dec: 32 (' ' Space)".to_string(),
-        0x09 => "0x09 | Dec: 9 (\\t Tab)".to_string(),
-        0x0A => "0x0A | Dec: 10 (\\n LF)".to_string(),
-        0x0D => "0x0D | Dec: 13 (\\r CR)".to_string(),
-        0xFF => "0xFF | Dec: 255 (All 1s)".to_string(),
-        b if b.is_ascii_graphic() => format!("0x{b:02X} | Dec: {b} ('{}')", b as char),
-        b => format!("0x{b:02X} | Dec: {b}"),
-    };
-    format!("Byte: {ascii_repr}")
+    Err(FillByteError::InvalidFormat)
 }
 
 #[cfg(test)]
@@ -202,17 +236,14 @@ mod tests {
     }
 
     #[test]
-    fn test_format_size_preview() {
-        assert_eq!(format_size_preview(0), "0 bytes (Empty)");
-        assert_eq!(format_size_preview(256), "256 bytes (0x100)");
-        assert_eq!(format_size_preview(1024), "1024 bytes (0x400, 1.00 KB)");
-        assert_eq!(format_size_preview(1048576), "1048576 bytes (0x100000, 1.00 MB)");
-    }
-
-    #[test]
-    fn test_format_fill_preview() {
-        assert!(format_fill_preview(0x00).contains("0x00"));
-        assert!(format_fill_preview(0x20).contains("Space"));
-        assert!(format_fill_preview(0xFF).contains("255"));
+    fn test_classify_fill_byte() {
+        assert_eq!(classify_fill_byte(0x00), FillByteKind::Null);
+        assert_eq!(classify_fill_byte(0x20), FillByteKind::Space);
+        assert_eq!(classify_fill_byte(0x09), FillByteKind::Tab);
+        assert_eq!(classify_fill_byte(0x0A), FillByteKind::Lf);
+        assert_eq!(classify_fill_byte(0x0D), FillByteKind::Cr);
+        assert_eq!(classify_fill_byte(0xFF), FillByteKind::AllOnes);
+        assert_eq!(classify_fill_byte(b'A'), FillByteKind::PrintableAscii('A'));
+        assert_eq!(classify_fill_byte(0x80), FillByteKind::Other);
     }
 }

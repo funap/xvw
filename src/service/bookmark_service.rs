@@ -16,7 +16,7 @@ impl BookmarkService {
     /// Loads bookmarks from a YAML file on disk.
     pub fn import_from_file(path: &Path) -> anyhow::Result<Vec<BookmarkItem>> {
         let content = fs::read_to_string(path)?;
-        BookmarkFile::from_yaml(&content)
+        Ok(BookmarkFile::from_yaml(&content)?)
     }
 }
 

@@ -149,23 +149,43 @@ impl InspectorField {
             }
         }
     }
+}
 
+/// Structured error code returned when parsing an edited Data Inspector field value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorParseError {
+    Empty,
+    InvalidHex(InspectorField),
+    HexOutOfRange(InspectorField),
+    ValueOutOfRange(InspectorField),
+    InvalidFloat(InspectorField),
+}
+
+impl std::fmt::Display for InspectorParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for InspectorParseError {}
+
+impl InspectorField {
     /// Parses user-entered text and serializes it into byte representation with given endianness.
-    pub fn parse_and_serialize(&self, text: &str, is_big_endian: bool) -> Result<Vec<u8>, String> {
+    pub fn parse_and_serialize(&self, text: &str, is_big_endian: bool) -> Result<Vec<u8>, InspectorParseError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return Err("Value cannot be empty".to_string());
+            return Err(InspectorParseError::Empty);
         }
 
         match self {
             Self::Hex8 => {
                 let hex_str = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
-                let val = u8::from_str_radix(hex_str, 16).map_err(|_| "Invalid Hex (1 byte) value (expected 0x00..0xFF)".to_string())?;
+                let val = u8::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::InvalidHex(Self::Hex8))?;
                 Ok(vec![val])
             }
             Self::Hex16 => {
                 let hex_str = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
-                let val = u16::from_str_radix(hex_str, 16).map_err(|_| "Invalid Hex (2 bytes) value (expected 0x0000..0xFFFF)".to_string())?;
+                let val = u16::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::InvalidHex(Self::Hex16))?;
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
                 } else {
@@ -174,7 +194,7 @@ impl InspectorField {
             }
             Self::Hex32 => {
                 let hex_str = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
-                let val = u32::from_str_radix(hex_str, 16).map_err(|_| "Invalid Hex (4 bytes) value (expected 0x00000000..0xFFFFFFFF)".to_string())?;
+                let val = u32::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::InvalidHex(Self::Hex32))?;
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
                 } else {
@@ -183,7 +203,7 @@ impl InspectorField {
             }
             Self::Hex64 => {
                 let hex_str = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
-                let val = u64::from_str_radix(hex_str, 16).map_err(|_| "Invalid Hex (8 bytes) value".to_string())?;
+                let val = u64::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::InvalidHex(Self::Hex64))?;
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
                 } else {
@@ -192,27 +212,27 @@ impl InspectorField {
             }
             Self::Int8 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    let u = u8::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for 1 byte (0x00..0xFF)".to_string())?;
+                    let u = u8::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::Int8))?;
                     u as i8
                 } else {
-                    trimmed.parse::<i8>().map_err(|_| "Value out of range for Int8 (-128..127)".to_string())?
+                    trimmed.parse::<i8>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::Int8))?
                 };
                 Ok(vec![val as u8])
             }
             Self::UInt8 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    u8::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for UInt8 (0x00..0xFF)".to_string())?
+                    u8::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::UInt8))?
                 } else {
-                    trimmed.parse::<u8>().map_err(|_| "Value out of range for UInt8 (0..255)".to_string())?
+                    trimmed.parse::<u8>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::UInt8))?
                 };
                 Ok(vec![val])
             }
             Self::Int16 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    let u = u16::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for 2 bytes (0x0000..0xFFFF)".to_string())?;
+                    let u = u16::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::Int16))?;
                     u as i16
                 } else {
-                    trimmed.parse::<i16>().map_err(|_| "Value out of range for Int16 (-32768..32767)".to_string())?
+                    trimmed.parse::<i16>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::Int16))?
                 };
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
@@ -222,9 +242,9 @@ impl InspectorField {
             }
             Self::UInt16 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    u16::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for UInt16 (0x0000..0xFFFF)".to_string())?
+                    u16::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::UInt16))?
                 } else {
-                    trimmed.parse::<u16>().map_err(|_| "Value out of range for UInt16 (0..65535)".to_string())?
+                    trimmed.parse::<u16>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::UInt16))?
                 };
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
@@ -234,12 +254,10 @@ impl InspectorField {
             }
             Self::Int32 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    let u = u32::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for 4 bytes".to_string())?;
+                    let u = u32::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::Int32))?;
                     u as i32
                 } else {
-                    trimmed
-                        .parse::<i32>()
-                        .map_err(|_| "Value out of range for Int32 (-2147483648..2147483647)".to_string())?
+                    trimmed.parse::<i32>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::Int32))?
                 };
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
@@ -249,11 +267,9 @@ impl InspectorField {
             }
             Self::UInt32 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    u32::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for UInt32".to_string())?
+                    u32::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::UInt32))?
                 } else {
-                    trimmed
-                        .parse::<u32>()
-                        .map_err(|_| "Value out of range for UInt32 (0..4294967295)".to_string())?
+                    trimmed.parse::<u32>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::UInt32))?
                 };
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
@@ -263,10 +279,10 @@ impl InspectorField {
             }
             Self::Int64 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    let u = u64::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for 8 bytes".to_string())?;
+                    let u = u64::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::Int64))?;
                     u as i64
                 } else {
-                    trimmed.parse::<i64>().map_err(|_| "Value out of range for Int64".to_string())?
+                    trimmed.parse::<i64>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::Int64))?
                 };
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
@@ -276,9 +292,9 @@ impl InspectorField {
             }
             Self::UInt64 => {
                 let val = if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-                    u64::from_str_radix(hex_str, 16).map_err(|_| "Hex out of range for UInt64".to_string())?
+                    u64::from_str_radix(hex_str, 16).map_err(|_| InspectorParseError::HexOutOfRange(Self::UInt64))?
                 } else {
-                    trimmed.parse::<u64>().map_err(|_| "Value out of range for UInt64".to_string())?
+                    trimmed.parse::<u64>().map_err(|_| InspectorParseError::ValueOutOfRange(Self::UInt64))?
                 };
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
@@ -287,7 +303,7 @@ impl InspectorField {
                 })
             }
             Self::Float32 => {
-                let val = trimmed.parse::<f32>().map_err(|_| "Invalid Float32 value".to_string())?;
+                let val = trimmed.parse::<f32>().map_err(|_| InspectorParseError::InvalidFloat(Self::Float32))?;
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
                 } else {
@@ -295,7 +311,7 @@ impl InspectorField {
                 })
             }
             Self::Float64 => {
-                let val = trimmed.parse::<f64>().map_err(|_| "Invalid Float64 value".to_string())?;
+                let val = trimmed.parse::<f64>().map_err(|_| InspectorParseError::InvalidFloat(Self::Float64))?;
                 Ok(if is_big_endian {
                     val.to_be_bytes().to_vec()
                 } else {

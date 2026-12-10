@@ -854,8 +854,9 @@ impl Workspace {
                         .ok();
                 }
                 Err(err) => {
+                    let detail = crate::ui::i18n::errors::format_proto_load_error(&err);
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to load .proto schema: {err}")), cx);
+                        window.push_notification(notification::error(format!("Failed to load .proto schema: {detail}")), cx);
                     });
                 }
             }

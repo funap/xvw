@@ -1,8 +1,9 @@
 use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
-use crate::core::inspector::format_hex_values_with_case;
+use crate::core::inspector::{InspectorParseError, format_hex_values_with_case};
 use crate::core::selection::Selection;
+use crate::ui::i18n::errors::format_inspector_parse_error;
 use crate::ui::icon::IconName;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{self, Input, InputState};
@@ -41,7 +42,7 @@ pub struct DataInspectorPanel {
     pub editing_offset: usize,
     pub original_selection: Option<Selection>,
     pub edit_input: Entity<InputState>,
-    pub edit_error: Option<String>,
+    pub edit_error: Option<InspectorParseError>,
     is_panel_active: bool,
     needs_editor_sync: bool,
     _input_subscription: Option<Subscription>,
@@ -71,7 +72,7 @@ impl DataInspectorPanel {
                             }
                         }
                         Err(err) => {
-                            if this.edit_error.as_deref() != Some(&err) {
+                            if this.edit_error != Some(err) {
                                 this.edit_error = Some(err);
                                 cx.notify();
                             }
@@ -452,7 +453,7 @@ impl DataInspectorPanel {
             v_flex()
                 .w_full()
                 .child(row_content)
-                .child(div().px_3().pb_1().text_xs().text_color(theme.danger).child(err.clone()))
+                .child(div().px_3().pb_1().text_xs().text_color(theme.danger).child(format_inspector_parse_error(*err)))
                 .into_any_element()
         } else {
             row_content.into_any_element()

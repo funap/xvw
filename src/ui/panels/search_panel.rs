@@ -523,7 +523,7 @@ impl SearchPanel {
                             }
                         }
                         Err(err) => {
-                            this.error_message = Some(err.to_string());
+                            this.error_message = Some(crate::ui::i18n::errors::format_search_parse_error(&err));
                             this.results.clear();
                             this.is_truncated = false;
                             this.selected_index = None;

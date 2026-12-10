@@ -231,7 +231,7 @@ seq:
     let interpreter2 = KaitaiInterpreter::new(parse_ksy_yaml(yaml));
     let result2 = interpreter2.parse(&mut stream2);
     assert_eq!(result2.errors.len(), 1);
-    assert_eq!(result2.errors[0].message, "contents mismatch");
+    assert_eq!(result2.errors[0].kind, crate::core::structure::types::ParseErrorKind::ContentsMismatch);
 }
 
 #[test]
@@ -766,7 +766,7 @@ types:
     assert_eq!(result.fields.len(), 1, "Only the first valid item should be parsed");
     assert_eq!(result.total_parsed_bytes, 10);
     assert_eq!(result.errors.len(), 1);
-    assert_eq!(result.errors[0].message, "contents mismatch");
+    assert_eq!(result.errors[0].kind, crate::core::structure::types::ParseErrorKind::ContentsMismatch);
     assert_eq!(result.errors[0].offset, 10);
 }
 
@@ -2386,12 +2386,19 @@ seq:
     let mut stream = KaitaiStream::new(&data);
     let res = KaitaiInterpreter::new(ksy).parse(&mut stream);
 
-    let messages: Vec<&str> = res.errors.iter().map(|e| e.message.as_str()).collect();
-    assert!(messages.contains(&"Unresolved identifier: _parent._parent._io.eof"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: extra"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: has_extra"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: sub.extra"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: missing._io.pos"), "errors: {messages:?}");
+    use crate::core::structure::types::ParseErrorKind;
+    let kinds: Vec<&ParseErrorKind> = res.errors.iter().map(|e| &e.kind).collect();
+    assert!(
+        kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("_parent._parent._io.eof".into())),
+        "errors: {kinds:?}"
+    );
+    assert!(kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("extra".into())), "errors: {kinds:?}");
+    assert!(kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("has_extra".into())), "errors: {kinds:?}");
+    assert!(kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("sub.extra".into())), "errors: {kinds:?}");
+    assert!(
+        kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("missing._io.pos".into())),
+        "errors: {kinds:?}"
+    );
 }
 
 #[test]
@@ -2563,7 +2570,9 @@ seq:
     let res = KaitaiInterpreter::new(ksy).parse(&mut stream);
 
     assert!(
-        res.errors.iter().any(|e| e.message.contains("Maximum recursion depth (24) exceeded")),
+        res.errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::MaxRecursionDepth(24)),
         "Expected max recursion error, got {:?}",
         res.errors
     );
@@ -2669,8 +2678,9 @@ instances:
         "Expected only EndOfStreamError from maybe_fail in valid scope test, got {:?}",
         valid_res.errors
     );
-    assert!(
-        valid_res.errors[0].message.starts_with("EndOfStreamError:"),
+    assert_eq!(
+        valid_res.errors[0].kind,
+        crate::core::structure::types::ParseErrorKind::EndOfStream,
         "Expected EndOfStreamError, got {:?}",
         valid_res.errors
     );
@@ -2748,14 +2758,27 @@ instances:
     let leak_data = vec![0x01, 0x02];
     let mut leak_stream = KaitaiStream::new(&leak_data);
     let leak_res = KaitaiInterpreter::new(parse_ksy_yaml(leak_check_yaml)).parse(&mut leak_stream);
-    let messages: Vec<&str> = leak_res.errors.iter().map(|e| e.message.as_str()).collect();
+    use crate::core::structure::types::ParseErrorKind;
+    let kinds: Vec<&ParseErrorKind> = leak_res.errors.iter().map(|e| &e.kind).collect();
 
-    assert!(messages.contains(&"Unresolved identifier: secret_param"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: zero_param"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: fail_param"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: secret_enum::val_eleven"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: zero_enum::val_twelve"), "errors: {messages:?}");
-    assert!(messages.contains(&"Unresolved identifier: fail_enum::val_thirteen"), "errors: {messages:?}");
+    assert!(
+        kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("secret_param".into())),
+        "errors: {kinds:?}"
+    );
+    assert!(kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("zero_param".into())), "errors: {kinds:?}");
+    assert!(kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("fail_param".into())), "errors: {kinds:?}");
+    assert!(
+        kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("secret_enum::val_eleven".into())),
+        "errors: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("zero_enum::val_twelve".into())),
+        "errors: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&&ParseErrorKind::UnresolvedIdentifier("fail_enum::val_thirteen".into())),
+        "errors: {kinds:?}"
+    );
 }
 
 #[test]
@@ -2983,7 +3006,10 @@ seq:
     let two_bytes = vec![0x01, 0x02];
     let err_arr = KaitaiInterpreter::new(parse_ksy_yaml(mismatch_arr_yaml)).parse(&mut KaitaiStream::new(&two_bytes));
     assert!(
-        err_arr.errors.iter().any(|e| e.message == "contents mismatch"),
+        err_arr
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::ContentsMismatch),
         "Expected contents mismatch for sized field with contents: [], got {:?}",
         err_arr.errors
     );
@@ -3000,7 +3026,10 @@ seq:
 "#;
     let err_str = KaitaiInterpreter::new(parse_ksy_yaml(mismatch_str_yaml)).parse(&mut KaitaiStream::new(&two_bytes));
     assert!(
-        err_str.errors.iter().any(|e| e.message == "contents mismatch"),
+        err_str
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::ContentsMismatch),
         "Expected contents mismatch for sized field with contents: \"\", got {:?}",
         err_str.errors
     );
@@ -3017,7 +3046,10 @@ seq:
 "#;
     let err_scalar = KaitaiInterpreter::new(parse_ksy_yaml(mismatch_scalar_yaml)).parse(&mut KaitaiStream::new(&two_bytes));
     assert!(
-        err_scalar.errors.iter().any(|e| e.message == "contents mismatch: actual value is not bytes"),
+        err_scalar
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::ContentsMismatchNotBytes),
         "Expected type mismatch for scalar field with contents: [], got {:?}",
         err_scalar.errors
     );
@@ -3060,7 +3092,13 @@ seq:
     let mut stream = KaitaiStream::new(&data);
     let res = KaitaiInterpreter::new(ksy).parse(&mut stream);
 
-    let count_err = |ident: &str| res.errors.iter().filter(|e| e.message == format!("Unresolved identifier: {ident}")).count();
+    use crate::core::structure::types::ParseErrorKind;
+    let count_err = |ident: &str| {
+        res.errors
+            .iter()
+            .filter(|e| matches!(&e.kind, ParseErrorKind::UnresolvedIdentifier(name) if name == ident))
+            .count()
+    };
     assert_eq!(res.errors.len(), 4, "errors: {:?}", res.errors);
     assert_eq!(count_err("missing_root"), 1, "errors: {:?}", res.errors);
     assert_eq!(count_err("sub.missing_sub"), 1, "errors: {:?}", res.errors);
@@ -3081,10 +3119,14 @@ seq:
 "#;
     let empty = Vec::new();
     let eof_res = KaitaiInterpreter::new(parse_ksy_yaml(eof_yaml)).parse(&mut KaitaiStream::new(&empty));
-    let missing_eof_count = eof_res.errors.iter().filter(|e| e.message == "Unresolved identifier: missing_eof").count();
+    let missing_eof_count = eof_res
+        .errors
+        .iter()
+        .filter(|e| matches!(&e.kind, ParseErrorKind::UnresolvedIdentifier(name) if name == "missing_eof"))
+        .count();
     assert_eq!(missing_eof_count, 1, "errors: {:?}", eof_res.errors);
     assert!(
-        eof_res.errors.iter().any(|e| e.message.starts_with("EndOfStreamError:")),
+        eof_res.errors.iter().any(|e| e.kind == ParseErrorKind::EndOfStream),
         "errors: {:?}",
         eof_res.errors
     );
@@ -3102,7 +3144,12 @@ seq:
 "#;
     let idx_res = KaitaiInterpreter::new(parse_ksy_yaml(idx_yaml)).parse(&mut KaitaiStream::new(&data));
     assert_eq!(idx_res.errors.len(), 3, "errors: {:?}", idx_res.errors);
-    assert!(idx_res.errors.iter().all(|e| e.message == "Unresolved identifier: missing_idx"));
+    assert!(
+        idx_res
+            .errors
+            .iter()
+            .all(|e| matches!(&e.kind, ParseErrorKind::UnresolvedIdentifier(name) if name == "missing_idx"))
+    );
     assert_eq!(idx_res.fields.len(), 1);
     assert_eq!(idx_res.fields[0].id, "items[0]");
 }

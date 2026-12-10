@@ -1,3 +1,5 @@
+pub mod errors;
+
 use std::sync::Once;
 
 use crate::core::language::Language;

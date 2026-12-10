@@ -259,10 +259,10 @@ impl KaitaiInterpreter {
 
     pub(super) fn check_recursion_limit(&self, stream: &KaitaiStream) -> bool {
         if self.recursion_depth > MAX_RECURSION {
-            self.errors.borrow_mut().push(ParseError {
-                message: format!("Maximum recursion depth ({MAX_RECURSION}) exceeded"),
-                offset: stream.pos() as usize,
-            });
+            self.errors.borrow_mut().push(ParseError::new(
+                crate::core::structure::types::ParseErrorKind::MaxRecursionDepth(MAX_RECURSION),
+                stream.pos() as usize,
+            ));
             true
         } else {
             false

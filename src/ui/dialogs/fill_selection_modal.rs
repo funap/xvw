@@ -8,10 +8,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::core::appearance::Appearance;
-use crate::core::fill::{FillPattern, RandomMode, SequentialWidth, parse_pattern_hex, parse_pattern_text, parse_step_val, parse_u64_val};
+use crate::core::fill::{FillParseError, FillPattern, RandomMode, SequentialWidth, parse_pattern_hex, parse_pattern_text, parse_step_val, parse_u64_val};
 use crate::core::format::HexCase;
-use crate::core::new_file::parse_fill_byte;
+use crate::core::new_file::{FillByteError, parse_fill_byte};
 use crate::core::radix::ByteOrder;
+use crate::ui::i18n::errors::{format_fill_byte_error, format_fill_parse_error};
 use crate::ui::icon::IconName;
 
 pub fn init(_cx: &mut App) {}
@@ -43,20 +44,20 @@ pub struct FillSelectionModal {
 
     // Single Byte
     pub byte_input: Entity<InputState>,
-    pub parsed_byte: Result<u8, String>,
+    pub parsed_byte: Result<u8, FillByteError>,
 
     // Pattern
     pub pattern_format: PatternFormat,
     pub pattern_input: Entity<InputState>,
-    pub parsed_pattern: Result<Vec<u8>, String>,
+    pub parsed_pattern: Result<Vec<u8>, FillParseError>,
 
     // Sequential
     pub seq_width: SequentialWidth,
     pub seq_order: ByteOrder,
     pub seq_start_input: Entity<InputState>,
     pub seq_step_input: Entity<InputState>,
-    pub parsed_seq_start: Result<u64, String>,
-    pub parsed_seq_step: Result<u64, String>,
+    pub parsed_seq_start: Result<u64, FillParseError>,
+    pub parsed_seq_step: Result<u64, FillParseError>,
 
     // Random
     pub random_mode: RandomMode,
@@ -259,14 +260,14 @@ impl FillSelectionModal {
 
     fn current_error_message(&self) -> Option<String> {
         match self.active_tab {
-            FillTab::SingleByte => self.parsed_byte.as_ref().err().cloned(),
-            FillTab::Pattern => self.parsed_pattern.as_ref().err().cloned(),
+            FillTab::SingleByte => self.parsed_byte.as_ref().err().map(|e| format_fill_byte_error(*e)),
+            FillTab::Pattern => self.parsed_pattern.as_ref().err().map(format_fill_parse_error),
             FillTab::Sequential => self
                 .parsed_seq_start
                 .as_ref()
                 .err()
-                .cloned()
-                .or_else(|| self.parsed_seq_step.as_ref().err().cloned()),
+                .map(format_fill_parse_error)
+                .or_else(|| self.parsed_seq_step.as_ref().err().map(format_fill_parse_error)),
             FillTab::Random => None,
         }
     }
@@ -357,7 +358,7 @@ impl FillSelectionModal {
                     theme.muted_foreground,
                 )
             }
-            Err(e) => (format!("Error: {e}"), theme.danger),
+            Err(e) => (format!("Error: {}", format_fill_byte_error(*e)), theme.danger),
         };
         let current_byte = self.parsed_byte.as_ref().ok().copied();
 
@@ -406,7 +407,7 @@ impl FillSelectionModal {
                 let dots = if bytes.len() > 8 { "..." } else { "" };
                 (format!("Length: {} bytes | {}{dots}", bytes.len(), hex_repr.join(" ")), theme.muted_foreground)
             }
-            Err(e) => (format!("Error: {e}"), theme.danger),
+            Err(e) => (format!("Error: {}", format_fill_parse_error(e)), theme.danger),
         };
 
         v_flex()
@@ -791,7 +792,7 @@ impl FillSelectionModal {
         let pattern_res = match self.active_tab {
             FillTab::SingleByte => match &self.parsed_byte {
                 Ok(b) => Ok(FillPattern::SingleByte(*b)),
-                Err(e) => Err(e.clone()),
+                Err(e) => Err(format_fill_byte_error(*e)),
             },
             FillTab::Pattern => match &self.parsed_pattern {
                 Ok(bytes) => {
@@ -801,16 +802,16 @@ impl FillSelectionModal {
                         Ok(FillPattern::Pattern(bytes.clone()))
                     }
                 }
-                Err(e) => Err(e.clone()),
+                Err(e) => Err(format_fill_parse_error(e)),
             },
             FillTab::Sequential => {
                 let start = match &self.parsed_seq_start {
                     Ok(s) => *s,
-                    Err(e) => return self.render_preview_error(theme, e).into_any_element(),
+                    Err(e) => return self.render_preview_error(theme, &format_fill_parse_error(e)).into_any_element(),
                 };
                 let step = match &self.parsed_seq_step {
                     Ok(st) => *st,
-                    Err(e) => return self.render_preview_error(theme, e).into_any_element(),
+                    Err(e) => return self.render_preview_error(theme, &format_fill_parse_error(e)).into_any_element(),
                 };
                 Ok(FillPattern::Sequential {
                     width: self.seq_width,

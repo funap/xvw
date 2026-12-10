@@ -1483,7 +1483,7 @@ impl DiffView {
             self.find_count_truncated = false;
             self.last_find_match_range = None;
             self.search_bar.update(cx, |bar, cx| {
-                bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
+                bar.set_match_status(SearchMatchStatus::Error(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
             });
             self.update_highlights(cx);
             return;
@@ -1551,7 +1551,7 @@ impl DiffView {
                             this.find_overview_tail_ranges = Arc::new(Vec::new());
                             this.find_count_truncated = false;
                             this.search_bar.update(cx, |bar, cx| {
-                                bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
+                                bar.set_match_status(SearchMatchStatus::Error(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
                             });
                             this.update_highlights(cx);
                         }

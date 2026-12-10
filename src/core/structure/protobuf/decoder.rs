@@ -79,10 +79,10 @@ pub fn decode_protobuf_buffer(data: &[u8], config: &ProtobufParseConfig, cancel_
             definition_id,
             Vec::new(),
             0,
-            vec![ParseError {
-                message: err.to_string(),
-                offset: config.start_offset,
-            }],
+            vec![ParseError::new(
+                crate::core::structure::types::ParseErrorKind::WireDecode(err.kind),
+                config.start_offset,
+            )],
         )
         .with_protobuf_meta(meta);
     }
@@ -145,10 +145,8 @@ impl<'a> DecoderContext<'a> {
     }
 
     fn push_wire_error(&mut self, err: WireDecodeError) {
-        self.errors.push(ParseError {
-            message: err.to_string(),
-            offset: err.offset,
-        });
+        self.errors
+            .push(ParseError::new(crate::core::structure::types::ParseErrorKind::WireDecode(err.kind), err.offset));
     }
 
     fn push_local_error(&mut self, local_offset: usize, kind: WireDecodeErrorKind) {
@@ -1104,6 +1102,11 @@ mod tests {
         };
         let result = decode_protobuf_buffer(&payload, &cfg, None);
         assert!(!result.errors.is_empty());
-        assert!(result.errors.iter().any(|e| e.message.contains("nesting depth")));
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|e| e.kind == crate::core::structure::types::ParseErrorKind::WireDecode(WireDecodeErrorKind::RecursionLimitExceeded))
+        );
     }
 }

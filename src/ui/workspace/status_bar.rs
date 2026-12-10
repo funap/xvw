@@ -4,8 +4,9 @@ use crate::core::appearance::Appearance;
 use crate::core::changes::{ChangeKind, CursorChangeHint, UnsavedChangeSummary};
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
-use crate::core::format::{HexCase, decode_uint_value_with_case, format_binary_repr, format_size_friendly, format_text_repr};
+use crate::core::format::{HexCase, classify_text_repr, decode_uint_value_with_case, format_binary_repr, format_size_friendly};
 use crate::core::radix::{ByteGroupSize, DisplayRadix};
+use crate::ui::i18n::errors::format_text_repr;
 use crate::ui::icon::IconName;
 use crate::ui::views::diff_view::DiffView;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -225,7 +226,7 @@ impl Render for StatusBar {
                     let slice = d.buffer.get_range(offset, len);
                     if slice.len() == len && len > 0 {
                         let (uint_val, hex_str) = decode_uint_value_with_case(slice, editor.options.is_big_endian, hex_case);
-                        let text_repr = format_text_repr(slice, editor.options.encoding);
+                        let text_repr = format_text_repr(classify_text_repr(slice, editor.options.encoding));
                         let bin_repr = format_binary_repr(uint_val, len);
                         let display_str = format!("Val: {} ({}, {}, {})", hex_str, uint_val, text_repr, bin_repr);
                         let copy_str = format!("{} ({})", hex_str, uint_val);

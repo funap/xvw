@@ -207,7 +207,11 @@ impl Render for GotoOffsetBar {
                     .text_color(if parsed.is_out_of_bounds { theme.warning } else { theme.foreground })
                     .child(display_text)
             }
-            Some(Err(err)) => div().px_1().text_xs().text_color(theme.danger).child(format!("{}", err)),
+            Some(Err(err)) => div()
+                .px_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(crate::ui::i18n::errors::format_goto_parse_error(err)),
         };
 
         let header_strip = div()
