@@ -1,12 +1,11 @@
 [package]
 name = "xvw"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
-description = "Built for curious minds and raw bytes."
+description = "A hex editor for reverse engineering and binary analysis."
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/funap/xvw"
-homepage = "https://github.com/funap/xvw"
 keywords = ["hex-editor", "binary", "gpui", "kaitai-struct", "reverse-engineering"]
 categories = ["development-tools", "gui"]
 

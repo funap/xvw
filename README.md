@@ -3,7 +3,7 @@
 
 # xvw
 
-### Built for curious minds and raw bytes.
+### A hex editor for reverse engineering and binary analysis.
 
 A cross-platform hex editor powered by Zed's GPUI.
 
