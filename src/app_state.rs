@@ -84,6 +84,7 @@ impl AppState {
         cx.set_global(PendingCompareState::default());
 
         cx.set_global(settings.appearance.clone());
+        cx.set_global(settings.language);
         cx.set_global(settings.default_encoding);
         cx.set_global(settings.default_radix);
         cx.set_global(settings.default_group_size);

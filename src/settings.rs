@@ -2,6 +2,7 @@ use crate::core::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::core::diff_export::DiffHtmlExportSettings;
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
+use crate::core::language::Language;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOrder, DisplayRadix, HexCase};
 use crate::core::recent_history::{FileHistory, RecentFileEntry};
@@ -124,6 +125,8 @@ fn default_dark_theme() -> String {
 pub struct Settings {
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub appearance: Appearance,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub language: Language,
     #[serde(default = "default_light_theme", deserialize_with = "deserialize_or_default")]
     pub light_theme: String,
     #[serde(default = "default_dark_theme", deserialize_with = "deserialize_or_default")]
@@ -301,6 +304,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            language: Language::default(),
             light_theme: DEFAULT_LIGHT_THEME.to_string(),
             dark_theme: DEFAULT_DARK_THEME.to_string(),
             theme_mode: ThemeMode::Light,
@@ -371,6 +375,7 @@ impl Settings {
         let theme = Theme::global(cx);
         Self {
             appearance: cx.global::<Appearance>().clone(),
+            language: cx.try_global::<Language>().copied().unwrap_or_default(),
             light_theme: theme.light_theme.name.to_string(),
             dark_theme: theme.dark_theme.name.to_string(),
             theme_mode: theme.mode,
@@ -600,6 +605,7 @@ mod tests {
                 font_family: "Fira Code".into(),
                 font_size: 18.0,
             },
+            language: Language::Ja,
             light_theme: "Solarized Light".into(),
             dark_theme: "Tokyo Night".into(),
             theme_mode: ThemeMode::Dark,
@@ -1141,5 +1147,25 @@ include_checksums = "nope"
         let loaded_invalid = Settings::load_from(&invalid.path).expect("load invalid with fallback");
         assert_eq!(loaded_invalid.light_theme, "Nord Light");
         assert_eq!(loaded_invalid.diff_html_export, DiffHtmlExportSettings::default());
+    }
+
+    #[test]
+    fn language_setting_persists_and_falls_back_on_invalid() {
+        let file = TestSettingsFile::new("language");
+        assert_eq!(Settings::default().language, Language::System);
+
+        for lang in Language::ALL {
+            let settings = Settings {
+                language: *lang,
+                ..Settings::default()
+            };
+            settings.save_to(&file.path).expect("save settings");
+            let loaded = Settings::load_from(&file.path).expect("load settings");
+            assert_eq!(loaded.language, *lang);
+        }
+
+        fs::write(&file.path, "language = \"klingon\"\n").expect("write invalid language");
+        let fallback = Settings::load_from(&file.path).expect("load fallback settings");
+        assert_eq!(fallback.language, Language::System);
     }
 }

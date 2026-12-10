@@ -15,6 +15,8 @@ mod settings;
 mod theme;
 mod ui;
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 use crate::assets::Assets;
 pub use crate::launch_args::{CliArgs, LaunchArgs};
 use ui::workspace::Workspace;
@@ -121,6 +123,7 @@ fn init_panic_hook() {
 fn init_app(cx: &mut App) {
     let settings = settings::Settings::load();
 
+    ui::i18n::init(&settings);
     app_state::AppState::init_with_settings(cx, &settings);
     gpui_kit::init(cx);
     theme::init(cx);

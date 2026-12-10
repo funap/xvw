@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-changed=locales");
+
     #[cfg(windows)]
     {
         let mut res = winres::WindowsResource::new();
