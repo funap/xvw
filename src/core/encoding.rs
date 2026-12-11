@@ -24,20 +24,6 @@ pub enum EncodingCategory {
     Legacy,
 }
 
-impl EncodingCategory {
-    /// Human-readable display label for the category.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Unicode => "Unicode & ASCII",
-            Self::Japanese => "Japanese",
-            Self::ChineseKorean => "Chinese & Korean",
-            Self::Iso8859 => "ISO-8859",
-            Self::Windows => "Windows Code Pages",
-            Self::Legacy => "Legacy / DOS / Mac",
-        }
-    }
-}
-
 /// Supported text encodings in xvw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]

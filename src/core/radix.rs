@@ -14,15 +14,6 @@ pub enum DisplayRadix {
 impl DisplayRadix {
     pub const ALL: [DisplayRadix; 4] = [DisplayRadix::Hexadecimal, DisplayRadix::Decimal, DisplayRadix::Octal, DisplayRadix::Binary];
 
-    pub fn label(&self) -> &'static str {
-        match self {
-            DisplayRadix::Hexadecimal => "Hexadecimal",
-            DisplayRadix::Decimal => "Decimal",
-            DisplayRadix::Octal => "Octal",
-            DisplayRadix::Binary => "Binary",
-        }
-    }
-
     pub fn short_label(&self) -> &'static str {
         match self {
             DisplayRadix::Hexadecimal => "HEX",
@@ -55,15 +46,6 @@ impl ByteGroupSize {
         }
     }
 
-    pub fn label(&self) -> &'static str {
-        match self {
-            ByteGroupSize::One => "1 Byte (8-bit)",
-            ByteGroupSize::Two => "2 Bytes (16-bit)",
-            ByteGroupSize::Four => "4 Bytes (32-bit)",
-            ByteGroupSize::Eight => "8 Bytes (64-bit)",
-        }
-    }
-
     pub fn short_label(&self) -> &'static str {
         match self {
             ByteGroupSize::One => "1B",
@@ -88,13 +70,6 @@ impl ByteOrder {
 
     pub fn is_big_endian(&self) -> bool {
         matches!(self, ByteOrder::BigEndian)
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            ByteOrder::LittleEndian => "Little Endian",
-            ByteOrder::BigEndian => "Big Endian",
-        }
     }
 
     pub fn short_label(&self) -> &'static str {
@@ -131,16 +106,6 @@ impl ByteColoring {
         ByteColoring::Category,
         ByteColoring::Custom,
     ];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            ByteColoring::Uniform => "None",
-            ByteColoring::DimZero => "Dim Zero",
-            ByteColoring::DimPadding => "Dim Padding",
-            ByteColoring::Category => "Category",
-            ByteColoring::Custom => "Custom",
-        }
-    }
 
     /// Returns the explicit category color mapping for this preset, or `None` if `Custom`.
     pub const fn colors(self) -> Option<ByteCategoryColors> {
@@ -218,17 +183,6 @@ impl HexByteCategory {
         HexByteCategory::Max,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            HexByteCategory::Null => "Null (0x00)",
-            HexByteCategory::AsciiControl => "ASCII Control (0x01..0x1F, 0x7F)",
-            HexByteCategory::AsciiWhitespace => "ASCII Whitespace (0x20)",
-            HexByteCategory::AsciiPrintable => "ASCII Printable (0x21..0x7E)",
-            HexByteCategory::NonAscii => "Non-ASCII (0x80..0xFE)",
-            HexByteCategory::Max => "0xFF",
-        }
-    }
-
     pub fn id(self) -> &'static str {
         match self {
             HexByteCategory::Null => "null",
@@ -268,19 +222,6 @@ impl CategoryColor {
         CategoryColor::Cyan,
         CategoryColor::Magenta,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            CategoryColor::Default => "Default",
-            CategoryColor::Muted => "Gray",
-            CategoryColor::Red => "Red",
-            CategoryColor::Green => "Green",
-            CategoryColor::Blue => "Blue",
-            CategoryColor::Yellow => "Yellow",
-            CategoryColor::Cyan => "Cyan",
-            CategoryColor::Magenta => "Magenta",
-        }
-    }
 }
 
 /// Configuration for individual byte category colors.
@@ -910,11 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn test_byte_coloring_labels_and_serde() {
-        for coloring in ByteColoring::ALL {
-            assert!(!coloring.label().is_empty());
-        }
-
+    fn test_byte_coloring_serde() {
         let serialized = serde_json::to_string(&ByteColoring::DimZero).expect("serialize");
         assert_eq!(serialized, "\"dim_zero\"");
         let deserialized: ByteColoring = serde_json::from_str("\"dim_zero\"").expect("deserialize");
@@ -1120,9 +1057,8 @@ mod tests {
     }
 
     #[test]
-    fn test_category_color_labels_and_serde() {
+    fn test_category_color_serde() {
         for color in CategoryColor::ALL {
-            assert!(!color.label().is_empty());
             let serialized = serde_json::to_string(color).expect("serialize");
             let deserialized: CategoryColor = serde_json::from_str(&serialized).expect("deserialize");
             assert_eq!(*color, deserialized);

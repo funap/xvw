@@ -21,15 +21,6 @@ impl SequentialWidth {
             Self::U64 => 8,
         }
     }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::U8 => "1 Byte",
-            Self::U16 => "2 Bytes",
-            Self::U32 => "4 Bytes",
-            Self::U64 => "8 Bytes",
-        }
-    }
 }
 
 /// Random generation mode.
@@ -496,10 +487,10 @@ mod tests {
     }
 
     #[test]
-    fn test_sequential_width_label() {
-        assert_eq!(SequentialWidth::U8.label(), "1 Byte");
-        assert_eq!(SequentialWidth::U16.label(), "2 Bytes");
-        assert_eq!(SequentialWidth::U32.label(), "4 Bytes");
-        assert_eq!(SequentialWidth::U64.label(), "8 Bytes");
+    fn test_sequential_width_byte_size() {
+        assert_eq!(SequentialWidth::U8.byte_size(), 1);
+        assert_eq!(SequentialWidth::U16.byte_size(), 2);
+        assert_eq!(SequentialWidth::U32.byte_size(), 4);
+        assert_eq!(SequentialWidth::U64.byte_size(), 8);
     }
 }

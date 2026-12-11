@@ -5,7 +5,7 @@ use crate::core::diff_export::{DiffHtmlLayout, DiffHtmlScope};
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::EncodingCategory;
 use crate::core::entropy::EntropyLevel;
-use crate::core::fill::RandomMode;
+use crate::core::fill::{RandomMode, SequentialWidth};
 use crate::core::format::{FileFormat, HexCase};
 use crate::core::inspector::InspectorField;
 use crate::core::radix::{ByteColoring, ByteGroupSize, ByteOrder, CategoryColor, DisplayRadix, HexByteCategory};
@@ -131,6 +131,16 @@ pub fn random_mode_label(mode: RandomMode) -> String {
     match mode {
         RandomMode::Pseudo => t!("labels.random_mode.pseudo").into_owned(),
         RandomMode::Cryptographic => t!("labels.random_mode.cryptographic").into_owned(),
+    }
+}
+
+/// Returns the localized label for a [`SequentialWidth`].
+pub fn sequential_width_label(width: SequentialWidth) -> String {
+    match width {
+        SequentialWidth::U8 => t!("labels.sequential_width.u8").into_owned(),
+        SequentialWidth::U16 => t!("labels.sequential_width.u16").into_owned(),
+        SequentialWidth::U32 => t!("labels.sequential_width.u32").into_owned(),
+        SequentialWidth::U64 => t!("labels.sequential_width.u64").into_owned(),
     }
 }
 

@@ -332,6 +332,11 @@ labels:
   random_mode:
     pseudo: "Pseudo-random (Fast)"
     cryptographic: "Cryptographic (OS RNG)"
+  sequential_width:
+    u8: "1 Byte"
+    u16: "2 Bytes"
+    u32: "4 Bytes"
+    u64: "8 Bytes"
   hex_case:
     lower: "Lowercase (0a ff)"
     upper: "Uppercase (0A FF)"

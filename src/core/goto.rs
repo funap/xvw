@@ -9,16 +9,6 @@ pub enum GotoRadix {
     Dec,
 }
 
-#[allow(dead_code)]
-impl GotoRadix {
-    pub fn label(&self) -> &'static str {
-        match self {
-            GotoRadix::Hex => "Hex",
-            GotoRadix::Dec => "Dec",
-        }
-    }
-}
-
 /// The jump origin / mode of the parsed offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GotoOrigin {

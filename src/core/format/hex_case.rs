@@ -13,14 +13,6 @@ pub enum HexCase {
 impl HexCase {
     pub const ALL: [HexCase; 2] = [HexCase::Lower, HexCase::Upper];
 
-    /// Human-readable label for settings UI.
-    pub fn label(&self) -> &'static str {
-        match self {
-            HexCase::Lower => "Lowercase (a-f)",
-            HexCase::Upper => "Uppercase (A-F)",
-        }
-    }
-
     /// Fast 16-element byte table for hexadecimal digits.
     #[inline]
     pub const fn digits(&self) -> &'static [u8; 16] {

@@ -651,10 +651,10 @@ impl FillSelectionModal {
     }
 
     fn render_sequential_section(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let width_btn = |w: SequentialWidth, label: &'static str, cx: &mut Context<Self>| {
+        let width_btn = |w: SequentialWidth, cx: &mut Context<Self>| {
             let is_sel = self.seq_width == w;
-            Button::new(ElementId::Name(format!("width-{label}").into()))
-                .label(label)
+            Button::new(ElementId::Name(format!("width-{}", w.byte_size()).into()))
+                .label(crate::ui::i18n::labels::sequential_width_label(w))
                 .with_size(Size::XSmall)
                 .when(is_sel, |b| b.primary())
                 .when(!is_sel, |b| b.ghost())
@@ -695,10 +695,10 @@ impl FillSelectionModal {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(rust_i18n::t!("dialog.fill_selection.width_label").into_owned()),
                             )
-                            .child(width_btn(SequentialWidth::U8, SequentialWidth::U8.label(), cx))
-                            .child(width_btn(SequentialWidth::U16, SequentialWidth::U16.label(), cx))
-                            .child(width_btn(SequentialWidth::U32, SequentialWidth::U32.label(), cx))
-                            .child(width_btn(SequentialWidth::U64, SequentialWidth::U64.label(), cx)),
+                            .child(width_btn(SequentialWidth::U8, cx))
+                            .child(width_btn(SequentialWidth::U16, cx))
+                            .child(width_btn(SequentialWidth::U32, cx))
+                            .child(width_btn(SequentialWidth::U64, cx)),
                     )
                     .when(self.seq_width != SequentialWidth::U8, |el| {
                         el.child(
@@ -1064,7 +1064,7 @@ impl FillSelectionModal {
                 };
                 rust_i18n::t!(
                     "dialog.fill_selection.note_sequential",
-                    width = width.label(),
+                    width = crate::ui::i18n::labels::sequential_width_label(*width),
                     start = start,
                     step = format!("{step:+}"),
                     order = order_str

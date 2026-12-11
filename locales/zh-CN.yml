@@ -332,6 +332,11 @@ labels:
   random_mode:
     pseudo: "伪随机（快速）"
     cryptographic: "加密安全（OS RNG）"
+  sequential_width:
+    u8: "1 字节"
+    u16: "2 字节"
+    u32: "4 字节"
+    u64: "8 字节"
   hex_case:
     lower: "小写 (0a ff)"
     upper: "大写 (0A FF)"
