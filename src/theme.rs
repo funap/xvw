@@ -148,8 +148,6 @@ pub fn selection_background(selection_color: Hsla, is_focused: bool) -> Hsla {
     if is_focused { selection_color } else { selection_color.opacity(0.5) }
 }
 
-pub const FOLLOW_APP_THEME_OPTION: &str = "Follow App Theme";
-
 /// Typed select item pairing a [`DiffHtmlTheme`] value with a localized display label.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffHtmlThemeOption {
@@ -796,8 +794,8 @@ mod tests {
 
         let registry = load_themes_from_assets(&Assets);
         let names = theme_names(registry.themes());
-        let options = diff_html_theme_items(&names, FOLLOW_APP_THEME_OPTION);
-        assert_eq!(options[0].title().as_ref(), FOLLOW_APP_THEME_OPTION);
+        let options = diff_html_theme_items(&names, "Follow App Theme");
+        assert_eq!(options[0].title().as_ref(), "Follow App Theme");
         assert_eq!(options[0].value(), &DiffHtmlTheme::FollowApp);
         assert_eq!(options.len(), names.len() + 1);
 

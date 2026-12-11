@@ -793,3 +793,131 @@ workspace:
   insert_kind_hex_bytes: "bytes hexadecimales"
   notify_failed_decode_selection: "Error al decodificar la selección como %{algorithm}: %{detail}"
   notify_failed_decompress_selection: "Error al descomprimir la selección como %{algorithm}: %{detail}"
+
+settings:
+  title: "Ajustes"
+  subtitle: "Los cambios se aplican y guardan automáticamente"
+  filter_placeholder: "Filtrar ajustes..."
+  reset_all: "Restablecer todo"
+  reset_all_tooltip: "Restablecer todos los ajustes a sus valores predeterminados"
+  no_matching: "Ningún ajuste coincide con \"%{query}\""
+  reset_all_done: "Todos los ajustes se restablecieron a los valores predeterminados"
+  reset_to_default: "Restablecer al valor predeterminado"
+  reset_to_default_value: "Restablecer al predeterminado (%{value})"
+  reset_setting_done: "%{name} restablecido al valor predeterminado"
+  reset_category_color: "Restablecer categoría al valor predeterminado"
+  reset_category_color_done: "Color de %{category} restablecido al valor predeterminado"
+  reset_byte_coloring_tooltip: "Restablecer coloración de bytes y colores de categoría"
+  enabled: "Activado"
+  disabled: "Desactivado"
+  disabled_static_html: "Desactivado (HTML estático)"
+  unit_bytes: "bytes"
+  unit_rows: "filas"
+  reset_dialog:
+    title: "Restablecer todos los ajustes"
+    message: "¿Restaurar las preferencias de idioma, tema, editor, coloración de bytes, análisis de estructura y exportación HTML de diferencias a sus valores predeterminados?"
+  validation:
+    font_family_empty: "La familia de fuente no puede estar vacía"
+    enter_number: "Introduce un número (%{min}–%{max})"
+    enter_integer: "Introduce un entero (%{min}–%{max})"
+    between: "Debe estar entre %{min} y %{max}"
+    at_most: "Debe ser como máximo %{max}"
+  section:
+    appearance: "APARIENCIA"
+    editor: "EDITOR"
+    structure: "ANÁLISIS DE ESTRUCTURA"
+    diff_html: "EXPORTACIÓN HTML DE DIFERENCIAS"
+  language:
+    label: "Idioma"
+    description: "Idioma de visualización de la interfaz de usuario"
+  theme:
+    label: "Tema"
+    description: "Tema de color para el editor y el espacio de trabajo"
+  font_family:
+    label: "Familia de fuente"
+    description: "Fuente monoespaciada usada en las vistas hexadecimal, ASCII e inspector"
+  font_size:
+    label: "Tamaño de fuente"
+    description: "Tamaño de fuente del editor en puntos (8–72)"
+  bytes_per_row:
+    label: "Bytes por fila"
+    description: "Número de bytes mostrados por fila (1–64)"
+  default_encoding:
+    label: "Codificación predeterminada"
+    description: "Decodificación de texto inicial usada para archivos recién abiertos"
+  default_radix:
+    label: "Base numérica predeterminada"
+    description: "Base numérica para los valores de byte en pestañas nuevas"
+  hex_case:
+    label: "Mayúsculas/minúsculas hex"
+    description: "Dígitos en mayúsculas (A–F) o minúsculas (a–f) en toda la interfaz"
+  default_grouping:
+    label: "Agrupación predeterminada"
+    description: "Número de bytes agrupados por celda"
+  default_byte_order:
+    label: "Orden de bytes predeterminado"
+    description: "Endianness para agrupaciones multibyte y vistas previas de estado"
+  overwrite_delete:
+    label: "Suprimir / Cortar en sobrescritura"
+    description: "Elige si Suprimir, Retroceso y Cortar eliminan bytes o rellenan con ceros en modo sobrescritura"
+  byte_coloring:
+    label: "Coloración de bytes"
+    description: "Colorea bytes hexadecimales por categoría de valor para agilizar el análisis visual"
+    category_colors: "Colores por categoría"
+    custom_overrides: "Valores personalizados"
+    preset: "Preajuste: %{name}"
+  unsaved_markers:
+    label: "Marcadores de cambios sin guardar"
+    description: "Resalta ediciones sin guardar con barras laterales, subrayados y marcas en la barra de desplazamiento"
+  yaml_sha_threshold:
+    label: "Umbral SHA de YAML"
+    description: "Longitud en bytes a partir de la cual la exportación YAML resume bytes sin procesar como SHA-256 (0 desactiva)"
+    default_hint: "32 bytes"
+  yaml_include_offsets:
+    label: "Incluir desplazamientos en YAML"
+    description: "Incluir comentarios de desplazamiento de bytes al exportar estructuras analizadas a YAML"
+  diff_html:
+    scope:
+      label: "Alcance predeterminado"
+      description: "Exportar filas con diferencias y contexto circundante o todas las filas"
+    context_rows:
+      label: "Filas de contexto"
+      description: "Filas sin cambios mostradas antes y después de cada bloque de diferencias (0–64)"
+      default_hint: "4 filas"
+    max_rows:
+      label: "Máximo de filas exportadas"
+      description: "Número máximo de filas de datos exportadas a HTML (0 = ilimitado, máx. 1,000,000)"
+      default_hint: "10,000 filas"
+    layout:
+      label: "Diseño predeterminado"
+      description: "Diseño inicial usado al abrir el informe HTML"
+    theme:
+      label: "Tema predeterminado"
+      description: "Seguir el tema activo de la aplicación o elegir un tema de xvw dedicado para exportaciones HTML"
+    inherit_display:
+      label: "Heredar visualización de Diff View"
+      description: "Usar codificación, base, agrupación, endianness y bytes/fila de la vista de diferencias activa"
+    include_text:
+      label: "Incluir columna de texto"
+      description: "Mostrar vista previa de texto decodificado junto a los valores de byte en el informe HTML"
+    include_checksums:
+      label: "Incluir sumas de comprobación"
+      description: "Calcular e incrustar resúmenes SHA-256 y CRC32 en las tarjetas de resumen"
+    include_full_paths:
+      label: "Incluir rutas completas"
+      description: "Incrustar rutas locales completas además de los nombres de archivo"
+    open_after_export:
+      label: "Abrir en el navegador al exportar"
+      description: "Abrir automáticamente el archivo HTML generado en el navegador predeterminado"
+    interactive:
+      label: "Funciones interactivas (JS en línea)"
+      description: "Interruptor principal para incrustar controles JavaScript en línea en el HTML exportado"
+    interactive_nav:
+      label: "Interactivo: Navegación y filtro de diferencias"
+      description: "Activar salto a bloque anterior/siguiente, atajos de teclado y filtro de solo filas con diferencias"
+    interactive_toggles:
+      label: "Interactivo: Selector de diseño"
+      description: "Activar botones de barra de herramientas para alternar entre Lado a lado y Unificado"
+    interactive_inspector:
+      label: "Interactivo: Sincronización al pasar el ratón e inspector"
+      description: "Activar resaltado sincronizado de celdas izquierda/derecha e inspector inferior de bytes"

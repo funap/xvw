@@ -793,3 +793,131 @@ workspace:
   insert_kind_hex_bytes: "十六进制字节"
   notify_failed_decode_selection: "将选区解码为 %{algorithm} 失败：%{detail}"
   notify_failed_decompress_selection: "将选区解压为 %{algorithm} 失败：%{detail}"
+
+settings:
+  title: "设置"
+  subtitle: "更改会自动应用并保存"
+  filter_placeholder: "筛选设置..."
+  reset_all: "全部重置"
+  reset_all_tooltip: "将所有设置重置为默认值"
+  no_matching: "没有匹配 \"%{query}\" 的设置"
+  reset_all_done: "已将所有设置重置为默认值"
+  reset_to_default: "重置为默认值"
+  reset_to_default_value: "重置为默认值 (%{value})"
+  reset_setting_done: "已将 %{name} 重置为默认值"
+  reset_category_color: "将类别颜色重置为默认值"
+  reset_category_color_done: "已将 %{category} 颜色重置为默认值"
+  reset_byte_coloring_tooltip: "将字节着色与类别颜色重置为默认值"
+  enabled: "已启用"
+  disabled: "已禁用"
+  disabled_static_html: "已禁用（静态 HTML）"
+  unit_bytes: "字节"
+  unit_rows: "行"
+  reset_dialog:
+    title: "重置所有设置"
+    message: "是否将语言、主题、编辑器、字节着色、结构分析和差异 HTML 导出偏好恢复为默认值？"
+  validation:
+    font_family_empty: "字体系列不能为空"
+    enter_number: "请输入数字 (%{min}–%{max})"
+    enter_integer: "请输入整数 (%{min}–%{max})"
+    between: "必须介于 %{min} 和 %{max} 之间"
+    at_most: "最大不能超过 %{max}"
+  section:
+    appearance: "外观"
+    editor: "编辑器"
+    structure: "结构分析"
+    diff_html: "差异 HTML 导出"
+  language:
+    label: "语言"
+    description: "用户界面的显示语言"
+  theme:
+    label: "主题"
+    description: "编辑器与工作区的配色主题"
+  font_family:
+    label: "字体系列"
+    description: "十六进制、ASCII 与检查器视图使用的等宽字体"
+  font_size:
+    label: "字体大小"
+    description: "编辑器字号（8–72 pt）"
+  bytes_per_row:
+    label: "每行字节数"
+    description: "每行显示的字节数量（1–64）"
+  default_encoding:
+    label: "默认编码"
+    description: "新打开文件时使用的初始文本编码"
+  default_radix:
+    label: "默认进制"
+    description: "新标签页中字节值的显示进制"
+  hex_case:
+    label: "十六进制大小写"
+    description: "界面中十六进制数字使用大写（A–F）或小写（a–f）"
+  default_grouping:
+    label: "默认分组"
+    description: "每个单元格组合显示的字节数"
+  default_byte_order:
+    label: "默认字节序"
+    description: "多字节分组和状态栏预览使用的字节序"
+  overwrite_delete:
+    label: "覆盖模式删除 / 剪切"
+    description: "选择在覆盖模式下按 Delete、Backspace 或剪切时删除字节还是填充 0x00"
+  byte_coloring:
+    label: "字节着色"
+    description: "按字节类别着色以便更快地视觉扫描"
+    category_colors: "类别颜色"
+    custom_overrides: "自定义覆盖"
+    preset: "预设: %{name}"
+  unsaved_markers:
+    label: "未保存更改标记"
+    description: "使用类 Git 差异的边栏条、下划线和滚动条标记高亮未保存的修改"
+  yaml_sha_threshold:
+    label: "YAML SHA 阈值"
+    description: "超过该字节长度时，YAML 导出将以 SHA-256 哈希代替原始字节（0 表示禁用）"
+    default_hint: "32 字节"
+  yaml_include_offsets:
+    label: "YAML 包含偏移"
+    description: "导出解析结构到 YAML 时包含字节偏移注释"
+  diff_html:
+    scope:
+      label: "默认范围"
+      description: "导出带上下文的差异行或全部行"
+    context_rows:
+      label: "上下文行数"
+      description: "每个差异块前后显示的未变更行数（0–64）"
+      default_hint: "4 行"
+    max_rows:
+      label: "最大导出行数"
+      description: "导出到 HTML 的最大数据行数（0 = 不限，最大 1,000,000）"
+      default_hint: "10,000 行"
+    layout:
+      label: "默认布局"
+      description: "打开导出的 HTML 报告时的初始布局"
+    theme:
+      label: "默认主题"
+      description: "跟随当前应用主题或为 HTML 导出选择专用 xvw 主题"
+    inherit_display:
+      label: "继承差异视图显示设置"
+      description: "使用当前差异视图的编码、进制、分组、字节序和每行字节数"
+    include_text:
+      label: "包含文本列"
+      description: "在 HTML 报告中与字节值并排显示解码后的文本预览"
+    include_checksums:
+      label: "包含校验和"
+      description: "计算并将 SHA-256 与 CRC32 摘要嵌入摘要卡片"
+    include_full_paths:
+      label: "包含完整文件路径"
+      description: "除文件名外还嵌入完整的本地文件系统路径"
+    open_after_export:
+      label: "导出后在浏览器中打开"
+      description: "自动在默认浏览器中打开生成的 HTML 文件"
+    interactive:
+      label: "交互功能（内联 JS）"
+      description: "在导出的 HTML 中嵌入内联 JavaScript 控件的总开关"
+    interactive_nav:
+      label: "交互：差异导航与筛选"
+      description: "启用上/下一处差异跳转、快捷键以及仅显示差异行筛选"
+    interactive_toggles:
+      label: "交互：布局切换器"
+      description: "启用切换并排视图 / 统一视图的工具栏按钮"
+    interactive_inspector:
+      label: "交互：悬停同步与字节检查器"
+      description: "启用左右单元格同步悬停高亮和底部字节检查器"

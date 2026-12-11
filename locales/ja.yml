@@ -793,3 +793,131 @@ workspace:
   insert_kind_hex_bytes: "16進バイト列"
   notify_failed_decode_selection: "選択範囲を %{algorithm} としてデコードできませんでした: %{detail}"
   notify_failed_decompress_selection: "選択範囲を %{algorithm} として展開できませんでした: %{detail}"
+
+settings:
+  title: "設定"
+  subtitle: "変更は自動的に適用・保存されます"
+  filter_placeholder: "設定を絞り込む..."
+  reset_all: "すべてリセット"
+  reset_all_tooltip: "すべての設定をデフォルト値にリセット"
+  no_matching: "\"%{query}\" に一致する設定がありません"
+  reset_all_done: "すべての設定をデフォルト値にリセットしました"
+  reset_to_default: "デフォルトにリセット"
+  reset_to_default_value: "デフォルトにリセット (%{value})"
+  reset_setting_done: "%{name} をデフォルトにリセットしました"
+  reset_category_color: "カテゴリ色をデフォルトにリセット"
+  reset_category_color_done: "%{category} の色をデフォルトにリセットしました"
+  reset_byte_coloring_tooltip: "バイト色分けとカテゴリ色をデフォルトにリセット"
+  enabled: "有効"
+  disabled: "無効"
+  disabled_static_html: "無効（静的 HTML）"
+  unit_bytes: "バイト"
+  unit_rows: "行"
+  reset_dialog:
+    title: "すべての設定をリセット"
+    message: "言語、テーマ、エディタ、バイト色分け、構造解析、および差分 HTML エクスポートの設定をデフォルト値に戻しますか？"
+  validation:
+    font_family_empty: "フォントファミリーを入力してください"
+    enter_number: "数値を入力してください (%{min}–%{max})"
+    enter_integer: "整数を入力してください (%{min}–%{max})"
+    between: "%{min} から %{max} の間で指定してください"
+    at_most: "%{max} 以下で指定してください"
+  section:
+    appearance: "外観"
+    editor: "エディタ"
+    structure: "構造解析"
+    diff_html: "差分 HTML エクスポート"
+  language:
+    label: "言語"
+    description: "ユーザーインターフェースの表示言語"
+  theme:
+    label: "テーマ"
+    description: "エディタとワークスペースのカラーテーマ"
+  font_family:
+    label: "フォントファミリー"
+    description: "16進・ASCII・インスペクタ表示で使用する等幅フォント"
+  font_size:
+    label: "フォントサイズ"
+    description: "エディタのフォントサイズ（8–72 pt）"
+  bytes_per_row:
+    label: "1行あたりのバイト数"
+    description: "1行に表示するバイト数（1–64）"
+  default_encoding:
+    label: "デフォルトエンコーディング"
+    description: "新しく開くファイルで使用する初期文字エンコーディング"
+  default_radix:
+    label: "デフォルト基数"
+    description: "新しいタブでのバイト値の表記基数"
+  hex_case:
+    label: "16進数の大文字・小文字"
+    description: "UI 全体での16進表記の大文字（A–F）または小文字（a–f）"
+  default_grouping:
+    label: "デフォルトグループ化"
+    description: "1セルにまとめて表示するバイト数"
+  default_byte_order:
+    label: "デフォルトバイトオーダー"
+    description: "マルチバイトグループおよびステータスプレビューのエンディアン"
+  overwrite_delete:
+    label: "上書きモードでの Delete / 切り取り"
+    description: "上書きモードで Delete・Backspace・切り取り時にバイトを削除するか 0x00 で埋めるかを選択"
+  byte_coloring:
+    label: "バイト色分け"
+    description: "バイト値の種別ごとに色分けして視覚的に判別しやすくする"
+    category_colors: "カテゴリ別カラー"
+    custom_overrides: "カスタム設定"
+    preset: "プリセット: %{name}"
+  unsaved_markers:
+    label: "未保存変更マーカー"
+    description: "未保存の編集箇所をガターバー・下線・スクロールバーマーカーで強調表示"
+  yaml_sha_threshold:
+    label: "YAML SHA しきい値"
+    description: "YAML エクスポート時に生バイトを SHA-256 ハッシュに要約するバイト長しきい値（0 で無効）"
+    default_hint: "32 バイト"
+  yaml_include_offsets:
+    label: "YAML オフセット出力"
+    description: "解析構造の YAML エクスポート時にバイトオフセットのコメントを含める"
+  diff_html:
+    scope:
+      label: "デフォルト出力範囲"
+      description: "差分行と前後行を出力するか、すべての行を出力するかを選択"
+    context_rows:
+      label: "コンテキスト行数"
+      description: "各差分チャンクの前後に表示する未変更行数（0–64）"
+      default_hint: "4 行"
+    max_rows:
+      label: "最大出力行数"
+      description: "HTML に出力するデータ行数の上限（0 = 無制限、最大 1,000,000）"
+      default_hint: "10,000 行"
+    layout:
+      label: "デフォルトレイアウト"
+      description: "HTML レポートを開いたときの初期レイアウト"
+    theme:
+      label: "デフォルトテーマ"
+      description: "アプリのテーマに追従するか、HTML エクスポート専用の xvw テーマを選択"
+    inherit_display:
+      label: "差分ビューの表示設定を継承"
+      description: "アクティブな差分ビューのエンコーディング・基数・グループ化・エンディアン・1行バイト数を使用"
+    include_text:
+      label: "テキスト列を含める"
+      description: "HTML レポートにバイト値と並べてデコード済みテキストプレビューを表示"
+    include_checksums:
+      label: "チェックサムを含める"
+      description: "SHA-256 と CRC32 ダイジェストを計算してサマリーカードに埋め込む"
+    include_full_paths:
+      label: "フルパスを含める"
+      description: "ファイル名に加えてローカルファイルシステムのフルパスを埋め込む"
+    open_after_export:
+      label: "エクスポート後にブラウザで開く"
+      description: "生成した HTML ファイルを自動的に既定のブラウザで開く"
+    interactive:
+      label: "インタラクティブ機能（インライン JS）"
+      description: "エクスポート HTML にインライン JavaScript コントロールを埋め込むマスタースイッチ"
+    interactive_nav:
+      label: "インタラクティブ: 差分ナビゲーションと絞り込み"
+      description: "前/次の差分ジャンプ、キーボードショートカット、差分行のみ表示フィルタを有効化"
+    interactive_toggles:
+      label: "インタラクティブ: レイアウト切替"
+      description: "並列表示 / 統合表示を切り替えるツールバーボタンを有効化"
+    interactive_inspector:
+      label: "インタラクティブ: ホバー同期とバイトインスペクタ"
+      description: "左右セルのホバー連動ハイライトと下部バイトインスペクタを有効化"

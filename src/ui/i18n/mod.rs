@@ -44,7 +44,6 @@ pub fn init(settings: &Settings) {
 
 /// Updates the active UI language, rebuilds application menus, refreshes all windows,
 /// and persists the setting.
-#[allow(dead_code)]
 pub fn set_language(language: Language, cx: &mut App) {
     apply_language(language);
     cx.set_global(language);
@@ -57,7 +56,6 @@ pub fn set_language(language: Language, cx: &mut App) {
 ///
 /// Concrete languages always display their native endonym so users can always recognize
 /// and switch back to their preferred language regardless of the active locale.
-#[allow(dead_code)]
 pub fn language_label(language: Language) -> SharedString {
     match language.native_name() {
         Some(name) => SharedString::from(name),

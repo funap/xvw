@@ -793,3 +793,131 @@ workspace:
   insert_kind_hex_bytes: "hex bytes"
   notify_failed_decode_selection: "Failed to decode selection as %{algorithm}: %{detail}"
   notify_failed_decompress_selection: "Failed to decompress selection as %{algorithm}: %{detail}"
+
+settings:
+  title: "Settings"
+  subtitle: "Changes are applied and saved automatically"
+  filter_placeholder: "Filter settings..."
+  reset_all: "Reset All"
+  reset_all_tooltip: "Reset all settings to their default values"
+  no_matching: "No settings matching \"%{query}\""
+  reset_all_done: "Reset all settings to defaults"
+  reset_to_default: "Reset to default"
+  reset_to_default_value: "Reset to default (%{value})"
+  reset_setting_done: "Reset %{name} to default"
+  reset_category_color: "Reset category to default"
+  reset_category_color_done: "Reset %{category} color to default"
+  reset_byte_coloring_tooltip: "Reset Byte Coloring & Category Colors to default"
+  enabled: "Enabled"
+  disabled: "Disabled"
+  disabled_static_html: "Disabled (Static HTML)"
+  unit_bytes: "bytes"
+  unit_rows: "rows"
+  reset_dialog:
+    title: "Reset All Settings"
+    message: "Restore Language, Theme, Editor, Byte Coloring, Structure Analysis, and Diff HTML Export preferences to their default values?"
+  validation:
+    font_family_empty: "Font family cannot be empty"
+    enter_number: "Enter a number (%{min}–%{max})"
+    enter_integer: "Enter an integer (%{min}–%{max})"
+    between: "Must be between %{min} and %{max}"
+    at_most: "Must be at most %{max}"
+  section:
+    appearance: "APPEARANCE"
+    editor: "EDITOR"
+    structure: "STRUCTURE ANALYSIS"
+    diff_html: "DIFF HTML EXPORT"
+  language:
+    label: "Language"
+    description: "Display language for the user interface"
+  theme:
+    label: "Theme"
+    description: "Color theme for the editor and workspace"
+  font_family:
+    label: "Font Family"
+    description: "Monospace font used in hex, ASCII, and inspector views"
+  font_size:
+    label: "Font Size"
+    description: "Editor font size in points (8–72)"
+  bytes_per_row:
+    label: "Bytes Per Row"
+    description: "Number of bytes displayed per row (1–64)"
+  default_encoding:
+    label: "Default Encoding"
+    description: "Initial text decoding used for newly opened files"
+  default_radix:
+    label: "Default Radix"
+    description: "Number base for byte values in newly opened tabs"
+  hex_case:
+    label: "Hex Case"
+    description: "Uppercase (A–F) or lowercase (a–f) digits across the UI"
+  default_grouping:
+    label: "Default Grouping"
+    description: "Number of bytes grouped together per cell"
+  default_byte_order:
+    label: "Default Byte Order"
+    description: "Endianness for multi-byte grouping and status previews"
+  overwrite_delete:
+    label: "Overwrite Delete / Cut"
+    description: "Choose whether Delete, Backspace, and Cut remove bytes or zero-fill in Overwrite mode"
+  byte_coloring:
+    label: "Byte Coloring"
+    description: "Color hex bytes by value category for faster visual scanning"
+    category_colors: "Category Colors"
+    custom_overrides: "Custom overrides"
+    preset: "Preset: %{name}"
+  unsaved_markers:
+    label: "Unsaved Change Markers"
+    description: "Highlight unsaved edits with git-diff style gutter bars, underlines, and scrollbar marks"
+  yaml_sha_threshold:
+    label: "YAML SHA Threshold"
+    description: "Byte length above which YAML export summarizes raw bytes as SHA-256 (0 disables)"
+    default_hint: "32 bytes"
+  yaml_include_offsets:
+    label: "YAML Include Offsets"
+    description: "Include byte offset comments when exporting parsed structures to YAML"
+  diff_html:
+    scope:
+      label: "Default Scope"
+      description: "Export differing rows with surrounding context or all rows"
+    context_rows:
+      label: "Context Rows"
+      description: "Unchanged rows shown before and after each diff chunk (0–64)"
+      default_hint: "4 rows"
+    max_rows:
+      label: "Max Exported Rows"
+      description: "Maximum data rows exported to HTML (0 = unlimited, max 1,000,000)"
+      default_hint: "10,000 rows"
+    layout:
+      label: "Default Layout"
+      description: "Initial layout used when opening the HTML report"
+    theme:
+      label: "Default Theme"
+      description: "Follow the active application theme or select a dedicated xvw theme for HTML exports"
+    inherit_display:
+      label: "Inherit Diff View Display"
+      description: "Use the active Diff View encoding, radix, grouping, endianness, and bytes/row"
+    include_text:
+      label: "Include Text Column"
+      description: "Show decoded text preview alongside byte values in the HTML report"
+    include_checksums:
+      label: "Include Checksums"
+      description: "Compute and embed SHA-256 and CRC32 digests in the summary cards"
+    include_full_paths:
+      label: "Include Full File Paths"
+      description: "Embed full local filesystem paths in addition to filenames"
+    open_after_export:
+      label: "Open in Browser After Export"
+      description: "Automatically launch the generated HTML file in your default browser"
+    interactive:
+      label: "Interactive Features (Inline JS)"
+      description: "Master toggle for embedding inline JavaScript controls in exported HTML"
+    interactive_nav:
+      label: "Interactive: Diff Navigation & Filter"
+      description: "Enable Prev/Next chunk jumping, keyboard shortcuts, and Diff-rows-only filter"
+    interactive_toggles:
+      label: "Interactive: Layout Switcher"
+      description: "Enable toolbar buttons to toggle Side-by-Side / Unified layout"
+    interactive_inspector:
+      label: "Interactive: Hover Sync & Byte Inspector"
+      description: "Enable synchronized left/right cell hover highlights and bottom byte inspector"

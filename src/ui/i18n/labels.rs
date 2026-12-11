@@ -133,7 +133,6 @@ pub fn random_mode_label(mode: RandomMode) -> String {
 }
 
 /// Returns the localized label for a [`HexCase`].
-#[allow(dead_code)]
 pub fn hex_case_label(hex_case: HexCase) -> String {
     match hex_case {
         HexCase::Lower => t!("labels.hex_case.lower").into_owned(),
@@ -142,7 +141,6 @@ pub fn hex_case_label(hex_case: HexCase) -> String {
 }
 
 /// Returns the localized label for an [`OverwriteDeleteBehavior`].
-#[allow(dead_code)]
 pub fn overwrite_delete_behavior_label(behavior: OverwriteDeleteBehavior) -> String {
     match behavior {
         OverwriteDeleteBehavior::DeleteBytes => t!("labels.overwrite_delete.delete_bytes").into_owned(),
@@ -151,7 +149,6 @@ pub fn overwrite_delete_behavior_label(behavior: OverwriteDeleteBehavior) -> Str
 }
 
 /// Returns the localized label for a [`ByteColoring`] mode.
-#[allow(dead_code)]
 pub fn byte_coloring_label(mode: ByteColoring) -> String {
     match mode {
         ByteColoring::Uniform => t!("labels.byte_coloring.uniform").into_owned(),
@@ -163,7 +160,6 @@ pub fn byte_coloring_label(mode: ByteColoring) -> String {
 }
 
 /// Returns the localized label for a [`HexByteCategory`].
-#[allow(dead_code)]
 pub fn hex_byte_category_label(category: HexByteCategory) -> String {
     match category {
         HexByteCategory::Null => t!("labels.hex_byte_category.null_byte").into_owned(),
@@ -176,7 +172,6 @@ pub fn hex_byte_category_label(category: HexByteCategory) -> String {
 }
 
 /// Returns the localized label for a [`CategoryColor`].
-#[allow(dead_code)]
 pub fn category_color_label(color: CategoryColor) -> String {
     match color {
         CategoryColor::Default => t!("labels.category_color.default").into_owned(),
@@ -201,7 +196,6 @@ pub fn checksum_category_label(category: ChecksumCategory) -> String {
 }
 
 /// Returns the localized label for a [`DiffHtmlScope`].
-#[allow(dead_code)]
 pub fn diff_html_scope_label(scope: DiffHtmlScope) -> String {
     match scope {
         DiffHtmlScope::Context => t!("labels.diff_html_scope.context").into_owned(),
@@ -210,7 +204,6 @@ pub fn diff_html_scope_label(scope: DiffHtmlScope) -> String {
 }
 
 /// Returns the localized label for a [`DiffHtmlLayout`].
-#[allow(dead_code)]
 pub fn diff_html_layout_label(layout: DiffHtmlLayout) -> String {
     match layout {
         DiffHtmlLayout::SideBySide => t!("labels.diff_html_layout.side_by_side").into_owned(),

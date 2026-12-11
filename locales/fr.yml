@@ -793,3 +793,131 @@ workspace:
   insert_kind_hex_bytes: "octets hexadécimaux"
   notify_failed_decode_selection: "Échec du décodage de la sélection en tant que %{algorithm} : %{detail}"
   notify_failed_decompress_selection: "Échec de la décompression de la sélection en tant que %{algorithm} : %{detail}"
+
+settings:
+  title: "Paramètres"
+  subtitle: "Les modifications sont appliquées et enregistrées automatiquement"
+  filter_placeholder: "Filtrer les paramètres..."
+  reset_all: "Tout réinitialiser"
+  reset_all_tooltip: "Réinitialiser tous les paramètres à leurs valeurs par défaut"
+  no_matching: "Aucun paramètre ne correspond à « %{query} »"
+  reset_all_done: "Tous les paramètres ont été réinitialisés par défaut"
+  reset_to_default: "Réinitialiser par défaut"
+  reset_to_default_value: "Réinitialiser par défaut (%{value})"
+  reset_setting_done: "%{name} réinitialisé par défaut"
+  reset_category_color: "Réinitialiser la catégorie par défaut"
+  reset_category_color_done: "Couleur de %{category} réinitialisée par défaut"
+  reset_byte_coloring_tooltip: "Réinitialiser la coloration des octets et les couleurs de catégorie"
+  enabled: "Activé"
+  disabled: "Désactivé"
+  disabled_static_html: "Désactivé (HTML statique)"
+  unit_bytes: "octets"
+  unit_rows: "lignes"
+  reset_dialog:
+    title: "Réinitialiser tous les paramètres"
+    message: "Restaurer les préférences de langue, thème, éditeur, coloration des octets, analyse de structure et export HTML de différences à leurs valeurs par défaut ?"
+  validation:
+    font_family_empty: "La famille de police ne peut pas être vide"
+    enter_number: "Saisissez un nombre (%{min}–%{max})"
+    enter_integer: "Saisissez un entier (%{min}–%{max})"
+    between: "Doit être compris entre %{min} et %{max}"
+    at_most: "Doit être au maximum %{max}"
+  section:
+    appearance: "APPARENCE"
+    editor: "ÉDITEUR"
+    structure: "ANALYSE DE STRUCTURE"
+    diff_html: "EXPORT HTML DES DIFFÉRENCES"
+  language:
+    label: "Langue"
+    description: "Langue d'affichage de l'interface utilisateur"
+  theme:
+    label: "Thème"
+    description: "Thème de couleurs pour l'éditeur et l'espace de travail"
+  font_family:
+    label: "Famille de police"
+    description: "Police à chasse fixe utilisée dans les vues hexadécimale, ASCII et inspecteur"
+  font_size:
+    label: "Taille de police"
+    description: "Taille de police de l'éditeur en points (8–72)"
+  bytes_per_row:
+    label: "Octets par ligne"
+    description: "Nombre d'octets affichés par ligne (1–64)"
+  default_encoding:
+    label: "Encodage par défaut"
+    description: "Décodage texte initial utilisé pour les fichiers nouvellement ouverts"
+  default_radix:
+    label: "Base numérique par défaut"
+    description: "Base numérique pour les valeurs d'octets dans les nouveaux onglets"
+  hex_case:
+    label: "Casse hexadécimale"
+    description: "Chiffres en majuscules (A–F) ou minuscules (a–f) dans l'interface"
+  default_grouping:
+    label: "Groupement par défaut"
+    description: "Nombre d'octets groupés par cellule"
+  default_byte_order:
+    label: "Boutisme par défaut"
+    description: "Ordre des octets pour les groupes multi-octets et les aperçus"
+  overwrite_delete:
+    label: "Supprimer / Couper en écrasement"
+    description: "Choisir si Suppr, Retour arrière et Couper suppriment les octets ou remplissent de zéros en mode écrasement"
+  byte_coloring:
+    label: "Coloration des octets"
+    description: "Colorer les octets hexadécimaux par catégorie pour faciliter la lecture"
+    category_colors: "Couleurs par catégorie"
+    custom_overrides: "Surcharges personnalisées"
+    preset: "Préréglage : %{name}"
+  unsaved_markers:
+    label: "Marqueurs de modifications non enregistrées"
+    description: "Surligner les modifications non enregistrées avec barres latérales, soulignements et repères de défilement"
+  yaml_sha_threshold:
+    label: "Seuil SHA YAML"
+    description: "Longueur en octets au-delà de laquelle l'export YAML résume les octets bruts en SHA-256 (0 désactive)"
+    default_hint: "32 octets"
+  yaml_include_offsets:
+    label: "Inclure les décalages YAML"
+    description: "Inclure les commentaires de décalage d'octets lors de l'export YAML des structures analysées"
+  diff_html:
+    scope:
+      label: "Portée par défaut"
+      description: "Exporter les lignes différentes avec contexte ou toutes les lignes"
+    context_rows:
+      label: "Lignes de contexte"
+      description: "Lignes inchangées affichées avant et après chaque bloc de différences (0–64)"
+      default_hint: "4 lignes"
+    max_rows:
+      label: "Nombre maximal de lignes exportées"
+      description: "Nombre maximal de lignes de données exportées en HTML (0 = illimité, max 1 000 000)"
+      default_hint: "10 000 lignes"
+    layout:
+      label: "Disposition par défaut"
+      description: "Disposition initiale lors de l'ouverture du rapport HTML"
+    theme:
+      label: "Thème par défaut"
+      description: "Suivre le thème actif de l'application ou choisir un thème xvw dédié pour les exports HTML"
+    inherit_display:
+      label: "Hériter de l'affichage Diff View"
+      description: "Utiliser l'encodage, la base, le groupement, le boutisme et les octets/ligne de la vue Diff active"
+    include_text:
+      label: "Inclure la colonne texte"
+      description: "Afficher l'aperçu du texte décodé à côté des octets dans le rapport HTML"
+    include_checksums:
+      label: "Inclure les sommes de contrôle"
+      description: "Calculer et intégrer les empreintes SHA-256 et CRC32 dans les cartes de résumé"
+    include_full_paths:
+      label: "Inclure les chemins complets"
+      description: "Intégrer les chemins complets du système de fichiers en plus des noms de fichiers"
+    open_after_export:
+      label: "Ouvrir dans le navigateur après export"
+      description: "Ouvrir automatiquement le fichier HTML généré dans le navigateur par défaut"
+    interactive:
+      label: "Fonctions interactives (JS en ligne)"
+      description: "Interrupteur principal pour intégrer les contrôles JavaScript en ligne dans le HTML exporté"
+    interactive_nav:
+      label: "Interactif : Navigation et filtre de différences"
+      description: "Activer la navigation bloc précédent/suivant, les raccourcis clavier et le filtre des lignes modifiées"
+    interactive_toggles:
+      label: "Interactif : Sélecteur de disposition"
+      description: "Activer les boutons permettant de basculer entre Côte à côte et Unifié"
+    interactive_inspector:
+      label: "Interactif : Survol synchronisé et inspecteur"
+      description: "Activer le surlignage synchronisé gauche/droite au survol et l'inspecteur d'octets inférieur"
