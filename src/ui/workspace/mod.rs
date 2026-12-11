@@ -461,6 +461,14 @@ impl Workspace {
         })
         .detach();
 
+        cx.observe_global::<crate::core::language::Language>(|this, cx| {
+            this.sync_title_bar(cx);
+            this.last_native_menu_state.set(None);
+            this.sync_native_menus(cx);
+            cx.notify();
+        })
+        .detach();
+
         let file_tree = left_panel.read(cx).file_tree.clone();
         cx.observe(&file_tree, |this, _, cx| {
             this.sync_native_menus(cx);
@@ -1359,7 +1367,10 @@ impl Workspace {
         let document = Arc::new(RwLock::new(crate::core::document::Document::new(path, buffer)));
         self.open_editor_view(document, window, cx);
         self.restore_editor_focus(window, cx);
-        window.push_notification(crate::ui::notification::info(format!("Opened {filename} ({byte_len} B)")), cx);
+        window.push_notification(
+            crate::ui::notification::info(rust_i18n::t!("workspace.notify_opened_file", filename = filename, bytes = byte_len).into_owned()),
+            cx,
+        );
     }
 
     fn collect_open_tab_paths(&self, cx: &App) -> Vec<PathBuf> {

@@ -341,15 +341,36 @@ fn default_version() -> u32 {
     1
 }
 
+/// Structured error returned when parsing or serializing bookmark YAML.
+#[derive(Debug)]
+pub enum BookmarkYamlError {
+    Parse(serde_yaml::Error),
+    Serialize(serde_yaml::Error),
+}
+
+impl std::fmt::Display for BookmarkYamlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for BookmarkYamlError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Parse(err) | Self::Serialize(err) => Some(err),
+        }
+    }
+}
+
 impl BookmarkFile {
-    pub fn from_yaml(yaml: &str) -> anyhow::Result<Vec<BookmarkItem>> {
+    pub fn from_yaml(yaml: &str) -> Result<Vec<BookmarkItem>, BookmarkYamlError> {
         let mut items = if let Ok(file) = serde_yaml::from_str::<BookmarkFile>(yaml) {
             file.bookmarks
         } else if let Ok(items) = serde_yaml::from_str::<Vec<BookmarkItem>>(yaml) {
             items
         } else {
             let err = serde_yaml::from_str::<BookmarkFile>(yaml).unwrap_err();
-            anyhow::bail!("Failed to parse bookmarks YAML: {}", err)
+            return Err(BookmarkYamlError::Parse(err));
         };
 
         // Guarantee distinct, fresh unique runtime IDs for all loaded items
@@ -359,13 +380,13 @@ impl BookmarkFile {
         Ok(items)
     }
 
-    pub fn to_yaml(bookmarks: &[BookmarkItem], file_path: Option<&Path>) -> anyhow::Result<String> {
+    pub fn to_yaml(bookmarks: &[BookmarkItem], file_path: Option<&Path>) -> Result<String, BookmarkYamlError> {
         let file = BookmarkFile {
             version: 1,
             file_path: file_path.map(|p| p.to_string_lossy().to_string()),
             bookmarks: bookmarks.to_vec(),
         };
-        Ok(serde_yaml::to_string(&file)?)
+        serde_yaml::to_string(&file).map_err(BookmarkYamlError::Serialize)
     }
 }
 
@@ -569,7 +590,7 @@ impl BookmarkStore {
         self.bump_version();
     }
 
-    pub fn to_yaml(&self, doc_path: Option<&Path>) -> anyhow::Result<String> {
+    pub fn to_yaml(&self, doc_path: Option<&Path>) -> Result<String, BookmarkYamlError> {
         BookmarkFile::to_yaml(&self.items, doc_path)
     }
 

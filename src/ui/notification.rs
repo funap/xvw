@@ -28,12 +28,12 @@ impl NotificationExt for Notification {
                 Button::new("copy-message")
                     .ghost()
                     .icon(Icon::new(IconName::Check).text_color(cx.theme().success))
-                    .label("Copied!")
+                    .label(rust_i18n::t!("notification.copied").into_owned())
             } else {
                 Button::new("copy-message")
                     .ghost()
                     .icon(IconName::Copy)
-                    .tooltip("Copy message")
+                    .tooltip(rust_i18n::t!("notification.copy_message").into_owned())
                     .tooltip_placement(Placement::Top)
             };
 

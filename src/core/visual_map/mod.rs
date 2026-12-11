@@ -42,28 +42,6 @@ pub enum VisualMapColorMode {
 }
 
 impl VisualMapColorMode {
-    /// Returns the short UI display label for this color mode.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Grayscale => "Gray",
-            Self::DataCategory => "Type",
-            Self::Rainbow => "Rainbow",
-            Self::Entropy => "Entropy",
-            Self::Mono1bpp => "1BPP",
-            Self::Indexed2bpp => "2BPP",
-            Self::Indexed4bpp => "4BPP",
-            Self::Planar4bpp => "4BPP Planar",
-            Self::Vga256 => "8BPP",
-            Self::Rgb565 => "RGB 565",
-            Self::Rgb555 => "RGB 555",
-            Self::Rgb888 => "RGB 888",
-            Self::Bgr888 => "BGR 888",
-            Self::Rgba => "RGBA",
-            Self::Argb => "ARGB",
-            Self::Bgra => "BGRA",
-        }
-    }
-
     /// Number of bytes consumed per displayed pixel (for modes with >= 1 byte per pixel).
     #[inline]
     pub fn bytes_per_pixel(self) -> usize {
@@ -165,17 +143,6 @@ impl VisualMapByteCategory {
             _ => VisualMapByteCategory::Extended,
         }
     }
-
-    /// Returns human-readable label for this category.
-    pub fn label(self) -> &'static str {
-        match self {
-            VisualMapByteCategory::Null => "Null (00)",
-            VisualMapByteCategory::Control => "Control",
-            VisualMapByteCategory::Space => "Space (20)",
-            VisualMapByteCategory::Ascii => "ASCII",
-            VisualMapByteCategory::Extended => "Extended",
-        }
-    }
 }
 
 /// Color palette (in BGRA `[b, g, r, a]` format) for the 5 byte categories.
@@ -259,26 +226,48 @@ pub fn cga_16_bgra_lut() -> [[u8; 4]; 16] {
     ]
 }
 
-/// Returns the standard CGA color name for an index 0..=15.
-pub fn cga_color_name(idx: u8) -> &'static str {
-    match idx & 0x0F {
-        0 => "Black",
-        1 => "Blue",
-        2 => "Green",
-        3 => "Cyan",
-        4 => "Red",
-        5 => "Magenta",
-        6 => "Brown",
-        7 => "Light Gray",
-        8 => "Dark Gray",
-        9 => "Light Blue",
-        10 => "Light Green",
-        11 => "Light Cyan",
-        12 => "Light Red",
-        13 => "Light Magenta",
-        14 => "Yellow",
-        15 => "Bright White",
-        _ => "Unknown",
+/// Standard 16-color CGA palette entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CgaColor {
+    Black,
+    Blue,
+    Green,
+    Cyan,
+    Red,
+    Magenta,
+    Brown,
+    LightGray,
+    DarkGray,
+    LightBlue,
+    LightGreen,
+    LightCyan,
+    LightRed,
+    LightMagenta,
+    Yellow,
+    BrightWhite,
+}
+
+impl CgaColor {
+    /// Maps a palette index (modulo 16) to its standard CGA color.
+    pub fn from_index(idx: u8) -> Self {
+        match idx & 0x0F {
+            0 => Self::Black,
+            1 => Self::Blue,
+            2 => Self::Green,
+            3 => Self::Cyan,
+            4 => Self::Red,
+            5 => Self::Magenta,
+            6 => Self::Brown,
+            7 => Self::LightGray,
+            8 => Self::DarkGray,
+            9 => Self::LightBlue,
+            10 => Self::LightGreen,
+            11 => Self::LightCyan,
+            12 => Self::LightRed,
+            13 => Self::LightMagenta,
+            14 => Self::Yellow,
+            _ => Self::BrightWhite,
+        }
     }
 }
 
@@ -989,21 +978,20 @@ mod tests {
     }
 
     #[test]
-    fn test_cga_color_name() {
-        assert_eq!(cga_color_name(0), "Black");
-        assert_eq!(cga_color_name(1), "Blue");
-        assert_eq!(cga_color_name(2), "Green");
-        assert_eq!(cga_color_name(4), "Red");
-        assert_eq!(cga_color_name(14), "Yellow");
-        assert_eq!(cga_color_name(15), "Bright White");
-        assert_eq!(cga_color_name(16), "Black"); // wraps 0x0F
+    fn test_cga_color_from_index() {
+        assert_eq!(CgaColor::from_index(0), CgaColor::Black);
+        assert_eq!(CgaColor::from_index(1), CgaColor::Blue);
+        assert_eq!(CgaColor::from_index(2), CgaColor::Green);
+        assert_eq!(CgaColor::from_index(4), CgaColor::Red);
+        assert_eq!(CgaColor::from_index(14), CgaColor::Yellow);
+        assert_eq!(CgaColor::from_index(15), CgaColor::BrightWhite);
+        assert_eq!(CgaColor::from_index(16), CgaColor::Black); // wraps 0x0F
     }
 
     #[test]
     fn test_pixel_offset_conversions() {
         // Mono1bpp: 8 px/B
         let m1 = VisualMapColorMode::Mono1bpp;
-        assert_eq!(m1.label(), "1BPP");
         assert!(m1.is_sub_byte());
         assert_eq!(m1.pixels_per_byte(), 8);
         assert_eq!(m1.total_pixels(10), 80);
@@ -1014,7 +1002,6 @@ mod tests {
 
         // Indexed2bpp: 4 px/B
         let m2 = VisualMapColorMode::Indexed2bpp;
-        assert_eq!(m2.label(), "2BPP");
         assert!(m2.is_sub_byte());
         assert_eq!(m2.pixels_per_byte(), 4);
         assert_eq!(m2.total_pixels(10), 40);
@@ -1024,7 +1011,6 @@ mod tests {
 
         // Indexed4bpp: 2 px/B
         let m4 = VisualMapColorMode::Indexed4bpp;
-        assert_eq!(m4.label(), "4BPP");
         assert!(m4.is_sub_byte());
         assert_eq!(m4.pixels_per_byte(), 2);
         assert_eq!(m4.total_pixels(10), 20);
@@ -1034,7 +1020,6 @@ mod tests {
 
         // Vga256: 1 B/px
         let vga = VisualMapColorMode::Vga256;
-        assert_eq!(vga.label(), "8BPP");
         assert!(!vga.is_sub_byte());
         assert_eq!(vga.pixels_per_byte(), 1);
         assert_eq!(vga.bytes_per_pixel(), 1);

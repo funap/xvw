@@ -1,6 +1,8 @@
 use crate::actions::{LoadChildren, OpenDiff, OpenFile, SelectForCompare, SelectItem};
 use crate::core::format::FileFormat;
+use crate::core::language::Language;
 use crate::core::recent_history::RecentFileEntry;
+use crate::ui::i18n::labels::file_format_label;
 use crate::ui::icon::IconName;
 use crate::ui::notification;
 use autocorrect::ignorer::Ignorer;
@@ -16,9 +18,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Action, App, AppContext, AsyncApp, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, PathPromptOptions, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    actions, div, prelude::FluentBuilder as _, px, relative,
+    KeyBinding, MouseButton, ParentElement, PathPromptOptions, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, relative,
 };
+use rust_i18n::t;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -201,6 +204,7 @@ pub struct FileTreePanel {
     load_generation: u64,
     recent_history: RecentDisplayHistory,
     pub pending_compare_path: Option<String>,
+    _language_subscription: Subscription,
 }
 
 #[derive(Clone, Debug)]
@@ -230,16 +234,34 @@ fn scan_directory_entries(ignorer: &Ignorer, root: &Path, path: &Path) -> Vec<Sc
 }
 
 fn scanned_entries_to_tree_items(entries: Vec<ScannedFileEntry>) -> Vec<TreeItem> {
+    let loading_label = t!("panel.common.loading").into_owned();
     entries
         .into_iter()
         .map(|entry| {
             if entry.is_dir {
-                TreeItem::new(entry.id, entry.label).child(TreeItem::new("loading", "Loading..."))
+                TreeItem::new(entry.id, entry.label).child(TreeItem::new("loading", loading_label.clone()))
             } else {
                 TreeItem::new(entry.id, entry.label)
             }
         })
         .collect()
+}
+
+fn refresh_loading_labels(items: &mut [TreeItem], loading_label: &str) -> bool {
+    let mut changed = false;
+    let mut pending = vec![items];
+    while let Some(slice) = pending.pop() {
+        for item in slice.iter_mut() {
+            if item.id == "loading" && item.label.as_ref() != loading_label {
+                item.label = SharedString::from(loading_label.to_string());
+                changed = true;
+            }
+            if !item.children.is_empty() {
+                pending.push(item.children.as_mut_slice());
+            }
+        }
+    }
+    changed
 }
 
 fn update_item_children(items: &mut [TreeItem], target_id: &str, children: Vec<TreeItem>) -> bool {
@@ -312,6 +334,17 @@ impl FileTreePanel {
         })
         .detach();
 
+        let _language_subscription = cx.observe_global::<Language>(|this, cx| {
+            let loading_label = t!("panel.common.loading");
+            if refresh_loading_labels(&mut this.items, &loading_label) {
+                let updated = this.items.clone();
+                this.tree_state.update(cx, |tree, cx| {
+                    tree.set_items(updated, cx);
+                });
+            }
+            cx.notify();
+        });
+
         Self {
             tree_state,
             selected_item: None,
@@ -324,6 +357,7 @@ impl FileTreePanel {
             load_generation: 0,
             recent_history: RecentDisplayHistory::new(),
             pending_compare_path: None,
+            _language_subscription,
         }
     }
 
@@ -526,12 +560,12 @@ impl FileTreePanel {
 
     fn on_copy_tree_item_path(&mut self, action: &CopyTreeItemPath, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.path.clone()));
-        window.push_notification(notification::info("Copied path"), cx);
+        window.push_notification(notification::info(t!("panel.file_tree.copied_path").into_owned()), cx);
     }
 
     fn on_copy_tree_item_name(&mut self, action: &CopyTreeItemName, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.name.clone()));
-        window.push_notification(notification::info(format!("Copied {}", action.name)), cx);
+        window.push_notification(notification::info(t!("panel.file_tree.copied_name", name = &action.name).into_owned()), cx);
     }
 
     fn on_reveal_tree_item(&mut self, action: &RevealTreeItem, _: &mut Window, _: &mut Context<Self>) {
@@ -553,7 +587,7 @@ impl FileTreePanel {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Select a folder".into()),
+            prompt: Some(t!("panel.file_tree.select_folder_prompt").into_owned().into()),
         });
 
         let view = cx.entity().clone();
@@ -767,7 +801,7 @@ impl Render for FileTreePanel {
                             .ghost()
                             .icon(IconName::Redo)
                             .with_size(Size::XSmall)
-                            .tooltip("Refresh Folder")
+                            .tooltip(t!("panel.file_tree.refresh_folder").into_owned())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_root(cx);
                             })),
@@ -777,7 +811,7 @@ impl Render for FileTreePanel {
                             .ghost()
                             .icon(IconName::FolderOpen)
                             .with_size(Size::XSmall)
-                            .tooltip("Open Different Folder")
+                            .tooltip(t!("panel.file_tree.open_different_folder").into_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.prompt_open_folder(window, cx);
                             })),
@@ -787,7 +821,7 @@ impl Render for FileTreePanel {
                             .ghost()
                             .icon(IconName::Close)
                             .with_size(Size::XSmall)
-                            .tooltip("Close Folder")
+                            .tooltip(t!("panel.file_tree.close_folder").into_owned())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.close_folder(cx);
                             })),
@@ -800,7 +834,7 @@ impl Render for FileTreePanel {
                     .ghost()
                     .icon(IconName::FolderOpen)
                     .with_size(Size::XSmall)
-                    .tooltip("Open Folder")
+                    .tooltip(t!("panel.file_tree.open_folder").into_owned())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.prompt_open_folder(window, cx);
                     }))
@@ -808,7 +842,7 @@ impl Render for FileTreePanel {
             )
         };
 
-        let header = crate::ui::panels::panel_header("FILES", is_focused, theme, None, header_actions);
+        let header = crate::ui::panels::panel_header(t!("panel.file_tree.header").into_owned(), is_focused, theme, None, header_actions);
 
         let root_strip = self.root_path.as_ref().map(|root| {
             let folder_name = path_file_name(root);
@@ -841,7 +875,7 @@ impl Render for FileTreePanel {
 
         let compare_banner = pending_compare.as_ref().map(|path_str| {
             let file_name = path_file_name(Path::new(path_str));
-            let full_tooltip = format!("Compare base: {path_str}");
+            let full_tooltip = t!("panel.file_tree.compare_base_tooltip", path = path_str).into_owned();
             h_flex()
                 .id("pending-compare-banner")
                 .w_full()
@@ -863,14 +897,14 @@ impl Render for FileTreePanel {
                         .whitespace_nowrap()
                         .text_xs()
                         .text_color(theme.foreground)
-                        .child(format!("Compare: {file_name}")),
+                        .child(t!("panel.file_tree.compare_label", name = &file_name).into_owned()),
                 )
                 .child(
                     Button::new("clear-pending-compare-btn")
                         .ghost()
                         .icon(IconName::Close)
                         .with_size(Size::XSmall)
-                        .tooltip("Clear selected compare file")
+                        .tooltip(t!("panel.file_tree.clear_compare_tooltip").into_owned())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_clear_pending_compare(&ClearPendingCompare, window, cx);
                         })),
@@ -910,7 +944,7 @@ impl Render for FileTreePanel {
             .when_some(root_strip, |el, strip| el.child(strip))
             .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(if is_empty {
                 let open_btn = Button::new("open-folder-btn")
-                    .label("Open Folder")
+                    .label(t!("panel.file_tree.open_folder").into_owned())
                     .primary()
                     .with_size(Size::Small)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -932,7 +966,7 @@ impl Render for FileTreePanel {
                             let open_format = entry.format;
                             let remove_path = path.clone();
                             let tooltip_text = match entry.format {
-                                Some(fmt) if fmt.is_import() => format!("{path} ({})", fmt.label()),
+                                Some(fmt) if fmt.is_import() => format!("{path} ({})", file_format_label(fmt)),
                                 _ => path.clone(),
                             };
 
@@ -983,7 +1017,7 @@ impl Render for FileTreePanel {
                                         .ghost()
                                         .icon(IconName::Close)
                                         .with_size(Size::XSmall)
-                                        .tooltip("Remove from recents")
+                                        .tooltip(t!("panel.common.remove_from_recents").into_owned())
                                         .on_click(cx.listener(move |_, _, window, cx| {
                                             window.dispatch_action(Box::new(crate::actions::RemoveFileFromHistory { path: remove_path.clone() }), cx);
                                         })),
@@ -1005,7 +1039,14 @@ impl Render for FileTreePanel {
                                 .border_color(theme.border)
                                 .items_start()
                                 .gap_1()
-                                .child(div().px_1().text_xs().font_semibold().text_color(theme.muted_foreground).child("Recents"))
+                                .child(
+                                    div()
+                                        .px_1()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(theme.muted_foreground)
+                                        .child(t!("panel.common.recents").into_owned()),
+                                )
                                 .children(recent_items),
                         ),
                     );
@@ -1013,8 +1054,8 @@ impl Render for FileTreePanel {
 
                 crate::ui::panels::panel_empty_state(
                     IconName::FolderOpen,
-                    "No Folder Opened",
-                    Some("Open a directory to explore files"),
+                    t!("panel.file_tree.empty_title").into_owned(),
+                    Some(t!("panel.file_tree.empty_desc").into_owned()),
                     Some(empty_actions.into_any_element()),
                     theme,
                 )
@@ -1085,12 +1126,12 @@ impl Render for FileTreePanel {
                                             if is_folder {
                                                 menu = menu
                                                     .menu_with_icon(
-                                                        "Open as Root Folder",
+                                                        t!("panel.file_tree.menu_open_as_root").into_owned(),
                                                         IconName::FolderOpen,
                                                         Box::new(crate::actions::SetFileTreeFolder { path: item_path_str.clone() }),
                                                     )
                                                     .menu_with_icon(
-                                                        "Refresh Folder",
+                                                        t!("panel.file_tree.refresh_folder").into_owned(),
                                                         IconName::Redo,
                                                         Box::new(RefreshTreeFolder { path: item_path_str.clone() }),
                                                     );
@@ -1098,18 +1139,19 @@ impl Render for FileTreePanel {
                                                 let open_path = item_path_str.clone();
                                                 let open_path_b64 = open_path.clone();
                                                 menu = menu
-                                                    .menu_with_icon("Open", IconName::FolderOpen, Box::new(OpenFile::new(item_path_str.clone())))
-                                                    .submenu("Import", window, cx, move |menu, _window, _cx| {
+                                                    .menu_with_icon(
+                                                        t!("panel.file_tree.menu_open").into_owned(),
+                                                        IconName::FolderOpen,
+                                                        Box::new(OpenFile::new(item_path_str.clone())),
+                                                    )
+                                                    .submenu(t!("panel.file_tree.menu_import").into_owned(), window, cx, move |menu, _window, _cx| {
                                                         menu.menu(
-                                                            "Motorola S-Record / Intel HEX",
-                                                            Box::new(OpenFile::with_format(open_path.clone(), Some(crate::core::format::FileFormat::HexOrMot))),
+                                                            file_format_label(FileFormat::HexOrMot),
+                                                            Box::new(OpenFile::with_format(open_path.clone(), Some(FileFormat::HexOrMot))),
                                                         )
                                                         .menu(
-                                                            "Base64",
-                                                            Box::new(OpenFile::with_format(
-                                                                open_path_b64.clone(),
-                                                                Some(crate::core::format::FileFormat::Base64),
-                                                            )),
+                                                            file_format_label(FileFormat::Base64),
+                                                            Box::new(OpenFile::with_format(open_path_b64.clone(), Some(FileFormat::Base64))),
                                                         )
                                                     })
                                                     .separator();
@@ -1119,7 +1161,7 @@ impl Render for FileTreePanel {
                                                 {
                                                     let pending_file_name = path_file_name(Path::new(pending_path));
                                                     menu = menu.menu_with_icon(
-                                                        format!("Compare with '{pending_file_name}'"),
+                                                        t!("panel.file_tree.menu_compare_with", name = &pending_file_name).into_owned(),
                                                         IconName::GitCompare,
                                                         Box::new(OpenDiff {
                                                             left_path: pending_path.clone(),
@@ -1129,14 +1171,14 @@ impl Render for FileTreePanel {
                                                 }
 
                                                 menu = menu.menu_with_icon(
-                                                    "Select for Compare",
+                                                    t!("panel.file_tree.menu_select_compare").into_owned(),
                                                     IconName::GitCompare,
                                                     Box::new(SelectForCompare { path: item_path_str.clone() }),
                                                 );
 
                                                 if can_compare {
                                                     menu = menu.menu_with_icon(
-                                                        "Compare Selected Files",
+                                                        t!("panel.file_tree.menu_compare_selected").into_owned(),
                                                         IconName::GitCompare,
                                                         Box::new(OpenDiff {
                                                             left_path: left_path.unwrap_or_default(),
@@ -1147,17 +1189,25 @@ impl Render for FileTreePanel {
                                             }
 
                                             menu.separator()
-                                                .menu_with_icon("Copy Path", IconName::Copy, Box::new(CopyTreeItemPath { path: item_path_str.clone() }))
                                                 .menu_with_icon(
-                                                    if is_folder { "Copy Folder Name" } else { "Copy File Name" },
+                                                    t!("panel.file_tree.menu_copy_path").into_owned(),
+                                                    IconName::Copy,
+                                                    Box::new(CopyTreeItemPath { path: item_path_str.clone() }),
+                                                )
+                                                .menu_with_icon(
+                                                    if is_folder {
+                                                        t!("panel.file_tree.menu_copy_folder_name").into_owned()
+                                                    } else {
+                                                        t!("panel.file_tree.menu_copy_file_name").into_owned()
+                                                    },
                                                     IconName::FileText,
                                                     Box::new(CopyTreeItemName { name: item_name_str }),
                                                 )
                                                 .menu_with_icon(
                                                     if cfg!(target_os = "macos") {
-                                                        "Reveal in Finder"
+                                                        t!("common.reveal_in_finder").into_owned()
                                                     } else {
-                                                        "Reveal in File Explorer"
+                                                        t!("common.reveal_in_file_explorer").into_owned()
                                                     },
                                                     IconName::FolderSearch,
                                                     Box::new(RevealTreeItem { path: item_path_str }),

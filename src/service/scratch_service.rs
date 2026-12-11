@@ -5,13 +5,43 @@ use std::time::SystemTime;
 const APPLICATION_CONFIG_DIRECTORY: &str = "xvw";
 const SCRATCHES_DIRECTORY: &str = "scratches";
 
+/// Typed errors returned by [`ScratchService`] filesystem operations.
+#[derive(Debug)]
+pub enum ScratchServiceError {
+    ConfigDirNotFound,
+    NoParentDirectory,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for ScratchServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for ScratchServiceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::ConfigDirNotFound | Self::NoParentDirectory => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ScratchServiceError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
 /// Information about a saved scratchpad file on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScratchEntry {
     pub id: Option<usize>,
     pub filename: String,
     pub path: PathBuf,
-    pub title: String,
+    /// Heading extracted from the Markdown content, or `None` when no heading exists.
+    pub title: Option<String>,
     pub modified: Option<SystemTime>,
     pub target_file: Option<PathBuf>,
 }
@@ -25,8 +55,8 @@ impl ScratchService {
     }
 
     /// Ensures the scratchpad persistence directory exists, returning its path.
-    pub fn ensure_scratches_dir() -> Result<PathBuf, std::io::Error> {
-        let dir = Self::scratches_dir().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Could not determine application config directory"))?;
+    pub fn ensure_scratches_dir() -> Result<PathBuf, ScratchServiceError> {
+        let dir = Self::scratches_dir().ok_or(ScratchServiceError::ConfigDirNotFound)?;
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -125,13 +155,7 @@ impl ScratchService {
 
             // Read content (or prefix) to extract heading title
             let content = fs::read_to_string(&path).unwrap_or_default();
-            let title = Self::extract_title(&content).unwrap_or_else(|| {
-                if let Some(id) = id {
-                    format!("Scratchpad {}", id)
-                } else {
-                    path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| filename.clone())
-                }
-            });
+            let title = Self::extract_title(&content);
 
             let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
             let target_file = Self::extract_target_file(&content);
@@ -157,15 +181,13 @@ impl ScratchService {
     }
 
     /// Loads the text content of a scratchpad file.
-    pub fn load_scratch(path: &Path) -> Result<String, std::io::Error> {
-        fs::read_to_string(path)
+    pub fn load_scratch(path: &Path) -> Result<String, ScratchServiceError> {
+        Ok(fs::read_to_string(path)?)
     }
 
     /// Atomically saves content to the target path using a temporary file in the same directory.
-    pub fn save_scratch_atomic(path: &Path, content: &str) -> Result<(), std::io::Error> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Target path has no parent directory"))?;
+    pub fn save_scratch_atomic(path: &Path, content: &str) -> Result<(), ScratchServiceError> {
+        let parent = path.parent().ok_or(ScratchServiceError::NoParentDirectory)?;
         fs::create_dir_all(parent)?;
 
         let temp_filename = format!(
@@ -179,14 +201,14 @@ impl ScratchService {
         fs::write(&temp_path, content)?;
         if let Err(err) = fs::rename(&temp_path, path) {
             let _ = fs::remove_file(&temp_path);
-            return Err(err);
+            return Err(ScratchServiceError::Io(err));
         }
 
         Ok(())
     }
 
     /// Deletes a scratchpad file from disk.
-    pub fn delete_scratch(path: &Path) -> Result<(), std::io::Error> {
+    pub fn delete_scratch(path: &Path) -> Result<(), ScratchServiceError> {
         if path.exists() {
             fs::remove_file(path)?;
         }

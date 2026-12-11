@@ -1,0 +1,134 @@
+_version: 2
+gpui_component:
+  Select:
+    placeholder:
+      es: "Seleccionar"
+      fr: "Sélectionner"
+  ComboBox:
+    placeholder:
+      es: "Seleccionar"
+      fr: "Sélectionner"
+    search_placeholder:
+      es: "Buscar..."
+      fr: "Rechercher..."
+    empty:
+      es: "Sin resultados"
+      fr: "Aucun résultat"
+  DropdownButton:
+    more_options:
+      es: "Más opciones"
+      fr: "Plus d'options"
+  Dock:
+    Unnamed:
+      es: "Sin nombre"
+      fr: "Sans nom"
+    Close:
+      es: "Cerrar"
+      fr: "Fermer"
+    Zoom In:
+      es: "Maximizar"
+      fr: "Agrandir"
+    Zoom Out:
+      es: "Restaurar"
+      fr: "Réduire"
+    Collapse:
+      es: "Contraer"
+      fr: "Réduire"
+    Expand:
+      es: "Expandir"
+      fr: "Développer"
+    Unavailable Panel:
+      es: "Este panel no está disponible en esta versión."
+      fr: "Ce panneau n'est pas disponible dans cette version."
+  Dialog:
+    ok:
+      es: "Aceptar"
+      fr: "OK"
+    cancel:
+      es: "Cancelar"
+      fr: "Annuler"
+  Command:
+    placeholder:
+      es: "Escribe un comando o busca..."
+      fr: "Saisissez une commande ou recherchez..."
+    empty:
+      es: "No se encontraron resultados."
+      fr: "Aucun résultat trouvé."
+  List:
+    search_placeholder:
+      es: "Buscar..."
+      fr: "Rechercher..."
+  Input:
+    Decrement:
+      es: "Disminuir"
+      fr: "Diminuer"
+    Increment:
+      es: "Aumentar"
+      fr: "Augmenter"
+    Replace:
+      es: "Reemplazar"
+      fr: "Remplacer"
+    Replace All:
+      es: "Reemplazar todo"
+      fr: "Tout remplacer"
+    Clear:
+      es: "Limpiar"
+      fr: "Effacer"
+    Cut:
+      es: "Cortar"
+      fr: "Couper"
+    Copy:
+      es: "Copiar"
+      fr: "Copier"
+    Paste:
+      es: "Pegar"
+      fr: "Coller"
+    Select All:
+      es: "Seleccionar todo"
+      fr: "Tout sélectionner"
+    No Guesses Found:
+      es: "No se encontraron sugerencias"
+      fr: "Aucune suggestion trouvée"
+    Learn Spelling:
+      es: "Aprender ortografía"
+      fr: "Mémoriser l'orthographe"
+    Go to Definition:
+      es: "Ir a la definición"
+      fr: "Aller à la définition"
+    Show Code Actions:
+      es: "Mostrar acciones de código"
+      fr: "Afficher les actions de code"
+    Show Password:
+      es: "Mostrar contraseña"
+      fr: "Afficher le mot de passe"
+    Hide Password:
+      es: "Ocultar contraseña"
+      fr: "Masquer le mot de passe"
+  Settings:
+    search_placeholder:
+      es: "Buscar..."
+      fr: "Rechercher..."
+    no_results:
+      es: "No hay configuraciones coincidentes"
+      fr: "Aucun paramètre correspondant"
+    no_results_description:
+      es: "Prueba con otra palabra clave."
+      fr: "Essayez un autre mot-clé."
+    Reset All:
+      es: "Restablecer todo"
+      fr: "Tout réinitialiser"
+  Table:
+    SortBy:
+      es: "Ordenar por %{column}"
+      fr: "Trier par %{column}"
+    SortPriority:
+      ja: "%{column} で並べ替え（優先度 %{priority}）"
+      es: "Ordenar por %{column}, prioridad %{priority}"
+      fr: "Trier par %{column}, priorité %{priority}"
+  Pagination:
+    previous:
+      es: "Anterior"
+      fr: "Précédent"
+    next:
+      es: "Siguiente"
+      fr: "Suivant"

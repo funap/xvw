@@ -148,31 +148,38 @@ pub fn selection_background(selection_color: Hsla, is_focused: bool) -> Hsla {
     if is_focused { selection_color } else { selection_color.opacity(0.5) }
 }
 
-pub const FOLLOW_APP_THEME_OPTION: &str = "Follow App Theme";
+/// Typed select item pairing a [`DiffHtmlTheme`] value with a localized display label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffHtmlThemeOption {
+    pub theme: DiffHtmlTheme,
+    pub label: SharedString,
+}
 
-/// Returns dropdown options for Diff HTML theme selection: `"Follow App Theme"` followed by all `xvw` theme names.
-pub fn diff_html_theme_options(theme_names: &[SharedString]) -> Vec<SharedString> {
+impl gpui_kit::component::select::SelectItem for DiffHtmlThemeOption {
+    type Value = DiffHtmlTheme;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.theme
+    }
+}
+
+/// Returns dropdown options for Diff HTML theme selection: `FollowApp` (with caller-provided localized label)
+/// followed by all `xvw` theme names.
+pub fn diff_html_theme_items(theme_names: &[SharedString], follow_app_label: impl Into<SharedString>) -> Vec<DiffHtmlThemeOption> {
     let mut options = Vec::with_capacity(theme_names.len() + 1);
-    options.push(SharedString::from(FOLLOW_APP_THEME_OPTION));
-    options.extend(theme_names.iter().cloned());
+    options.push(DiffHtmlThemeOption {
+        theme: DiffHtmlTheme::FollowApp,
+        label: follow_app_label.into(),
+    });
+    options.extend(theme_names.iter().cloned().map(|name| DiffHtmlThemeOption {
+        theme: DiffHtmlTheme::Custom(name.to_string()),
+        label: name,
+    }));
     options
-}
-
-/// Converts a [`DiffHtmlTheme`] setting to its display option label for dropdown selection.
-pub fn diff_html_theme_to_option(theme: &DiffHtmlTheme) -> SharedString {
-    match theme {
-        DiffHtmlTheme::FollowApp => SharedString::from(FOLLOW_APP_THEME_OPTION),
-        DiffHtmlTheme::Custom(name) => SharedString::from(name.clone()),
-    }
-}
-
-/// Converts a selected dropdown option back into [`DiffHtmlTheme`].
-pub fn diff_html_theme_from_option(selected: &str) -> DiffHtmlTheme {
-    if selected == FOLLOW_APP_THEME_OPTION || selected.trim().eq_ignore_ascii_case("follow-app") {
-        DiffHtmlTheme::FollowApp
-    } else {
-        DiffHtmlTheme::Custom(selected.to_string())
-    }
 }
 
 /// Resolves a theme name query (`"light"`, `"dark"`, or any embedded `xvw` theme name, case-insensitively).
@@ -783,16 +790,21 @@ mod tests {
 
     #[test]
     fn test_diff_html_theme_options_and_resolve_embedded_theme_name() {
+        use gpui_kit::component::select::SelectItem as _;
+
         let registry = load_themes_from_assets(&Assets);
         let names = theme_names(registry.themes());
-        let options = diff_html_theme_options(&names);
-        assert_eq!(options[0].as_ref(), FOLLOW_APP_THEME_OPTION);
+        let options = diff_html_theme_items(&names, "Follow App Theme");
+        assert_eq!(options[0].title().as_ref(), "Follow App Theme");
+        assert_eq!(options[0].value(), &DiffHtmlTheme::FollowApp);
         assert_eq!(options.len(), names.len() + 1);
 
-        assert_eq!(diff_html_theme_to_option(&DiffHtmlTheme::FollowApp).as_ref(), FOLLOW_APP_THEME_OPTION);
-        assert_eq!(diff_html_theme_to_option(&DiffHtmlTheme::Custom("Tokyo Night".into())).as_ref(), "Tokyo Night");
-        assert_eq!(diff_html_theme_from_option(FOLLOW_APP_THEME_OPTION), DiffHtmlTheme::FollowApp);
-        assert_eq!(diff_html_theme_from_option("Tokyo Night"), DiffHtmlTheme::Custom("Tokyo Night".into()));
+        let ja_options = diff_html_theme_items(&names, "アプリのテーマに従う");
+        assert_eq!(ja_options[0].title().as_ref(), "アプリのテーマに従う");
+        assert_eq!(ja_options[0].value(), &DiffHtmlTheme::FollowApp);
+
+        let tokyo = options.iter().find(|opt| opt.title().as_ref() == "Tokyo Night").expect("Tokyo Night option");
+        assert_eq!(tokyo.value(), &DiffHtmlTheme::Custom("Tokyo Night".into()));
 
         assert_eq!(resolve_embedded_theme_name("light").as_deref(), Some("Default Light"));
         assert_eq!(resolve_embedded_theme_name("dark").as_deref(), Some("Default Dark"));

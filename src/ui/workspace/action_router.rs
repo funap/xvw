@@ -1151,8 +1151,12 @@ impl Workspace {
 
         // Persist initial scratch file immediately so it appears on disk and in menus
         if let Err(e) = ScratchService::save_scratch_atomic(&path, &content) {
-            eprintln!("Failed to save initial scratchpad to {}: {}", path.display(), e);
-            window.push_notification(crate::ui::notification::error(format!("Failed to create scratchpad: {e}")), cx);
+            let detail = crate::ui::i18n::errors::format_scratch_service_error(&e);
+            eprintln!("Failed to save initial scratchpad to {}: {}", path.display(), detail);
+            window.push_notification(
+                crate::ui::notification::error(rust_i18n::t!("workspace.notify_failed_create_scratchpad", detail = detail).into_owned()),
+                cx,
+            );
         }
 
         self.scratchpad_panel.update(cx, |sp, cx| {
@@ -1318,10 +1322,14 @@ impl Workspace {
                                 .ok();
                         }
                         Err(e) => {
+                            let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                             window
                                 .update(|window, cx| {
                                     window.push_notification(
-                                        crate::ui::notification::error(format!("Failed to open target file {}: {}", target_path_clone.display(), e)),
+                                        crate::ui::notification::error(
+                                            rust_i18n::t!("workspace.notify_failed_open_target_file", path = target_path_clone.display(), detail = detail)
+                                                .into_owned(),
+                                        ),
                                         cx,
                                     );
                                 })
@@ -1363,7 +1371,10 @@ impl Workspace {
 
     pub(crate) fn insert_active_editor_content_into_scratchpad(&mut self, mode: ScratchpadInsertMode, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor_view) = self.effective_editor_view(cx).or_else(|| self.any_editor_view(cx)) else {
-            window.push_notification(crate::ui::notification::warning("No open binary editor to link from"), cx);
+            window.push_notification(
+                crate::ui::notification::warning(rust_i18n::t!("workspace.notify_no_editor_to_link").into_owned()),
+                cx,
+            );
             return;
         };
 
@@ -1390,7 +1401,7 @@ impl Workspace {
                         let addr = doc.offset_to_address(cursor);
                         crate::core::offset_link::format_address_plain(addr, total, hex_case)
                     };
-                    (formatted, "offset")
+                    (formatted, rust_i18n::t!("workspace.insert_kind_offset").into_owned())
                 }
                 ScratchpadInsertMode::Text => {
                     let (start, len) = if let Some(range) = selection {
@@ -1411,7 +1422,7 @@ impl Workspace {
                             String::from_utf8_lossy(slice).into_owned()
                         }
                     };
-                    (text, "text")
+                    (text, rust_i18n::t!("workspace.insert_kind_text").into_owned())
                 }
                 ScratchpadInsertMode::HexBytes => {
                     let (start, len) = if let Some(range) = selection {
@@ -1427,14 +1438,17 @@ impl Workspace {
                         let slice = doc.buffer.get_range(start, len);
                         crate::core::format::format_hex_spaces(slice, hex_case)
                     };
-                    (text, "hex bytes")
+                    (text, rust_i18n::t!("workspace.insert_kind_hex_bytes").into_owned())
                 }
             };
             (text, label)
         };
 
         if inserted_text.is_empty() {
-            window.push_notification(crate::ui::notification::warning("No content to insert into Scratchpad"), cx);
+            window.push_notification(
+                crate::ui::notification::warning(rust_i18n::t!("workspace.notify_no_content_to_insert").into_owned()),
+                cx,
+            );
             return;
         }
 
@@ -1443,9 +1457,15 @@ impl Workspace {
             scratchpad.update(cx, |sp, cx| {
                 sp.insert_text(&inserted_text, window, cx);
             });
-            window.push_notification(crate::ui::notification::info(format!("Inserted {label} into Scratchpad")), cx);
+            window.push_notification(
+                crate::ui::notification::info(rust_i18n::t!("workspace.notify_inserted_into_scratchpad", kind = label).into_owned()),
+                cx,
+            );
         } else {
-            window.push_notification(crate::ui::notification::warning("No open scratchpad to insert into"), cx);
+            window.push_notification(
+                crate::ui::notification::warning(rust_i18n::t!("workspace.notify_no_scratchpad_to_insert").into_owned()),
+                cx,
+            );
         }
     }
 
@@ -1535,14 +1555,15 @@ impl Workspace {
                             }
                             Err(crate::core::compression::CompressionError::Cancelled { .. }) => {}
                             Err(err) => {
-                                let action_verb = match algorithm {
-                                    crate::core::compression::CompressionAlgorithm::Base64 => "decode",
-                                    _ => "decompress",
+                                let detail = crate::ui::i18n::errors::format_compression_error(&err);
+                                let message = match algorithm {
+                                    crate::core::compression::CompressionAlgorithm::Base64 => {
+                                        rust_i18n::t!("workspace.notify_failed_decode_selection", algorithm = algorithm.label(), detail = detail).into_owned()
+                                    }
+                                    _ => rust_i18n::t!("workspace.notify_failed_decompress_selection", algorithm = algorithm.label(), detail = detail)
+                                        .into_owned(),
                                 };
-                                window.push_notification(
-                                    crate::ui::notification::error(format!("Failed to {action_verb} selection as {}: {err}", algorithm.label())),
-                                    cx,
-                                );
+                                window.push_notification(crate::ui::notification::error(message), cx);
                             }
                         }
                         cx.notify();

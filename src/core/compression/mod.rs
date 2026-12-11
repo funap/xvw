@@ -69,28 +69,21 @@ impl CompressionAlgorithm {
             Self::Base64 => "base64",
         }
     }
+}
 
-    /// Short tooltip / description for the algorithm.
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Zlib => "RFC 1950 zlib / Deflate streams",
-            Self::Gzip => "RFC 1952 Gzip streams",
-            Self::RawDeflate => "RFC 1951 raw Deflate streams",
-            Self::Zstd => "RFC 8878 Zstandard frames",
-            Self::Base64 => "RFC 4648 Base64 encoded data",
-        }
-    }
-
-    /// Descriptive empty-state hint shown while scanning for streams.
-    pub const fn scanning_hint(self) -> &'static str {
-        match self {
-            Self::Zlib => "Searching for valid zlib headers and compressed payloads",
-            Self::Gzip => "Searching for valid gzip headers and compressed payloads",
-            Self::RawDeflate => "Decompresses RFC 1951 raw deflate byte selections",
-            Self::Zstd => "Searching for valid zstd frames and compressed payloads",
-            Self::Base64 => "Decodes RFC 4648 Base64 byte selections",
-        }
-    }
+/// Structured detail for [`CompressionError::DecompressionFailed`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompressionFailureDetail {
+    Base64EmptyInput,
+    Base64InvalidByte { byte: u8, offset: usize },
+    Base64InvalidLength,
+    Base64InvalidPadding,
+    Base64UnexpectedAfterPadding,
+    StreamLengthOverflow,
+    GzipHeaderCrc16Mismatch { expected: u16, actual: u16 },
+    GzipCrc32Mismatch { expected: u32, actual: u32 },
+    GzipIsizeMismatch { expected: u32, actual: u32 },
+    Backend(String),
 }
 
 /// Errors returned while validating or decompressing an embedded compressed stream.
@@ -105,7 +98,10 @@ pub enum CompressionError {
     /// Streams requiring an external preset dictionary cannot be decoded standalone.
     PresetDictionaryUnsupported { algorithm: CompressionAlgorithm },
     /// The underlying decoder rejected the bitstream or integrity checksum.
-    DecompressionFailed { algorithm: CompressionAlgorithm, message: String },
+    DecompressionFailed {
+        algorithm: CompressionAlgorithm,
+        detail: CompressionFailureDetail,
+    },
     /// Decompressed output exceeded [`crate::core::new_file::MAX_BUFFER_SIZE`].
     OutputLimitExceeded { max_bytes: usize },
     /// Input ended before reaching the end of the compressed stream and any trailing checksum.
@@ -116,30 +112,7 @@ pub enum CompressionError {
 
 impl fmt::Display for CompressionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OffsetOutOfBounds { offset, len } => write!(f, "Offset 0x{offset:X} is out of bounds (buffer length {len})"),
-            Self::InputTooShort {
-                algorithm: CompressionAlgorithm::Base64,
-            } => write!(f, "Slice is too short to contain valid base64 data"),
-            Self::InputTooShort { algorithm } => write!(f, "Slice is too short to contain a complete {} stream", algorithm.tag()),
-            Self::InvalidHeader { algorithm, offset } => write!(f, "Invalid {} header at offset 0x{offset:X}", algorithm.tag()),
-            Self::PresetDictionaryUnsupported { algorithm } => match algorithm {
-                CompressionAlgorithm::Zlib => write!(f, "Zlib streams with a preset dictionary (FDICT=1) are not supported"),
-                CompressionAlgorithm::Zstd => write!(f, "Zstd streams requiring a preset dictionary are not supported"),
-                other => write!(f, "{} streams requiring a preset dictionary are not supported", other.label()),
-            },
-            Self::DecompressionFailed {
-                algorithm: CompressionAlgorithm::Base64,
-                message,
-            } => write!(f, "Base64 decoding error: {message}"),
-            Self::DecompressionFailed { algorithm, message } => write!(f, "{} decompression error: {message}", algorithm.label()),
-            Self::OutputLimitExceeded { max_bytes } => write!(f, "Decompressed data exceeds maximum buffer limit of {max_bytes} bytes"),
-            Self::TruncatedStream { algorithm } => write!(f, "Truncated or incomplete {} stream", algorithm.tag()),
-            Self::Cancelled {
-                algorithm: CompressionAlgorithm::Base64,
-            } => write!(f, "Base64 decoding cancelled"),
-            Self::Cancelled { algorithm } => write!(f, "{} decompression cancelled", algorithm.label()),
-        }
+        write!(f, "{self:?}")
     }
 }
 
@@ -432,48 +405,55 @@ mod tests {
         assert_eq!(CompressionAlgorithm::Base64.tag(), "base64");
 
         for algo in CompressionAlgorithm::ALL {
-            assert!(!algo.description().is_empty());
-            assert!(!algo.scanning_hint().is_empty());
             let json = serde_json::to_string(&algo).expect("serialize CompressionAlgorithm");
             let parsed: CompressionAlgorithm = serde_json::from_str(&json).expect("deserialize CompressionAlgorithm");
             assert_eq!(parsed, algo);
         }
 
+        let zlib_err = CompressionError::PresetDictionaryUnsupported {
+            algorithm: CompressionAlgorithm::Zlib,
+        };
         assert_eq!(
+            zlib_err,
             CompressionError::PresetDictionaryUnsupported {
                 algorithm: CompressionAlgorithm::Zlib
             }
-            .to_string(),
-            "Zlib streams with a preset dictionary (FDICT=1) are not supported"
         );
+        assert!(!zlib_err.to_string().is_empty());
+        let zstd_err = CompressionError::PresetDictionaryUnsupported {
+            algorithm: CompressionAlgorithm::Zstd,
+        };
         assert_eq!(
+            zstd_err,
             CompressionError::PresetDictionaryUnsupported {
                 algorithm: CompressionAlgorithm::Zstd
             }
-            .to_string(),
-            "Zstd streams requiring a preset dictionary are not supported"
         );
+        assert!(!zstd_err.to_string().is_empty());
         assert_eq!(
             CompressionError::InputTooShort {
                 algorithm: CompressionAlgorithm::Base64
+            },
+            CompressionError::InputTooShort {
+                algorithm: CompressionAlgorithm::Base64
             }
-            .to_string(),
-            "Slice is too short to contain valid base64 data"
         );
         assert_eq!(
             CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Base64,
-                message: "invalid base64 length".to_string(),
+                detail: CompressionFailureDetail::Base64InvalidLength,
+            },
+            CompressionError::DecompressionFailed {
+                algorithm: CompressionAlgorithm::Base64,
+                detail: CompressionFailureDetail::Base64InvalidLength,
             }
-            .to_string(),
-            "Base64 decoding error: invalid base64 length"
         );
-        assert_eq!(
+        assert!(
             CompressionError::Cancelled {
                 algorithm: CompressionAlgorithm::Base64
             }
-            .to_string(),
-            "Base64 decoding cancelled"
+            .to_string()
+            .contains("Cancelled")
         );
     }
 

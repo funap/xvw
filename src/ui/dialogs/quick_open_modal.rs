@@ -292,7 +292,8 @@ pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<Quick
                 }
             }
             QuickOpenCandidate::Note(entry) => {
-                let title_res = matcher.score_match_with_positions(&entry.title);
+                let title = crate::ui::i18n::labels::scratch_entry_title(entry);
+                let title_res = matcher.score_match_with_positions(&title);
                 let filename_res = matcher.score_match_with_positions(&entry.filename);
 
                 if title_res.is_some() || filename_res.is_some() {
@@ -340,19 +341,19 @@ pub fn format_relative_time(time: SystemTime) -> String {
     if let Ok(elapsed) = time.elapsed() {
         let secs = elapsed.as_secs();
         if secs < 60 {
-            "just now".to_string()
+            rust_i18n::t!("dialog.quick_open.time_just_now").into_owned()
         } else if secs < 3600 {
             let mins = secs / 60;
-            format!("{mins}m ago")
+            rust_i18n::t!("dialog.quick_open.time_mins_ago", n = mins).into_owned()
         } else if secs < 86400 {
             let hours = secs / 3600;
-            format!("{hours}h ago")
+            rust_i18n::t!("dialog.quick_open.time_hours_ago", n = hours).into_owned()
         } else {
             let days = secs / 86400;
-            format!("{days}d ago")
+            rust_i18n::t!("dialog.quick_open.time_days_ago", n = days).into_owned()
         }
     } else {
-        "recently".to_string()
+        rust_i18n::t!("dialog.quick_open.time_recently").into_owned()
     }
 }
 pub struct QuickOpenModal {
@@ -450,6 +451,10 @@ impl Render for QuickOpenModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().clone();
         let theme = cx.theme().clone();
+        let badge_recent = rust_i18n::t!("dialog.quick_open.badge_recent").into_owned();
+        let badge_file = rust_i18n::t!("dialog.quick_open.badge_file").into_owned();
+        let badge_note = rust_i18n::t!("dialog.quick_open.badge_note").into_owned();
+        let badge_new = rust_i18n::t!("dialog.quick_open.badge_new").into_owned();
 
         let items: Vec<CommandItem> = self
             .filtered_items
@@ -468,6 +473,7 @@ impl Render for QuickOpenModal {
                         let detail = detail.clone();
                         let name_matches = name_matches.clone();
                         let detail_matches = detail_matches.clone();
+                        let badge_recent = badge_recent.clone();
 
                         CommandItem::new().label(file_name.clone()).child(move |_window, _cx| {
                             let name_elem = render_highlighted_text(&file_name, &name_matches, theme_clone.foreground, theme_clone.primary, true);
@@ -501,7 +507,7 @@ impl Render for QuickOpenModal {
                                         .rounded_sm()
                                         .bg(theme_clone.secondary)
                                         .text_color(theme_clone.muted_foreground)
-                                        .child("Recent"),
+                                        .child(badge_recent.clone()),
                                 )
                         })
                     }
@@ -516,6 +522,7 @@ impl Render for QuickOpenModal {
                         let relative_path = relative_path.clone();
                         let name_matches = name_matches.clone();
                         let path_matches = path_matches.clone();
+                        let badge_file = badge_file.clone();
 
                         CommandItem::new().label(file_name.clone()).child(move |_window, _cx| {
                             let name_elem = render_highlighted_text(&file_name, &name_matches, theme_clone.foreground, theme_clone.primary, true);
@@ -549,7 +556,7 @@ impl Render for QuickOpenModal {
                                         .rounded_sm()
                                         .bg(theme_clone.secondary)
                                         .text_color(theme_clone.muted_foreground)
-                                        .child("File"),
+                                        .child(badge_file.clone()),
                                 )
                         })
                     }
@@ -562,6 +569,7 @@ impl Render for QuickOpenModal {
                         let entry = entry.clone();
                         let title_matches = title_matches.clone();
                         let filename_matches = filename_matches.clone();
+                        let badge_note = badge_note.clone();
                         let rel_time = entry.modified.map(format_relative_time).unwrap_or_default();
                         let target_name_opt = entry
                             .target_file
@@ -570,8 +578,9 @@ impl Render for QuickOpenModal {
                             .and_then(|n| n.to_str())
                             .map(|s| s.to_string());
 
-                        CommandItem::new().label(entry.title.clone()).child(move |_window, _cx| {
-                            let title_element = render_highlighted_text(&entry.title, &title_matches, theme_clone.foreground, theme_clone.primary, true);
+                        let display_title = crate::ui::i18n::labels::scratch_entry_title(&entry);
+                        CommandItem::new().label(display_title.clone()).child(move |_window, _cx| {
+                            let title_element = render_highlighted_text(&display_title, &title_matches, theme_clone.foreground, theme_clone.primary, true);
                             let filename_element = if filename_matches.is_empty() {
                                 div()
                                     .text_xs()
@@ -640,17 +649,18 @@ impl Render for QuickOpenModal {
                                                 .rounded_sm()
                                                 .bg(theme_clone.secondary)
                                                 .text_color(theme_clone.muted_foreground)
-                                                .child("Note"),
+                                                .child(badge_note.clone()),
                                         ),
                                 )
                         })
                     }
                     QuickOpenItem::NewNote { query } => {
                         let query = query.clone();
+                        let badge_new = badge_new.clone();
                         let label = if query.is_empty() {
-                            "Create new scratchpad note".to_string()
+                            rust_i18n::t!("dialog.quick_open.create_note").into_owned()
                         } else {
-                            format!("Create new scratchpad note \"{query}\"")
+                            rust_i18n::t!("dialog.quick_open.create_note_named", query = query).into_owned()
                         };
 
                         CommandItem::new().label(label.clone()).child(move |_window, _cx| {
@@ -685,7 +695,7 @@ impl Render for QuickOpenModal {
                                         .rounded_sm()
                                         .bg(theme_clone.secondary)
                                         .text_color(theme_clone.primary)
-                                        .child("New"),
+                                        .child(badge_new.clone()),
                                 )
                         })
                     }
@@ -694,7 +704,11 @@ impl Render for QuickOpenModal {
             .collect();
 
         let count = self.filtered_items.len();
-        let count_label = if count == 1 { "1 item".to_string() } else { format!("{count} items") };
+        let count_label = if count == 1 {
+            rust_i18n::t!("dialog.quick_open.count_one").into_owned()
+        } else {
+            rust_i18n::t!("dialog.quick_open.count_other", count = count).into_owned()
+        };
         let is_loading = self.is_loading;
         let footer_theme = theme.clone();
         let view_for_query = view.clone();
@@ -712,9 +726,9 @@ impl Render for QuickOpenModal {
                     .max_h(px(PALETTE_LIST_HEIGHT))
                     .searchable(true)
                     .filterable(false)
-                    .placeholder("Search files, notes, or create new...")
+                    .placeholder(rust_i18n::t!("dialog.quick_open.placeholder").into_owned())
                     .items(items)
-                    .empty(move |_state, _window, cx| render_palette_empty_message("No matching files or notes found", cx.theme()))
+                    .empty(move |_state, _window, cx| render_palette_empty_message(&rust_i18n::t!("dialog.quick_open.empty"), cx.theme()))
                     .footer(move |_state, _window, _cx| {
                         h_flex()
                             .items_center()
@@ -729,7 +743,7 @@ impl Render for QuickOpenModal {
                                         .gap_1()
                                         .text_color(footer_theme.primary)
                                         .child(Icon::new(IconName::Loader).size(px(12.0)))
-                                        .child("Scanning files..."),
+                                        .child(rust_i18n::t!("dialog.quick_open.scanning").into_owned()),
                                 )
                             }))
                             .child(count_label.clone())
@@ -794,7 +808,7 @@ pub(crate) mod tests {
                 id: Some(1),
                 filename: "scratch_1.md".to_string(),
                 path: PathBuf::from("scratch_1.md"),
-                title: "Rust Notes".to_string(),
+                title: Some("Rust Notes".to_string()),
                 modified: None,
                 target_file: None,
             }),
@@ -811,7 +825,7 @@ pub(crate) mod tests {
             _ => panic!("expected workspace file"),
         }
         match &items[2] {
-            QuickOpenItem::Note { entry, .. } => assert_eq!(entry.title, "Rust Notes"),
+            QuickOpenItem::Note { entry, .. } => assert_eq!(entry.title.as_deref(), Some("Rust Notes")),
             _ => panic!("expected note"),
         }
         assert_eq!(items[3], QuickOpenItem::NewNote { query: String::new() });
@@ -824,7 +838,7 @@ pub(crate) mod tests {
                 id: Some(1),
                 filename: "scratch_1.md".to_string(),
                 path: PathBuf::from("scratch_1.md"),
-                title: "format_table".to_string(),
+                title: Some("format_table".to_string()),
                 modified: None,
                 target_file: None,
             },
@@ -832,7 +846,7 @@ pub(crate) mod tests {
                 id: Some(2),
                 filename: "scratch_2.md".to_string(),
                 path: PathBuf::from("scratch_2.md"),
-                title: "file_management_tool".to_string(),
+                title: Some("file_management_tool".to_string()),
                 modified: None,
                 target_file: None,
             },
@@ -840,7 +854,7 @@ pub(crate) mod tests {
                 id: Some(3),
                 filename: "scratch_3.md".to_string(),
                 path: PathBuf::from("scratch_3.md"),
-                title: "FastMessageThread".to_string(),
+                title: Some("FastMessageThread".to_string()),
                 modified: None,
                 target_file: None,
             },
@@ -852,7 +866,7 @@ pub(crate) mod tests {
             QuickOpenItem::Note {
                 entry, score, title_matches, ..
             } => {
-                assert_eq!(entry.title, "file_management_tool");
+                assert_eq!(entry.title.as_deref(), Some("file_management_tool"));
                 assert_eq!(*score, 22);
                 assert!(!title_matches.is_empty());
             }
@@ -862,7 +876,7 @@ pub(crate) mod tests {
             QuickOpenItem::Note {
                 entry, score, title_matches, ..
             } => {
-                assert_eq!(entry.title, "FastMessageThread");
+                assert_eq!(entry.title.as_deref(), Some("FastMessageThread"));
                 assert_eq!(*score, 19);
                 assert!(!title_matches.is_empty());
             }
@@ -872,7 +886,7 @@ pub(crate) mod tests {
             QuickOpenItem::Note {
                 entry, score, title_matches, ..
             } => {
-                assert_eq!(entry.title, "format_table");
+                assert_eq!(entry.title.as_deref(), Some("format_table"));
                 assert_eq!(*score, 18);
                 assert!(!title_matches.is_empty());
             }

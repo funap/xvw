@@ -189,20 +189,58 @@ pub struct ProtoSchema {
     pub all_messages: Vec<String>,
 }
 
+/// Structured error returned when loading, parsing, or resolving a `.proto` schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtoSchemaError {
+    Parse {
+        source: String,
+        error: super::proto_parser::ProtoParseError,
+    },
+    ImportNotFound {
+        import_path: String,
+    },
+    ImportReadFailed {
+        path: String,
+        detail: String,
+    },
+    UnresolvedType {
+        raw: String,
+        scope: String,
+    },
+    ExtendTargetNotMessage {
+        raw: String,
+    },
+    InvalidMapKeyType {
+        key: String,
+        field: String,
+    },
+}
+
+impl std::fmt::Display for ProtoSchemaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for ProtoSchemaError {}
+
 impl ProtoSchema {
     /// Parses and resolves a standalone `.proto` source string (falling back to built-in Well-Known Types for imports).
     #[cfg(test)]
-    pub fn from_source(source_name: impl Into<String>, source: &str) -> Result<Self, String> {
+    pub fn from_source(source_name: impl Into<String>, source: &str) -> Result<Self, ProtoSchemaError> {
         Self::from_source_with_imports(source_name, source, |_| Ok(None))
     }
 
     /// Parses and resolves a `.proto` file together with transitive `import` resolution.
-    pub fn from_source_with_imports<F>(source_name: impl Into<String>, source: &str, mut resolve_import: F) -> Result<Self, String>
+    pub fn from_source_with_imports<F>(source_name: impl Into<String>, source: &str, mut resolve_import: F) -> Result<Self, ProtoSchemaError>
     where
-        F: FnMut(&str) -> Result<Option<String>, String>,
+        F: FnMut(&str) -> Result<Option<String>, ProtoSchemaError>,
     {
         let source_name = source_name.into();
-        let root_ast = parse_proto_file(source).map_err(|err| format!("{source_name}: {err}"))?;
+        let root_ast = parse_proto_file(source).map_err(|error| ProtoSchemaError::Parse {
+            source: source_name.clone(),
+            error,
+        })?;
 
         let mut files: Vec<(String, ParsedProtoFile, bool)> = Vec::new();
         let mut visited: HashSet<String> = HashSet::new();
@@ -223,9 +261,14 @@ impl ProtoSchema {
                 Some(text) => text,
                 None => builtin_wkt_source(&import_path)
                     .map(str::to_string)
-                    .ok_or_else(|| format!("Imported .proto '{import_path}' not found"))?,
+                    .ok_or_else(|| ProtoSchemaError::ImportNotFound {
+                        import_path: import_path.clone(),
+                    })?,
             };
-            let parsed = parse_proto_file(&resolved_src).map_err(|err| format!("{import_path}: {err}"))?;
+            let parsed = parse_proto_file(&resolved_src).map_err(|error| ProtoSchemaError::Parse {
+                source: import_path.clone(),
+                error,
+            })?;
             for sub_import in &parsed.imports {
                 if !visited.contains(sub_import) {
                     queue.push(sub_import.clone());
@@ -326,7 +369,7 @@ fn join_fqdn(scope: &str, name: &str) -> String {
     if scope.is_empty() { name.to_string() } else { format!("{scope}.{name}") }
 }
 
-fn register_enum_symbol(en: &ProtoAstEnum, scope: &str, enums: &mut BTreeMap<String, ProtoEnumDef>) -> Result<(), String> {
+fn register_enum_symbol(en: &ProtoAstEnum, scope: &str, enums: &mut BTreeMap<String, ProtoEnumDef>) -> Result<(), ProtoSchemaError> {
     let fqdn = join_fqdn(scope, &en.name);
     let values = en.values.iter().map(|(name, num)| (*num, name.clone())).collect();
     enums.insert(
@@ -347,7 +390,7 @@ fn register_message_symbols(
     enums: &mut BTreeMap<String, ProtoEnumDef>,
     seen: &mut BTreeSet<String>,
     all_messages: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), ProtoSchemaError> {
     let fqdn = join_fqdn(scope, &msg.name);
     if seen.insert(fqdn.clone()) {
         all_messages.push(fqdn.clone());
@@ -381,14 +424,14 @@ fn register_extend_groups(
     seen: &mut BTreeSet<String>,
     all_messages: &mut Vec<String>,
     _context_name: &str,
-) -> Result<(), String> {
+) -> Result<(), ProtoSchemaError> {
     for group in &ext.groups {
         register_message_symbols(&group.message, scope, messages, enums, seen, all_messages)?;
     }
     Ok(())
 }
 
-fn resolve_named_field_type(raw: &str, enclosing_scope: &str, schema: &ProtoSchema) -> Result<ProtoFieldType, String> {
+fn resolve_named_field_type(raw: &str, enclosing_scope: &str, schema: &ProtoSchema) -> Result<ProtoFieldType, ProtoSchemaError> {
     if let Some(scalar) = ProtoScalarType::from_name(raw) {
         return Ok(ProtoFieldType::Scalar(scalar));
     }
@@ -400,7 +443,10 @@ fn resolve_named_field_type(raw: &str, enclosing_scope: &str, schema: &ProtoSche
         if schema.enums.contains_key(abs) {
             return Ok(ProtoFieldType::Enum(abs.to_string()));
         }
-        return Err(format!("Unresolved type '{raw}' in scope '{enclosing_scope}'"));
+        return Err(ProtoSchemaError::UnresolvedType {
+            raw: raw.to_string(),
+            scope: enclosing_scope.to_string(),
+        });
     }
 
     // Standard lexical scope resolution: walk from innermost enclosing scope to root package/global.
@@ -422,24 +468,35 @@ fn resolve_named_field_type(raw: &str, enclosing_scope: &str, schema: &ProtoSche
         };
     }
 
-    Err(format!("Unresolved type '{raw}' in scope '{enclosing_scope}'"))
+    Err(ProtoSchemaError::UnresolvedType {
+        raw: raw.to_string(),
+        scope: enclosing_scope.to_string(),
+    })
 }
 
-fn resolve_message_target(raw: &str, enclosing_scope: &str, schema: &ProtoSchema) -> Result<String, String> {
+fn resolve_message_target(raw: &str, enclosing_scope: &str, schema: &ProtoSchema) -> Result<String, ProtoSchemaError> {
     match resolve_named_field_type(raw, enclosing_scope, schema)? {
         ProtoFieldType::Message(fqdn) => Ok(fqdn),
-        other => Err(format!("Extend target '{raw}' is not a message (resolved to {other:?})")),
+        _ => Err(ProtoSchemaError::ExtendTargetNotMessage { raw: raw.to_string() }),
     }
 }
 
-fn convert_ast_field(field: &ProtoAstField, enclosing_scope: &str, oneof_name: Option<String>, schema: &ProtoSchema) -> Result<ProtoFieldDef, String> {
+fn convert_ast_field(
+    field: &ProtoAstField,
+    enclosing_scope: &str,
+    oneof_name: Option<String>,
+    schema: &ProtoSchema,
+) -> Result<ProtoFieldDef, ProtoSchemaError> {
     let (field_type, is_repeated) = match &field.field_type {
         ProtoAstFieldType::Named(raw) => (
             resolve_named_field_type(raw, enclosing_scope, schema)?,
             matches!(field.label, Some(ProtoFieldLabel::Repeated)),
         ),
         ProtoAstFieldType::Map { key, value } => {
-            let key_scalar = ProtoScalarType::from_name(key).ok_or_else(|| format!("Invalid map key type '{key}' for field '{}'", field.name))?;
+            let key_scalar = ProtoScalarType::from_name(key).ok_or_else(|| ProtoSchemaError::InvalidMapKeyType {
+                key: key.clone(),
+                field: field.name.clone(),
+            })?;
             let val_type = resolve_named_field_type(value, enclosing_scope, schema)?;
             (
                 ProtoFieldType::Map {
@@ -473,7 +530,7 @@ fn convert_ast_group(group: &ProtoAstGroup, group_scope: &str, _syntax: ProtoSyn
     }
 }
 
-fn populate_message_fields(msg: &ProtoAstMessage, enclosing_scope: &str, syntax: ProtoSyntax, schema: &mut ProtoSchema) -> Result<(), String> {
+fn populate_message_fields(msg: &ProtoAstMessage, enclosing_scope: &str, syntax: ProtoSyntax, schema: &mut ProtoSchema) -> Result<(), ProtoSchemaError> {
     let fqdn = join_fqdn(enclosing_scope, &msg.name);
 
     let mut resolved_fields = Vec::new();
@@ -508,7 +565,7 @@ fn populate_message_fields(msg: &ProtoAstMessage, enclosing_scope: &str, syntax:
     Ok(())
 }
 
-fn populate_extend_fields(ext: &ProtoAstExtend, enclosing_scope: &str, syntax: ProtoSyntax, schema: &mut ProtoSchema) -> Result<(), String> {
+fn populate_extend_fields(ext: &ProtoAstExtend, enclosing_scope: &str, syntax: ProtoSyntax, schema: &mut ProtoSchema) -> Result<(), ProtoSchemaError> {
     let target_fqdn = resolve_message_target(&ext.target, enclosing_scope, schema)?;
     let mut resolved_fields = Vec::new();
     for field in &ext.fields {

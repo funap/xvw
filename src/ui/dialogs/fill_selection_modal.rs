@@ -8,10 +8,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::core::appearance::Appearance;
-use crate::core::fill::{FillPattern, RandomMode, SequentialWidth, parse_pattern_hex, parse_pattern_text, parse_step_val, parse_u64_val};
+use crate::core::fill::{FillParseError, FillPattern, RandomMode, SequentialWidth, parse_pattern_hex, parse_pattern_text, parse_step_val, parse_u64_val};
 use crate::core::format::HexCase;
-use crate::core::new_file::parse_fill_byte;
+use crate::core::new_file::{FillByteError, parse_fill_byte};
 use crate::core::radix::ByteOrder;
+use crate::ui::i18n::errors::{format_fill_byte_error, format_fill_parse_error};
 use crate::ui::icon::IconName;
 
 pub fn init(_cx: &mut App) {}
@@ -43,20 +44,20 @@ pub struct FillSelectionModal {
 
     // Single Byte
     pub byte_input: Entity<InputState>,
-    pub parsed_byte: Result<u8, String>,
+    pub parsed_byte: Result<u8, FillByteError>,
 
     // Pattern
     pub pattern_format: PatternFormat,
     pub pattern_input: Entity<InputState>,
-    pub parsed_pattern: Result<Vec<u8>, String>,
+    pub parsed_pattern: Result<Vec<u8>, FillParseError>,
 
     // Sequential
     pub seq_width: SequentialWidth,
     pub seq_order: ByteOrder,
     pub seq_start_input: Entity<InputState>,
     pub seq_step_input: Entity<InputState>,
-    pub parsed_seq_start: Result<u64, String>,
-    pub parsed_seq_step: Result<u64, String>,
+    pub parsed_seq_start: Result<u64, FillParseError>,
+    pub parsed_seq_step: Result<u64, FillParseError>,
 
     // Random
     pub random_mode: RandomMode,
@@ -259,14 +260,14 @@ impl FillSelectionModal {
 
     fn current_error_message(&self) -> Option<String> {
         match self.active_tab {
-            FillTab::SingleByte => self.parsed_byte.as_ref().err().cloned(),
-            FillTab::Pattern => self.parsed_pattern.as_ref().err().cloned(),
+            FillTab::SingleByte => self.parsed_byte.as_ref().err().map(|e| format_fill_byte_error(*e)),
+            FillTab::Pattern => self.parsed_pattern.as_ref().err().map(format_fill_parse_error),
             FillTab::Sequential => self
                 .parsed_seq_start
                 .as_ref()
                 .err()
-                .cloned()
-                .or_else(|| self.parsed_seq_step.as_ref().err().cloned()),
+                .map(format_fill_parse_error)
+                .or_else(|| self.parsed_seq_step.as_ref().err().map(format_fill_parse_error)),
             FillTab::Random => None,
         }
     }
@@ -294,11 +295,11 @@ impl FillSelectionModal {
     }
 
     fn render_tab_buttons(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab_item = |tab: FillTab, label: &'static str, cx: &mut Context<Self>| {
+        let tab_item = |tab: FillTab, id: &'static str, label: String, cx: &mut Context<Self>| {
             let is_active = self.active_tab == tab;
             let theme = theme.clone();
             div()
-                .id(ElementId::Name(format!("tab-btn-{label}").into()))
+                .id(ElementId::Name(format!("tab-btn-{id}").into()))
                 .flex_1()
                 .py_1p5()
                 .px_2()
@@ -334,10 +335,30 @@ impl FillSelectionModal {
             .rounded_lg()
             .border_1()
             .border_color(theme.border)
-            .child(tab_item(FillTab::SingleByte, "Single Byte", cx))
-            .child(tab_item(FillTab::Pattern, "Pattern", cx))
-            .child(tab_item(FillTab::Sequential, "Sequential", cx))
-            .child(tab_item(FillTab::Random, "Random", cx))
+            .child(tab_item(
+                FillTab::SingleByte,
+                "single-byte",
+                rust_i18n::t!("dialog.fill_selection.tab_single_byte").into_owned(),
+                cx,
+            ))
+            .child(tab_item(
+                FillTab::Pattern,
+                "pattern",
+                rust_i18n::t!("dialog.fill_selection.tab_pattern").into_owned(),
+                cx,
+            ))
+            .child(tab_item(
+                FillTab::Sequential,
+                "sequential",
+                rust_i18n::t!("dialog.fill_selection.tab_sequential").into_owned(),
+                cx,
+            ))
+            .child(tab_item(
+                FillTab::Random,
+                "random",
+                rust_i18n::t!("dialog.fill_selection.tab_random").into_owned(),
+                cx,
+            ))
     }
 
     fn render_single_byte_section(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -347,21 +368,28 @@ impl FillSelectionModal {
                 let ascii = if b.is_ascii_graphic() || *b == b' ' {
                     format!("'{}'", *b as char)
                 } else {
-                    "non-printable".to_string()
+                    rust_i18n::t!("dialog.fill_selection.non_printable").into_owned()
                 };
                 (
-                    format!(
-                        "Hex: {} | Dec: {b} | Bin: 0b{b:08b} | ASCII: {ascii}",
-                        hex_case.format_prefixed_pad(*b as usize, 2)
-                    ),
+                    rust_i18n::t!(
+                        "dialog.fill_selection.single_byte_preview",
+                        hex = hex_case.format_prefixed_pad(*b as usize, 2),
+                        dec = b,
+                        bin = format!("0b{b:08b}"),
+                        ascii = ascii
+                    )
+                    .into_owned(),
                     theme.muted_foreground,
                 )
             }
-            Err(e) => (format!("Error: {e}"), theme.danger),
+            Err(e) => (
+                rust_i18n::t!("dialog.fill_selection.error_prefix", detail = format_fill_byte_error(*e)).into_owned(),
+                theme.danger,
+            ),
         };
         let current_byte = self.parsed_byte.as_ref().ok().copied();
 
-        let preset_btn = |id: &'static str, label: &'static str, preset: &'static str, expected: u8, cx: &mut Context<Self>| {
+        let preset_btn = |id: &'static str, label: String, preset: &'static str, expected: u8, cx: &mut Context<Self>| {
             let is_active = current_byte == Some(expected);
             Button::new(id)
                 .label(label)
@@ -379,7 +407,12 @@ impl FillSelectionModal {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Byte Value"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(rust_i18n::t!("dialog.fill_selection.byte_value").into_owned()),
+                    )
                     .child(div().text_xs().text_color(preview_color).child(preview_text)),
             )
             .child(Input::new(&self.byte_input).cleanable(true))
@@ -388,11 +421,41 @@ impl FillSelectionModal {
                     .gap_1()
                     .flex_wrap()
                     .items_center()
-                    .child(div().text_xs().text_color(theme.muted_foreground).mr_1().child("Presets:"))
-                    .child(preset_btn("fill-00", "0x00 (Zeros)", "0x00", 0x00, cx))
-                    .child(preset_btn("fill-ff", "0xFF (Ones)", "0xFF", 0xFF, cx))
-                    .child(preset_btn("fill-90", "0x90 (NOP)", "0x90", 0x90, cx))
-                    .child(preset_btn("fill-20", "0x20 (Spaces)", "0x20", 0x20, cx)),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .mr_1()
+                            .child(rust_i18n::t!("common.presets").into_owned()),
+                    )
+                    .child(preset_btn(
+                        "fill-00",
+                        rust_i18n::t!("dialog.fill_selection.preset_zeros").into_owned(),
+                        "0x00",
+                        0x00,
+                        cx,
+                    ))
+                    .child(preset_btn(
+                        "fill-ff",
+                        rust_i18n::t!("dialog.fill_selection.preset_ones").into_owned(),
+                        "0xFF",
+                        0xFF,
+                        cx,
+                    ))
+                    .child(preset_btn(
+                        "fill-90",
+                        rust_i18n::t!("dialog.fill_selection.preset_nop").into_owned(),
+                        "0x90",
+                        0x90,
+                        cx,
+                    ))
+                    .child(preset_btn(
+                        "fill-20",
+                        rust_i18n::t!("dialog.fill_selection.preset_spaces").into_owned(),
+                        "0x20",
+                        0x20,
+                        cx,
+                    )),
             )
     }
 
@@ -404,9 +467,20 @@ impl FillSelectionModal {
             Ok(bytes) => {
                 let hex_repr: Vec<String> = bytes.iter().take(8).map(|b| hex_case.format_byte(*b)).collect();
                 let dots = if bytes.len() > 8 { "..." } else { "" };
-                (format!("Length: {} bytes | {}{dots}", bytes.len(), hex_repr.join(" ")), theme.muted_foreground)
+                (
+                    rust_i18n::t!(
+                        "dialog.fill_selection.pattern_length_preview",
+                        len = bytes.len(),
+                        bytes = format!("{}{dots}", hex_repr.join(" "))
+                    )
+                    .into_owned(),
+                    theme.muted_foreground,
+                )
             }
-            Err(e) => (format!("Error: {e}"), theme.danger),
+            Err(e) => (
+                rust_i18n::t!("dialog.fill_selection.error_prefix", detail = format_fill_parse_error(e)).into_owned(),
+                theme.danger,
+            ),
         };
 
         v_flex()
@@ -419,10 +493,15 @@ impl FillSelectionModal {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Format:"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(rust_i18n::t!("dialog.fill_selection.format_label").into_owned()),
+                            )
                             .child(
                                 Button::new("format-hex")
-                                    .label("Hex Bytes")
+                                    .label(rust_i18n::t!("dialog.fill_selection.format_hex").into_owned())
                                     .with_size(Size::XSmall)
                                     .when(is_hex, |b| b.primary())
                                     .when(!is_hex, |b| b.ghost())
@@ -441,7 +520,7 @@ impl FillSelectionModal {
                             )
                             .child(
                                 Button::new("format-text")
-                                    .label("Text String")
+                                    .label(rust_i18n::t!("dialog.fill_selection.format_text").into_owned())
                                     .with_size(Size::XSmall)
                                     .when(!is_hex, |b| b.primary())
                                     .when(is_hex, |b| b.ghost())
@@ -467,7 +546,13 @@ impl FillSelectionModal {
                     .gap_1()
                     .flex_wrap()
                     .items_center()
-                    .child(div().text_xs().text_color(theme.muted_foreground).mr_1().child("Presets:"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .mr_1()
+                            .child(rust_i18n::t!("common.presets").into_owned()),
+                    )
                     .when(is_hex, |el| {
                         el.child(
                             Button::new("pat-zeros")
@@ -566,10 +651,10 @@ impl FillSelectionModal {
     }
 
     fn render_sequential_section(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let width_btn = |w: SequentialWidth, label: &'static str, cx: &mut Context<Self>| {
+        let width_btn = |w: SequentialWidth, cx: &mut Context<Self>| {
             let is_sel = self.seq_width == w;
-            Button::new(ElementId::Name(format!("width-{label}").into()))
-                .label(label)
+            Button::new(ElementId::Name(format!("width-{}", w.byte_size()).into()))
+                .label(crate::ui::i18n::labels::sequential_width_label(w))
                 .with_size(Size::XSmall)
                 .when(is_sel, |b| b.primary())
                 .when(!is_sel, |b| b.ghost())
@@ -604,18 +689,28 @@ impl FillSelectionModal {
                         h_flex()
                             .gap_1p5()
                             .items_center()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Width:"))
-                            .child(width_btn(SequentialWidth::U8, SequentialWidth::U8.label(), cx))
-                            .child(width_btn(SequentialWidth::U16, SequentialWidth::U16.label(), cx))
-                            .child(width_btn(SequentialWidth::U32, SequentialWidth::U32.label(), cx))
-                            .child(width_btn(SequentialWidth::U64, SequentialWidth::U64.label(), cx)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(rust_i18n::t!("dialog.fill_selection.width_label").into_owned()),
+                            )
+                            .child(width_btn(SequentialWidth::U8, cx))
+                            .child(width_btn(SequentialWidth::U16, cx))
+                            .child(width_btn(SequentialWidth::U32, cx))
+                            .child(width_btn(SequentialWidth::U64, cx)),
                     )
                     .when(self.seq_width != SequentialWidth::U8, |el| {
                         el.child(
                             h_flex()
                                 .gap_1p5()
                                 .items_center()
-                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Endian:"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(rust_i18n::t!("dialog.fill_selection.endian_label").into_owned()),
+                                )
                                 .child(order_btn(ByteOrder::LittleEndian, "LE", cx))
                                 .child(order_btn(ByteOrder::BigEndian, "BE", cx)),
                         )
@@ -628,14 +723,24 @@ impl FillSelectionModal {
                         v_flex()
                             .flex_1()
                             .gap_1()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Start Value"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(rust_i18n::t!("dialog.fill_selection.start_value").into_owned()),
+                            )
                             .child(Input::new(&self.seq_start_input).cleanable(true)),
                     )
                     .child(
                         v_flex()
                             .flex_1()
                             .gap_1()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Step / Increment"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(rust_i18n::t!("dialog.fill_selection.step_increment").into_owned()),
+                            )
                             .child(Input::new(&self.seq_step_input).cleanable(true)),
                     ),
             )
@@ -644,10 +749,16 @@ impl FillSelectionModal {
                     .gap_1()
                     .flex_wrap()
                     .items_center()
-                    .child(div().text_xs().text_color(theme.muted_foreground).mr_1().child("Presets:"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .mr_1()
+                            .child(rust_i18n::t!("common.presets").into_owned()),
+                    )
                     .child(
                         Button::new("seq-p1")
-                            .label("+1 (Ascending)")
+                            .label(rust_i18n::t!("dialog.fill_selection.preset_asc").into_owned())
                             .ghost()
                             .with_size(Size::XSmall)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -656,7 +767,7 @@ impl FillSelectionModal {
                     )
                     .child(
                         Button::new("seq-m1")
-                            .label("-1 (Descending)")
+                            .label(rust_i18n::t!("dialog.fill_selection.preset_desc").into_owned())
                             .ghost()
                             .with_size(Size::XSmall)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -665,7 +776,7 @@ impl FillSelectionModal {
                     )
                     .child(
                         Button::new("seq-p2")
-                            .label("+2 (Even)")
+                            .label(rust_i18n::t!("dialog.fill_selection.preset_even").into_owned())
                             .ghost()
                             .with_size(Size::XSmall)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -674,7 +785,7 @@ impl FillSelectionModal {
                     )
                     .child(
                         Button::new("seq-p16")
-                            .label("+16 (0x10)")
+                            .label(rust_i18n::t!("dialog.fill_selection.preset_step16").into_owned())
                             .ghost()
                             .with_size(Size::XSmall)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -687,9 +798,9 @@ impl FillSelectionModal {
     fn render_random_section(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let is_pseudo = self.random_mode == RandomMode::Pseudo;
 
-        let mode_btn = |mode: RandomMode, label: &'static str, cx: &mut Context<Self>| {
+        let mode_btn = |mode: RandomMode, id: &'static str, label: String, cx: &mut Context<Self>| {
             let is_sel = self.random_mode == mode;
-            Button::new(ElementId::Name(format!("rand-{label}").into()))
+            Button::new(ElementId::Name(format!("rand-{id}").into()))
                 .label(label)
                 .with_size(Size::Small)
                 .when(is_sel, |b| b.primary())
@@ -711,13 +822,28 @@ impl FillSelectionModal {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Generator Mode:"))
-                            .child(mode_btn(RandomMode::Pseudo, RandomMode::Pseudo.label(), cx))
-                            .child(mode_btn(RandomMode::Cryptographic, RandomMode::Cryptographic.label(), cx)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(rust_i18n::t!("dialog.fill_selection.generator_mode").into_owned()),
+                            )
+                            .child(mode_btn(
+                                RandomMode::Pseudo,
+                                "pseudo",
+                                crate::ui::i18n::labels::random_mode_label(RandomMode::Pseudo),
+                                cx,
+                            ))
+                            .child(mode_btn(
+                                RandomMode::Cryptographic,
+                                "crypto",
+                                crate::ui::i18n::labels::random_mode_label(RandomMode::Cryptographic),
+                                cx,
+                            )),
                     )
                     .child(
                         Button::new("refresh-sample")
-                            .label("New Sample")
+                            .label(rust_i18n::t!("dialog.fill_selection.new_sample").into_owned())
                             .ghost()
                             .with_size(Size::XSmall)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -735,18 +861,18 @@ impl FillSelectionModal {
                     .border_color(theme.border)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .when(is_pseudo, |el| {
-                        el.child("Fast 64-bit pseudo-random numbers (XorShift). Best suited for high-speed filling, testing, and general binary generation.")
-                    })
-                    .when(!is_pseudo, |el| {
-                        el.child("Cryptographically secure randomness generated via OS entropy pool. Best suited for security testing and data sanitization.")
-                    }),
+                    .when(is_pseudo, |el| el.child(rust_i18n::t!("dialog.fill_selection.pseudo_desc").into_owned()))
+                    .when(!is_pseudo, |el| el.child(rust_i18n::t!("dialog.fill_selection.crypto_desc").into_owned())),
             )
     }
 
     fn render_preview_error(&self, theme: &gpui_kit::component::Theme, error: &str) -> impl IntoElement {
         let is_random = self.active_tab == FillTab::Random;
-        let title = if is_random { "Sample Output" } else { "Fill Preview" };
+        let title = if is_random {
+            rust_i18n::t!("dialog.fill_selection.sample_output").into_owned()
+        } else {
+            rust_i18n::t!("dialog.fill_selection.fill_preview").into_owned()
+        };
         let icon = if is_random { IconName::Sparkles } else { IconName::Eye };
 
         v_flex()
@@ -768,7 +894,12 @@ impl FillSelectionModal {
                             .child(Icon::new(icon).size_3p5().text_color(theme.muted_foreground))
                             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(title)),
                     )
-                    .child(div().text_xs().text_color(theme.danger).child("Invalid Input")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(rust_i18n::t!("dialog.fill_selection.invalid_input").into_owned()),
+                    ),
             )
             .child(
                 div()
@@ -779,9 +910,14 @@ impl FillSelectionModal {
                     .border_color(theme.border)
                     .text_xs()
                     .text_color(theme.danger)
-                    .child(format!("Error: {error}")),
+                    .child(rust_i18n::t!("dialog.fill_selection.error_prefix", detail = error).into_owned()),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Please check the input value."))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(rust_i18n::t!("dialog.fill_selection.check_input").into_owned()),
+            )
     }
 
     fn render_preview(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -791,26 +927,26 @@ impl FillSelectionModal {
         let pattern_res = match self.active_tab {
             FillTab::SingleByte => match &self.parsed_byte {
                 Ok(b) => Ok(FillPattern::SingleByte(*b)),
-                Err(e) => Err(e.clone()),
+                Err(e) => Err(format_fill_byte_error(*e)),
             },
             FillTab::Pattern => match &self.parsed_pattern {
                 Ok(bytes) => {
                     if bytes.is_empty() {
-                        Err("Pattern cannot be empty".to_string())
+                        Err(rust_i18n::t!("dialog.fill_selection.pattern_empty").into_owned())
                     } else {
                         Ok(FillPattern::Pattern(bytes.clone()))
                     }
                 }
-                Err(e) => Err(e.clone()),
+                Err(e) => Err(format_fill_parse_error(e)),
             },
             FillTab::Sequential => {
                 let start = match &self.parsed_seq_start {
                     Ok(s) => *s,
-                    Err(e) => return self.render_preview_error(theme, e).into_any_element(),
+                    Err(e) => return self.render_preview_error(theme, &format_fill_parse_error(e)).into_any_element(),
                 };
                 let step = match &self.parsed_seq_step {
                     Ok(st) => *st,
-                    Err(e) => return self.render_preview_error(theme, e).into_any_element(),
+                    Err(e) => return self.render_preview_error(theme, &format_fill_parse_error(e)).into_any_element(),
                 };
                 Ok(FillPattern::Sequential {
                     width: self.seq_width,
@@ -828,7 +964,9 @@ impl FillSelectionModal {
         };
 
         if total_len == 0 {
-            return self.render_preview_error(theme, "No bytes selected (range is empty)").into_any_element();
+            return self
+                .render_preview_error(theme, &rust_i18n::t!("dialog.fill_selection.no_bytes_selected"))
+                .into_any_element();
         }
 
         let preview_len = total_len.min(16);
@@ -866,19 +1004,33 @@ impl FillSelectionModal {
         };
 
         let is_random = self.active_tab == FillTab::Random;
-        let title = if is_random { "Sample Output" } else { "Fill Preview" };
+        let title = if is_random {
+            rust_i18n::t!("dialog.fill_selection.sample_output").into_owned()
+        } else {
+            rust_i18n::t!("dialog.fill_selection.fill_preview").into_owned()
+        };
         let icon = if is_random { IconName::Sparkles } else { IconName::Eye };
 
         let range_info = if is_random {
             if total_len <= 16 {
-                format!("Sample ({total_len} bytes)")
+                rust_i18n::t!("dialog.fill_selection.sample_bytes", total = total_len).into_owned()
             } else {
-                format!("Sample of first 16 bytes (total: {total_len})")
+                rust_i18n::t!("dialog.fill_selection.sample_first_16", total = total_len).into_owned()
             }
         } else if total_len <= 16 {
-            format!("{total_len} bytes ({})", hex_case.format_prefixed(total_len))
+            rust_i18n::t!(
+                "dialog.fill_selection.preview_bytes",
+                total = total_len,
+                hex = hex_case.format_prefixed(total_len)
+            )
+            .into_owned()
         } else {
-            format!("First 16 of {total_len} bytes ({})", hex_case.format_prefixed(total_len))
+            rust_i18n::t!(
+                "dialog.fill_selection.preview_first_16",
+                total = total_len,
+                hex = hex_case.format_prefixed(total_len)
+            )
+            .into_owned()
         };
 
         let note = match &pattern {
@@ -888,11 +1040,15 @@ impl FillSelectionModal {
                 } else {
                     String::new()
                 };
-                format!("Fills {total_len} bytes with {}{ascii_repr}", hex_case.format_prefixed_pad(*b as usize, 2))
+                rust_i18n::t!(
+                    "dialog.fill_selection.note_single_byte",
+                    total = total_len,
+                    hex = hex_case.format_prefixed_pad(*b as usize, 2),
+                    ascii = ascii_repr
+                )
+                .into_owned()
             }
-            FillPattern::Pattern(bytes) => {
-                format!("Repeats {}-byte pattern across {total_len} bytes", bytes.len())
-            }
+            FillPattern::Pattern(bytes) => rust_i18n::t!("dialog.fill_selection.note_pattern", pat_len = bytes.len(), total = total_len).into_owned(),
             FillPattern::Sequential {
                 width,
                 start,
@@ -906,10 +1062,17 @@ impl FillSelectionModal {
                 } else {
                     ", BE"
                 };
-                format!("Sequential {} (start: {start}, step: {step:+}{order_str})", width.label())
+                rust_i18n::t!(
+                    "dialog.fill_selection.note_sequential",
+                    width = crate::ui::i18n::labels::sequential_width_label(*width),
+                    start = start,
+                    step = format!("{step:+}"),
+                    order = order_str
+                )
+                .into_owned()
             }
             FillPattern::Random { mode } => {
-                format!("Sample data ({} mode) — each fill operation generates a fresh random sequence", mode.label())
+                rust_i18n::t!("dialog.fill_selection.note_random", mode = crate::ui::i18n::labels::random_mode_label(*mode)).into_owned()
             }
         };
 
@@ -996,13 +1159,14 @@ impl Render for FillSelectionModal {
 /// Formats a byte range and length for display in the Fill Selection dialog.
 pub fn format_range_summary(range: &Range<usize>, hex_case: HexCase) -> String {
     let range_len = range.len();
-    format!(
-        "{} .. {} ({} bytes / {})",
-        hex_case.format_prefixed_pad(range.start, 8),
-        hex_case.format_prefixed_pad(range.end, 8),
-        range_len,
-        hex_case.format_prefixed(range_len)
+    rust_i18n::t!(
+        "dialog.fill_selection.range_summary",
+        start = hex_case.format_prefixed_pad(range.start, 8),
+        end = hex_case.format_prefixed_pad(range.end, 8),
+        count = range_len,
+        hex_len = hex_case.format_prefixed(range_len)
     )
+    .into_owned()
 }
 
 /// Displays the Fill Selection dialog.
@@ -1057,7 +1221,12 @@ pub fn open_fill_selection_dialog(range: Range<usize>, window: &mut Window, cx: 
                     .gap_2()
                     .items_center()
                     .child(Icon::new(IconName::Replace).size(px(18.0)).text_color(theme.primary))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child("Fill Selection"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_sm()
+                            .child(rust_i18n::t!("dialog.fill_selection.title").into_owned()),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -1083,7 +1252,7 @@ pub fn open_fill_selection_dialog(range: Range<usize>, window: &mut Window, cx: 
                     )
                     .child(
                         Button::new("cancel-btn")
-                            .label("Cancel")
+                            .label(rust_i18n::t!("common.cancel").into_owned())
                             .ghost()
                             .with_size(Size::Small)
                             .on_click(|_, window, cx| {
@@ -1092,7 +1261,7 @@ pub fn open_fill_selection_dialog(range: Range<usize>, window: &mut Window, cx: 
                     )
                     .child(
                         Button::new("fill-btn")
-                            .label("Fill")
+                            .label(rust_i18n::t!("common.fill").into_owned())
                             .primary()
                             .with_size(Size::Small)
                             .disabled(!is_valid)

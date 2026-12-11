@@ -239,9 +239,9 @@ impl KsyDefinition {
     ///
     /// Circular imports are handled cleanly without infinite recursion, and imported modules keep
     /// their own non-transitive import scopes and meta defaults.
-    pub fn resolve_imports_with<F>(&mut self, mut loader: F) -> Result<(), String>
+    pub fn resolve_imports_with<E, F>(&mut self, mut loader: F) -> Result<(), E>
     where
-        F: FnMut(&str) -> Result<KsyDefinition, String>,
+        F: FnMut(&str) -> Result<KsyDefinition, E>,
     {
         if self.meta.imports.is_empty() {
             self.import_registry = None;
@@ -312,13 +312,13 @@ pub fn normalize_import_path(current_module: Option<&str>, raw_import: &str) -> 
     if is_abs { format!("/{}", stack.join("/")) } else { stack.join("/") }
 }
 
-fn load_import_unit(
+fn load_import_unit<E>(
     import_key: &str,
-    loader: &mut dyn FnMut(&str) -> Result<KsyDefinition, String>,
+    loader: &mut dyn FnMut(&str) -> Result<KsyDefinition, E>,
     modules: &mut HashMap<String, ImportModule>,
     loaded_keys: &mut HashSet<String>,
     key_to_id: &mut HashMap<String, String>,
-) -> Result<String, String> {
+) -> Result<String, E> {
     if loaded_keys.contains(import_key) {
         return Ok(key_to_id
             .get(import_key)

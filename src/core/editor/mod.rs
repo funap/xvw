@@ -72,7 +72,7 @@ impl<'a> BookmarkSessionRef<'a> {
         self.guard.metadata.bookmarks.by_id_cloned(id)
     }
 
-    pub fn to_yaml(&self) -> anyhow::Result<String> {
+    pub fn to_yaml(&self) -> Result<String, crate::core::bookmark::BookmarkYamlError> {
         self.guard.metadata.bookmarks.to_yaml(Some(self.guard.path()))
     }
 

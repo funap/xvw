@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::core::format::HexCase;
+use crate::core::language::Language;
 use crate::settings::{DEFAULT_SCRATCHPAD_PANEL_WIDTH, DEFAULT_SPLIT_RATIO, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, ScratchpadSettings};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable, StyledExt, WindowExt as _,
@@ -15,6 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 
 actions!(scratchpad_view, [Dismiss]);
 
@@ -91,8 +93,13 @@ pub fn calculate_text_stats(text: &str) -> (usize, usize, usize) {
 }
 
 /// Formats a count with singular/plural noun labels for the scratchpad footer.
+#[cfg(test)]
 fn format_count_label(count: usize, singular: &'static str, plural: &'static str) -> String {
     format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+fn default_scratchpad_title(id: usize) -> String {
+    t!("scratchpad.default_title", id = id).into_owned()
 }
 
 pub struct ScratchpadView {
@@ -137,7 +144,7 @@ impl ScratchpadView {
     }
 
     pub fn new_with_file(id: usize, file_path: PathBuf, content: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| format!("Scratchpad {id}"));
+        let title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(id));
         let target_file = crate::service::ScratchService::extract_target_file(&content);
         let cached_content = content.clone();
         let focus_handle = cx.focus_handle();
@@ -174,7 +181,7 @@ impl ScratchpadView {
             if let input::InputEvent::Change = event {
                 let content = editor.read(cx).value().to_string();
                 this.cached_content = content.clone();
-                this.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| format!("Scratchpad {}", this.id));
+                this.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(this.id));
                 this.target_file = crate::service::ScratchService::extract_target_file(&content);
                 this.is_dirty = true;
                 this.save_error = None;
@@ -208,6 +215,12 @@ impl ScratchpadView {
             }
         });
         subscriptions.push(sub_split);
+
+        let sub_language = cx.observe_global::<Language>(|this, cx| {
+            this.title = crate::service::ScratchService::extract_title(&this.cached_content).unwrap_or_else(|| default_scratchpad_title(this.id));
+            cx.notify();
+        });
+        subscriptions.push(sub_language);
 
         if cx.has_global::<ScratchpadSettings>() {
             let current = cx.global::<ScratchpadSettings>().last_open_file.clone();
@@ -252,7 +265,7 @@ impl ScratchpadView {
         }
         self.id = id;
         self.file_path = file_path.clone();
-        self.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| format!("Scratchpad {id}"));
+        self.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(id));
         self.target_file = crate::service::ScratchService::extract_target_file(&content);
         self.cached_content = content.clone();
         self.is_dirty = false;
@@ -329,8 +342,9 @@ impl ScratchpadView {
             return false;
         }
         if let Err(e) = crate::service::ScratchService::save_scratch_atomic(&self.file_path, &self.cached_content) {
-            eprintln!("Failed to save scratchpad to {}: {}", self.file_path.display(), e);
-            self.save_error = Some(e.to_string());
+            let detail = crate::ui::i18n::errors::format_scratch_service_error(&e);
+            eprintln!("Failed to save scratchpad to {}: {}", self.file_path.display(), detail);
+            self.save_error = Some(detail);
             false
         } else {
             self.is_dirty = false;
@@ -407,7 +421,7 @@ impl ScratchpadView {
         });
         let content = self.editor.read(cx).value().to_string();
         self.cached_content = content.clone();
-        self.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| format!("Scratchpad {}", self.id));
+        self.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(self.id));
         self.target_file = crate::service::ScratchService::extract_target_file(&content);
         self.is_dirty = true;
         self.save_error = None;
@@ -451,29 +465,25 @@ impl ScratchpadView {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Copy)
-                    .tooltip("Copy code")
+                    .tooltip(t!("view.scratchpad.copy_code_tooltip").into_owned())
                     .on_click(move |_event, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                        window.push_notification(crate::ui::notification::info("Copied code block"), cx);
+                        window.push_notification(crate::ui::notification::info(t!("view.scratchpad.copied_code").into_owned()), cx);
                     })
             })
             .table_actions(|table, _window, _cx| {
                 let md = table.markdown.clone();
-                div()
-                    .flex()
-                    .justify_end()
-                    .pt_1()
-                    .child(
-                        Button::new("copy-table")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Copy)
-                            .label("Copy Table")
-                            .on_click(move |_event, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(md.clone()));
-                                window.push_notification(crate::ui::notification::info("Copied table as Markdown"), cx);
-                            }),
-                    )
+                div().flex().justify_end().pt_1().child(
+                    Button::new("copy-table")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .label(t!("view.scratchpad.copy_table_btn").into_owned())
+                        .on_click(move |_event, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(md.clone()));
+                            window.push_notification(crate::ui::notification::info(t!("view.scratchpad.copied_table").into_owned()), cx);
+                        }),
+                )
             })
             .on_link_click(move |url, _event, window, cx| {
                 if crate::core::offset_link::parse_offset_link(url.as_ref()).is_some() {
@@ -502,7 +512,7 @@ impl Render for ScratchpadView {
         let title_str = self.title.clone();
         let target_file_opt = self.target_file_path();
         let target_file_name = target_file_opt.and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(|s| s.to_string());
-        let target_file_tooltip = target_file_opt.map(|p| format!("Linked binary: {}", p.display()));
+        let target_file_tooltip = target_file_opt.map(|p| t!("view.scratchpad.linked_binary_tooltip", path = p.display()).into_owned());
 
         let switcher_shortcut = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
         let mode_shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
@@ -511,7 +521,7 @@ impl Render for ScratchpadView {
         if let Some(ref tt) = target_file_tooltip {
             switcher = switcher.tooltip(tt.clone());
         } else {
-            switcher = switcher.tooltip(format!("Switch scratchpad ({switcher_shortcut})"));
+            switcher = switcher.tooltip(t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut).into_owned());
         }
         let switcher = switcher
             .child(
@@ -561,42 +571,46 @@ impl Render for ScratchpadView {
                 let recent = crate::service::ScratchService::list_scratches();
                 let mut menu = menu
                     .menu_with_icon(
-                        format!("Switch Note Palette... ({switcher_shortcut})"),
+                        t!("view.scratchpad.switch_note_palette_shortcut", shortcut = switcher_shortcut).into_owned(),
                         IconName::Search,
                         Box::new(crate::actions::QuickOpen),
                     )
                     .separator()
-                    .menu_with_icon("New Scratchpad", IconName::Plus, Box::new(crate::actions::NewScratchpad));
+                    .menu_with_icon(
+                        t!("menu.scratch.new_scratchpad").into_owned(),
+                        IconName::Plus,
+                        Box::new(crate::actions::NewScratchpad),
+                    );
                 menu = menu.separator();
                 if recent.is_empty() {
-                    menu = menu.label("No saved scratchpads yet");
+                    menu = menu.label(t!("view.scratchpad.no_saved_yet").into_owned());
                 } else {
                     for entry in recent.into_iter().take(15) {
                         let is_current = entry.path == current_file_path;
-                        let label = if entry.title != entry.filename {
-                            format!("{} ({})", entry.title, entry.filename)
-                        } else {
-                            entry.title
-                        };
+                        let label = crate::ui::i18n::labels::scratch_entry_menu_label(&entry);
                         menu = menu.menu_with_check(label, is_current, Box::new(crate::actions::OpenScratchpadFile { path: entry.path }));
                     }
                 }
                 menu = menu.separator();
                 menu.menu_with_icon(
                     if cfg!(target_os = "macos") {
-                        "Reveal in Finder"
+                        t!("common.reveal_in_finder").into_owned()
                     } else {
-                        "Reveal in File Manager"
+                        t!("common.reveal_in_file_manager").into_owned()
                     },
                     IconName::FolderSearch,
                     Box::new(crate::actions::RevealScratchesInExplorer),
                 )
                 .menu_with_icon(
-                    "Export Scratchpad As...",
+                    t!("menu.scratch.export_scratchpad_as").into_owned(),
                     IconName::HardDriveDownload,
                     Box::new(crate::actions::ExportScratchpadAs),
                 )
-                .menu_with_icon("Delete Current Scratchpad", IconName::Delete, Box::new(crate::actions::DeleteCurrentScratchpad))
+                .menu_with_icon(
+                    t!("menu.scratch.delete_current_scratchpad").into_owned(),
+                    IconName::Delete,
+                    Box::new(crate::actions::DeleteCurrentScratchpad),
+                )
             });
 
         let mode_controls = div()
@@ -610,7 +624,7 @@ impl Render for ScratchpadView {
             .child(
                 Button::new("mode-edit")
                     .icon(IconName::PenLine)
-                    .tooltip(format!("Edit — Markdown source ({mode_shortcut} to cycle)"))
+                    .tooltip(t!("view.scratchpad.mode_edit_tooltip", shortcut = mode_shortcut).into_owned())
                     .xsmall()
                     .when(mode == ScratchpadMode::Edit, |btn| btn.primary())
                     .when(mode != ScratchpadMode::Edit, |btn| btn.ghost())
@@ -621,7 +635,7 @@ impl Render for ScratchpadView {
             .child(
                 Button::new("mode-split")
                     .icon(IconName::SplitPreview)
-                    .tooltip(format!("Split — Editor & Preview ({mode_shortcut} to cycle)"))
+                    .tooltip(t!("view.scratchpad.mode_split_tooltip", shortcut = mode_shortcut).into_owned())
                     .xsmall()
                     .when(mode == ScratchpadMode::Split, |btn| btn.primary())
                     .when(mode != ScratchpadMode::Split, |btn| btn.ghost())
@@ -632,7 +646,7 @@ impl Render for ScratchpadView {
             .child(
                 Button::new("mode-preview")
                     .icon(IconName::Eye)
-                    .tooltip(format!("Preview — Rendered document ({mode_shortcut} to cycle)"))
+                    .tooltip(t!("view.scratchpad.mode_preview_tooltip", shortcut = mode_shortcut).into_owned())
                     .xsmall()
                     .when(mode == ScratchpadMode::Preview, |btn| btn.primary())
                     .when(mode != ScratchpadMode::Preview, |btn| btn.ghost())
@@ -745,7 +759,7 @@ impl Render for ScratchpadView {
 
         let (lines, words, chars) = calculate_text_stats(&self.cached_content);
         let save_status: AnyElement = if let Some(err) = &self.save_error {
-            let tooltip_err = format!("Failed to save scratchpad: {err}. Click to retry.");
+            let tooltip_err = t!("view.scratchpad.save_error_tooltip", detail = err).into_owned();
             div()
                 .id("scratchpad-save-error")
                 .flex()
@@ -758,14 +772,17 @@ impl Render for ScratchpadView {
                 .on_click(cx.listener(|this, _, window, cx| {
                     if this.save_sync() {
                         crate::ui::menus::update_application_menus(cx);
-                        window.push_notification(crate::ui::notification::success("Scratchpad saved"), cx);
+                        window.push_notification(crate::ui::notification::success(t!("view.scratchpad.saved_notify").into_owned()), cx);
                     } else if let Some(err) = &this.save_error {
-                        window.push_notification(crate::ui::notification::error(format!("Save failed: {err}")), cx);
+                        window.push_notification(
+                            crate::ui::notification::error(t!("view.scratchpad.save_failed_notify", detail = err).into_owned()),
+                            cx,
+                        );
                     }
                     cx.notify();
                 }))
                 .child(Icon::new(IconName::TriangleAlert).size_3())
-                .child("Save failed")
+                .child(t!("view.scratchpad.status_save_failed").into_owned())
                 .into_any_element()
         } else if self.is_dirty {
             div()
@@ -774,7 +791,7 @@ impl Render for ScratchpadView {
                 .items_center()
                 .gap_1()
                 .child(Icon::new(IconName::LoaderCircle).size_3())
-                .child("Saving...")
+                .child(t!("view.scratchpad.status_saving").into_owned())
                 .into_any_element()
         } else if self.is_untouched() {
             div()
@@ -783,7 +800,7 @@ impl Render for ScratchpadView {
                 .items_center()
                 .gap_1()
                 .child(Icon::new(IconName::FileText).size_3())
-                .child("Draft")
+                .child(t!("view.scratchpad.status_draft").into_owned())
                 .into_any_element()
         } else {
             div()
@@ -792,8 +809,24 @@ impl Render for ScratchpadView {
                 .items_center()
                 .gap_1()
                 .child(Icon::new(IconName::Check).size_3())
-                .child("Saved")
+                .child(t!("view.scratchpad.status_saved").into_owned())
                 .into_any_element()
+        };
+
+        let lines_label = if lines == 1 {
+            t!("view.scratchpad.line_one", count = lines).into_owned()
+        } else {
+            t!("view.scratchpad.line_other", count = lines).into_owned()
+        };
+        let words_label = if words == 1 {
+            t!("view.scratchpad.word_one", count = words).into_owned()
+        } else {
+            t!("view.scratchpad.word_other", count = words).into_owned()
+        };
+        let chars_label = if chars == 1 {
+            t!("view.scratchpad.char_one", count = chars).into_owned()
+        } else {
+            t!("view.scratchpad.char_other", count = chars).into_owned()
         };
 
         let footer = div()
@@ -816,11 +849,11 @@ impl Render for ScratchpadView {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(format_count_label(lines, "line", "lines"))
+                    .child(lines_label)
                     .child(div().w_px().h_3().bg(theme.border))
-                    .child(format_count_label(words, "word", "words"))
+                    .child(words_label)
                     .child(div().w_px().h_3().bg(theme.border))
-                    .child(format_count_label(chars, "char", "chars")),
+                    .child(chars_label),
             )
             .child(save_status);
 
@@ -851,30 +884,39 @@ impl Render for ScratchpadView {
                         move |menu, window, cx| {
                             let insert_disabled = !crate::ui::menus::last_menu_state().has_any_editor;
                             menu.action_context(focus_handle.clone())
-                                .submenu("Insert from Active Editor", window, cx, move |menu, _window, _cx| {
-                                    menu.menu_with_icon_and_disabled(
-                                        "as Offset",
-                                        IconName::Hash,
-                                        Box::new(crate::actions::InsertActiveOffsetOnly),
-                                        insert_disabled,
-                                    )
-                                    .menu_with_icon_and_disabled(
-                                        "as Hex Bytes",
-                                        IconName::Binary,
-                                        Box::new(crate::actions::InsertActiveHexBytes),
-                                        insert_disabled,
-                                    )
-                                    .menu_with_icon_and_disabled(
-                                        "as Text / String",
-                                        IconName::FileText,
-                                        Box::new(crate::actions::InsertActiveText),
-                                        insert_disabled,
-                                    )
-                                })
+                                .submenu(
+                                    t!("view.scratchpad.menu_insert_from_editor").into_owned(),
+                                    window,
+                                    cx,
+                                    move |menu, _window, _cx| {
+                                        menu.menu_with_icon_and_disabled(
+                                            t!("menu.scratch.as_offset").into_owned(),
+                                            IconName::Hash,
+                                            Box::new(crate::actions::InsertActiveOffsetOnly),
+                                            insert_disabled,
+                                        )
+                                        .menu_with_icon_and_disabled(
+                                            t!("menu.scratch.as_hex_bytes").into_owned(),
+                                            IconName::Binary,
+                                            Box::new(crate::actions::InsertActiveHexBytes),
+                                            insert_disabled,
+                                        )
+                                        .menu_with_icon_and_disabled(
+                                            t!("menu.scratch.as_text_string").into_owned(),
+                                            IconName::FileText,
+                                            Box::new(crate::actions::InsertActiveText),
+                                            insert_disabled,
+                                        )
+                                    },
+                                )
                                 .separator()
-                                .menu_with_icon("New Scratchpad", IconName::Plus, Box::new(crate::actions::NewScratchpad))
                                 .menu_with_icon(
-                                    "Export Scratchpad As...",
+                                    t!("menu.scratch.new_scratchpad").into_owned(),
+                                    IconName::Plus,
+                                    Box::new(crate::actions::NewScratchpad),
+                                )
+                                .menu_with_icon(
+                                    t!("menu.scratch.export_scratchpad_as").into_owned(),
                                     IconName::HardDriveDownload,
                                     Box::new(crate::actions::ExportScratchpadAs),
                                 )

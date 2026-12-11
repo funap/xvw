@@ -3,6 +3,7 @@ use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
+use crate::core::language::Language;
 use crate::core::strings::{DEFAULT_MIN_STRING_LENGTH, StringMatch, find_strings_segmented_limited};
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -14,6 +15,7 @@ use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, WindowExt as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -225,9 +227,21 @@ impl TableDelegate for StringsTableDelegate {
         };
 
         match col_ix {
-            0 => Column::new("address", "Address").width(px(88.0)).min_width(px(50.0)).resizable(true).sort(sort),
-            1 => Column::new("size", "Size").width(px(58.0)).min_width(px(40.0)).resizable(true).sort(sort),
-            2 => Column::new("value", "Value").width(px(220.0)).min_width(px(80.0)).resizable(true).sort(sort),
+            0 => Column::new("address", t!("panel.common.col_address").into_owned())
+                .width(px(88.0))
+                .min_width(px(50.0))
+                .resizable(true)
+                .sort(sort),
+            1 => Column::new("size", t!("panel.common.col_size").into_owned())
+                .width(px(58.0))
+                .min_width(px(40.0))
+                .resizable(true)
+                .sort(sort),
+            2 => Column::new("value", t!("panel.common.col_value").into_owned())
+                .width(px(220.0))
+                .min_width(px(80.0))
+                .resizable(true)
+                .sort(sort),
             _ => Column::default(),
         }
     }
@@ -297,8 +311,16 @@ impl TableDelegate for StringsTableDelegate {
             .unwrap_or_default();
 
         menu.action_context(self.focus_handle.clone())
-            .menu_with_icon("Copy Address", IconName::Hash, Box::new(CopyAddress { value: offset_value }))
-            .menu_with_icon("Copy Value", IconName::Copy, Box::new(CopyValue { value: text_value }))
+            .menu_with_icon(
+                t!("panel.common.copy_address").into_owned(),
+                IconName::Hash,
+                Box::new(CopyAddress { value: offset_value }),
+            )
+            .menu_with_icon(
+                t!("panel.common.copy_value").into_owned(),
+                IconName::Copy,
+                Box::new(CopyValue { value: text_value }),
+            )
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
@@ -369,6 +391,7 @@ pub struct StringsPanel {
     _filter_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _language_subscription: Subscription,
 }
 
 impl EventEmitter<StringsPanelEvent> for StringsPanel {}
@@ -420,7 +443,7 @@ impl StringsPanel {
             input.set_value(DEFAULT_MIN_STRING_LENGTH.to_string(), window, cx);
         });
 
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by value..."));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.strings.filter_placeholder").into_owned()));
 
         let input_subscription = cx.subscribe_in(&min_length_input, window, |this, _, event: &input::InputEvent, _window, cx| match event {
             input::InputEvent::PressEnter { .. } => {
@@ -442,6 +465,16 @@ impl StringsPanel {
         });
 
         let hex_case_subscription = cx.observe_global::<HexCase>(|this, cx| {
+            this.table_state.update(cx, |table, cx| {
+                table.refresh(cx);
+            });
+            cx.notify();
+        });
+
+        let language_subscription = cx.observe_global_in::<Language>(window, |this, window, cx| {
+            this.filter_input.update(cx, |input, cx| {
+                input.set_placeholder(t!("panel.strings.filter_placeholder").into_owned(), window, cx);
+            });
             this.table_state.update(cx, |table, cx| {
                 table.refresh(cx);
             });
@@ -473,6 +506,7 @@ impl StringsPanel {
             _filter_subscription: Some(filter_subscription),
             _editor_subscription: None,
             _hex_case_subscription: hex_case_subscription,
+            _language_subscription: language_subscription,
         };
 
         this.set_editor(editor, cx);
@@ -769,12 +803,12 @@ impl StringsPanel {
 
     fn copy_address(&mut self, action: &CopyAddress, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info(format!("Copied address {}", action.value)), cx);
+        window.push_notification(Notification::info(t!("panel.common.copied_address", addr = &action.value).into_owned()), cx);
     }
 
     fn copy_value(&mut self, action: &CopyValue, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info("Copied value"), cx);
+        window.push_notification(Notification::info(t!("panel.common.copied_value").into_owned()), cx);
     }
 
     fn focus_table(&mut self, _: &FocusTable, window: &mut Window, cx: &mut Context<Self>) {
@@ -868,7 +902,7 @@ impl Render for StringsPanel {
         let is_filtered = !self.filter_query(cx).is_empty();
 
         let badge = if self.is_scanning {
-            Some(crate::ui::panels::panel_badge("Scanning...", theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(t!("panel.common.scanning").into_owned(), theme).into_any_element())
         } else if self.has_scanned {
             let text = if is_filtered {
                 if self.is_truncated {
@@ -890,21 +924,27 @@ impl Render for StringsPanel {
             .ghost()
             .icon(IconName::Eraser)
             .with_size(Size::XSmall)
-            .tooltip("Clear results")
+            .tooltip(t!("panel.common.clear_results").into_owned())
             .disabled(!self.has_scanned && !self.is_scanning)
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.invalidate_scan();
                 this.sync_selection_to_filter(cx);
                 cx.notify();
             }));
-        let header = crate::ui::panels::panel_header("STRINGS", is_focused, theme, badge, Some(actions.into_any_element()));
+        let header = crate::ui::panels::panel_header(
+            t!("panel.strings.header").into_owned(),
+            is_focused,
+            theme,
+            badge,
+            Some(actions.into_any_element()),
+        );
 
         let scan_button = if self.is_scanning {
             Button::new("cancel-strings-scan")
-                .label("Cancel")
+                .label(t!("common.cancel").into_owned())
                 .danger()
                 .with_size(Size::Small)
-                .tooltip("Cancel string scan")
+                .tooltip(t!("panel.strings.cancel_tooltip").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.invalidate_scan();
                     this.sync_selection_to_filter(cx);
@@ -912,7 +952,7 @@ impl Render for StringsPanel {
                 }))
         } else {
             Button::new("scan-strings")
-                .label("Scan")
+                .label(t!("panel.strings.scan_btn").into_owned())
                 .primary()
                 .with_size(Size::Small)
                 .disabled(!has_editor || !minimum_length_is_valid)
@@ -928,7 +968,13 @@ impl Render for StringsPanel {
             .border_b_1()
             .border_color(theme.border)
             .items_center()
-            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child("Min chars"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .whitespace_nowrap()
+                    .child(t!("panel.strings.min_chars").into_owned()),
+            )
             .child(
                 div().w_24().child(
                     NumberInput::new(&self.min_length_input)
@@ -949,7 +995,7 @@ impl Render for StringsPanel {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .truncate()
-                .child(format!("{}+ strings found (showing first {} entries)", MAX_STRING_RESULTS, MAX_STRING_RESULTS))
+                .child(t!("panel.strings.truncated_notice", max = MAX_STRING_RESULTS).into_owned())
         });
 
         let filter_controls = (self.has_scanned && !self.is_scanning && !self.results.is_empty()).then(|| {
@@ -964,15 +1010,15 @@ impl Render for StringsPanel {
         let body = if !has_editor {
             crate::ui::panels::panel_empty_state(
                 IconName::TextInitial,
-                "No Active File",
-                Some("Open a binary file to extract printable strings"),
+                t!("panel.common.no_active_file").into_owned(),
+                Some(t!("panel.strings.no_active_file_desc").into_owned()),
                 None,
                 theme,
             )
             .into_any_element()
         } else if self.is_scanning {
             let cancel_btn = Button::new("empty-cancel-strings-scan")
-                .label("Cancel Scan")
+                .label(t!("panel.strings.cancel_scan").into_owned())
                 .ghost()
                 .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -982,8 +1028,8 @@ impl Render for StringsPanel {
                 }));
             crate::ui::panels::panel_empty_state(
                 IconName::LoaderCircle,
-                "Scanning Strings...",
-                Some("Extracting printable strings in the background"),
+                t!("panel.strings.scanning_title").into_owned(),
+                Some(t!("panel.strings.scanning_desc").into_owned()),
                 Some(cancel_btn.into_any_element()),
                 theme,
             )
@@ -992,8 +1038,8 @@ impl Render for StringsPanel {
             if self.has_scanned {
                 crate::ui::panels::panel_empty_state(
                     IconName::TextInitial,
-                    "No Strings Found",
-                    Some("Try lowering Min chars or switching the text encoding"),
+                    t!("panel.strings.not_found_title").into_owned(),
+                    Some(t!("panel.strings.not_found_desc").into_owned()),
                     None,
                     theme,
                 )
@@ -1001,8 +1047,8 @@ impl Render for StringsPanel {
             } else {
                 crate::ui::panels::panel_empty_state(
                     IconName::TextInitial,
-                    "Ready to Scan",
-                    Some("Click Scan to find printable strings in this file"),
+                    t!("panel.common.ready_to_scan").into_owned(),
+                    Some(t!("panel.strings.ready_desc").into_owned()),
                     None,
                     theme,
                 )
@@ -1010,7 +1056,7 @@ impl Render for StringsPanel {
             }
         } else if visible_count == 0 {
             let clear_filter_btn = Button::new("clear-strings-filter-empty")
-                .label("Clear Filter")
+                .label(t!("panel.strings.clear_filter").into_owned())
                 .ghost()
                 .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1022,8 +1068,8 @@ impl Render for StringsPanel {
                 }));
             crate::ui::panels::panel_empty_state(
                 IconName::Search,
-                "No Matching Strings",
-                Some("No scanned strings match the current filter"),
+                t!("panel.strings.no_match_title").into_owned(),
+                Some(t!("panel.strings.no_match_desc").into_owned()),
                 Some(clear_filter_btn.into_any_element()),
                 theme,
             )

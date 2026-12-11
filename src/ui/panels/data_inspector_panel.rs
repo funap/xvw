@@ -1,8 +1,11 @@
 use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
-use crate::core::inspector::format_hex_values_with_case;
+use crate::core::inspector::{InspectorParseError, format_hex_values_with_case};
+use crate::core::language::Language;
 use crate::core::selection::Selection;
+use crate::ui::i18n::errors::format_inspector_parse_error;
+use crate::ui::i18n::labels::inspector_field_label;
 use crate::ui::icon::IconName;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{self, Input, InputState};
@@ -14,6 +17,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 
 pub const CONTEXT: &str = "DataInspectorPanel";
 pub const EDIT_CONTEXT: &str = "InspectorEdit";
@@ -37,11 +41,12 @@ pub struct DataInspectorPanel {
     pub is_big_endian: bool,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _language_subscription: Subscription,
     pub editing_field: Option<InspectorField>,
     pub editing_offset: usize,
     pub original_selection: Option<Selection>,
     pub edit_input: Entity<InputState>,
-    pub edit_error: Option<String>,
+    pub edit_error: Option<InspectorParseError>,
     is_panel_active: bool,
     needs_editor_sync: bool,
     _input_subscription: Option<Subscription>,
@@ -52,6 +57,9 @@ impl DataInspectorPanel {
         let focus_handle = cx.focus_handle();
         let _editor_subscription = editor.as_ref().map(|ed| Self::subscribe_editor(ed, cx));
         let _hex_case_subscription = cx.observe_global::<HexCase>(|_this, cx| {
+            cx.notify();
+        });
+        let _language_subscription = cx.observe_global::<Language>(|_this, cx| {
             cx.notify();
         });
 
@@ -71,7 +79,7 @@ impl DataInspectorPanel {
                             }
                         }
                         Err(err) => {
-                            if this.edit_error.as_deref() != Some(&err) {
+                            if this.edit_error != Some(err) {
                                 this.edit_error = Some(err);
                                 cx.notify();
                             }
@@ -88,6 +96,7 @@ impl DataInspectorPanel {
             is_big_endian: false,
             _editor_subscription,
             _hex_case_subscription,
+            _language_subscription,
             editing_field: None,
             editing_offset: 0,
             original_selection: None,
@@ -302,7 +311,8 @@ impl DataInspectorPanel {
         theme: &gpui_kit::component::Theme,
         is_read_only: bool,
     ) -> impl IntoElement {
-        let label = field.map_or(label, |f| f.label());
+        let id_key = field.map_or(label, |f| f.label());
+        let display_label = field.map(inspector_field_label).unwrap_or_else(|| label.to_string());
         let byte_len = field.map_or(fallback_byte_len, |f| f.byte_len());
         let val_for_click = value.clone();
         let is_editing = field.is_some() && self.editing_field == field;
@@ -314,7 +324,7 @@ impl DataInspectorPanel {
             .text_xs()
             .whitespace_nowrap()
             .text_color(theme.muted_foreground)
-            .child(label);
+            .child(display_label.clone());
 
         let value_color = if value == "--" { theme.muted_foreground } else { theme.foreground };
 
@@ -344,7 +354,7 @@ impl DataInspectorPanel {
                         .icon(IconName::Check)
                         .ghost()
                         .with_size(gpui_kit::component::Size::XSmall)
-                        .tooltip("Save (Enter)")
+                        .tooltip(t!("panel.inspector.save_tooltip").into_owned())
                         .on_click(window.listener_for(view, |this, _, window, cx| {
                             this.commit_edit(window, cx);
                         })),
@@ -354,7 +364,7 @@ impl DataInspectorPanel {
                         .icon(IconName::Close)
                         .ghost()
                         .with_size(gpui_kit::component::Size::XSmall)
-                        .tooltip("Cancel (Esc)")
+                        .tooltip(t!("panel.inspector.cancel_tooltip").into_owned())
                         .on_click(window.listener_for(view, |this, _, window, cx| {
                             this.cancel_edit(window, cx);
                         })),
@@ -368,36 +378,39 @@ impl DataInspectorPanel {
             if let Some(f) = field
                 && can_copy
             {
-                let mut edit_btn = Button::new(SharedString::from(format!("inspector-edit-{}", label)))
+                let mut edit_btn = Button::new(SharedString::from(format!("inspector-edit-{}", id_key)))
                     .ghost()
                     .icon(IconName::PenLine)
                     .with_size(gpui_kit::component::Size::XSmall);
 
                 if is_read_only {
-                    edit_btn = edit_btn.disabled(true).tooltip("Cannot edit in read-only mode");
+                    edit_btn = edit_btn.disabled(true).tooltip(t!("panel.inspector.readonly_edit_tooltip").into_owned());
                 } else {
-                    edit_btn = edit_btn.tooltip("Edit Value").on_click(window.listener_for(view, move |this, _, window, cx| {
-                        this.start_editing(f, window, cx);
-                    }));
+                    edit_btn = edit_btn
+                        .tooltip(t!("panel.inspector.edit_value_tooltip").into_owned())
+                        .on_click(window.listener_for(view, move |this, _, window, cx| {
+                            this.start_editing(f, window, cx);
+                        }));
                 }
                 action_buttons = action_buttons.child(edit_btn);
             }
 
             if can_copy {
+                let copied_label = display_label.clone();
                 action_buttons = action_buttons.child(
-                    Clipboard::new(SharedString::from(format!("inspector-copy-{}", label)))
+                    Clipboard::new(SharedString::from(format!("inspector-copy-{}", id_key)))
                         .value(val_for_click.clone())
-                        .tooltip("Copy Value")
+                        .tooltip(t!("panel.common.copy_value").into_owned())
                         .with_size(gpui_kit::component::Size::XSmall)
                         .on_copied(move |_, window, cx| {
-                            window.push_notification(Notification::info(format!("Copied {label}")), cx);
+                            window.push_notification(Notification::info(t!("panel.inspector.copied_field", field = &copied_label).into_owned()), cx);
                         }),
                 );
             }
 
             let tooltip_val = val_for_click.clone();
             let value_text_el = div()
-                .id(SharedString::from(format!("inspector-value-{}", label)))
+                .id(SharedString::from(format!("inspector-value-{}", id_key)))
                 .flex_1()
                 .min_w_0()
                 .text_right()
@@ -423,7 +436,7 @@ impl DataInspectorPanel {
         };
 
         let mut row_content = h_flex()
-            .id(label)
+            .id(id_key)
             .w_full()
             .justify_between()
             .items_center()
@@ -452,21 +465,21 @@ impl DataInspectorPanel {
             v_flex()
                 .w_full()
                 .child(row_content)
-                .child(div().px_3().pb_1().text_xs().text_color(theme.danger).child(err.clone()))
+                .child(div().px_3().pb_1().text_xs().text_color(theme.danger).child(format_inspector_parse_error(*err)))
                 .into_any_element()
         } else {
             row_content.into_any_element()
         }
     }
 
-    fn render_section_header(&self, label: &'static str, theme: &gpui_kit::component::Theme) -> impl IntoElement {
+    fn render_section_header(&self, label: impl Into<SharedString>, theme: &gpui_kit::component::Theme) -> impl IntoElement {
         crate::ui::panels::panel_section_header(label, theme)
     }
 
     fn format_unix_time(&self, timestamp: i64) -> String {
         if !(0..=253402300799).contains(&timestamp) {
             // up to year 9999
-            return "Out of range".to_string();
+            return t!("panel.inspector.out_of_range").into_owned();
         }
 
         let seconds = timestamp;
@@ -659,7 +672,7 @@ impl Render for DataInspectorPanel {
                     .ghost()
                     .selected(!is_big_endian)
                     .with_size(gpui_kit::component::Size::XSmall)
-                    .tooltip("Little Endian")
+                    .tooltip(t!("labels.byte_order.little").into_owned())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.is_big_endian {
                             if this.editing_field.is_some() {
@@ -676,7 +689,7 @@ impl Render for DataInspectorPanel {
                     .ghost()
                     .selected(is_big_endian)
                     .with_size(gpui_kit::component::Size::XSmall)
-                    .tooltip("Big Endian")
+                    .tooltip(t!("labels.byte_order.big").into_owned())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.is_big_endian {
                             if this.editing_field.is_some() {
@@ -691,15 +704,22 @@ impl Render for DataInspectorPanel {
         let view = cx.entity().clone();
 
         let font_family = cx.global::<Appearance>().font_family.clone();
-        let read_only_badge = (active_editor.is_some() && is_read_only).then(|| crate::ui::panels::panel_badge("Read-only", theme).into_any_element());
-        let header = crate::ui::panels::panel_header("DATA INSPECTOR", is_focused, theme, read_only_badge, Some(endian_controls.into_any_element()));
+        let read_only_badge =
+            (active_editor.is_some() && is_read_only).then(|| crate::ui::panels::panel_badge(t!("common.read_only").into_owned(), theme).into_any_element());
+        let header = crate::ui::panels::panel_header(
+            t!("panel.inspector.header").into_owned(),
+            is_focused,
+            theme,
+            read_only_badge,
+            Some(endian_controls.into_any_element()),
+        );
         let container = crate::ui::panels::panel_container(is_focused, theme);
 
         let body: AnyElement = if active_editor.is_none() {
             crate::ui::panels::panel_empty_state(
                 IconName::Binary,
-                "No Active File",
-                Some("Open a binary file to inspect values at the cursor"),
+                t!("panel.common.no_active_file").into_owned(),
+                Some(t!("panel.inspector.no_active_file_desc").into_owned()),
                 None,
                 theme,
             )
@@ -707,8 +727,8 @@ impl Render for DataInspectorPanel {
         } else if bytes_at_cursor.is_empty() {
             crate::ui::panels::panel_empty_state(
                 IconName::Binary,
-                "No Bytes at Cursor",
-                Some("The file is empty or the cursor is past the end of data"),
+                t!("panel.inspector.no_bytes_title").into_owned(),
+                Some(t!("panel.inspector.no_bytes_desc").into_owned()),
                 None,
                 theme,
             )
@@ -723,7 +743,7 @@ impl Render for DataInspectorPanel {
                 .py_2()
                 .pl_2()
                 .pr_1()
-                .child(self.render_section_header("HEXADECIMAL", theme))
+                .child(self.render_section_header(t!("panel.inspector.section_hex").into_owned(), theme))
                 .child(self.render_row(
                     Some(InspectorField::Hex8),
                     1,
@@ -768,7 +788,7 @@ impl Render for DataInspectorPanel {
                     theme,
                     is_read_only,
                 ))
-                .child(self.render_section_header("INTEGERS", theme))
+                .child(self.render_section_header(t!("panel.inspector.section_integers").into_owned(), theme))
                 .child(self.render_row(Some(InspectorField::Int8), 1, "Int8", i8_val, &font_family, &view, window, theme, is_read_only))
                 .child(self.render_row(
                     Some(InspectorField::UInt8),
@@ -847,7 +867,7 @@ impl Render for DataInspectorPanel {
                     theme,
                     is_read_only,
                 ))
-                .child(self.render_section_header("FLOATS", theme))
+                .child(self.render_section_header(t!("panel.inspector.section_floats").into_owned(), theme))
                 .child(self.render_row(
                     Some(InspectorField::Float32),
                     4,
@@ -870,10 +890,10 @@ impl Render for DataInspectorPanel {
                     theme,
                     is_read_only,
                 ))
-                .child(self.render_section_header("TIME", theme))
+                .child(self.render_section_header(t!("panel.inspector.section_time").into_owned(), theme))
                 .child(self.render_row(None, 4, "UnixTime32", unix_time_32, &font_family, &view, window, theme, is_read_only))
                 .child(self.render_row(None, 8, "UnixTime64", unix_time_64, &font_family, &view, window, theme, is_read_only))
-                .child(self.render_section_header("TEXT", theme))
+                .child(self.render_section_header(t!("panel.inspector.section_text").into_owned(), theme))
                 .child(self.render_row(None, 1, "ASCII", ascii_val, &font_family, &view, window, theme, is_read_only))
                 .child(self.render_row(None, 1, "UTF-8", utf8_val, &font_family, &view, window, theme, is_read_only))
                 .child(self.render_row(None, 2, "UTF-16", utf16_val, &font_family, &view, window, theme, is_read_only))

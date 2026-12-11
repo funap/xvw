@@ -100,12 +100,16 @@ pub struct EditorGroup {
     tab_focus_subscriptions: HashMap<usize, [Subscription; 2]>,
     dirty_states: HashMap<usize, bool>,
     read_only_states: HashMap<usize, bool>,
+    _language_subscription: Subscription,
 }
 
 #[allow(dead_code)]
 impl EditorGroup {
     pub fn new(id: usize, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
+        let _language_subscription = cx.observe_global::<crate::core::language::Language>(|_, cx| {
+            cx.notify();
+        });
         Self {
             id,
             tabs: Vec::new(),
@@ -117,6 +121,7 @@ impl EditorGroup {
             tab_focus_subscriptions: HashMap::new(),
             dirty_states: HashMap::new(),
             read_only_states: HashMap::new(),
+            _language_subscription,
         }
     }
 
@@ -580,24 +585,45 @@ impl Render for EditorGroup {
                                         move |menu, window, cx| {
                                             let mut menu = menu
                                                 .action_context(menu_action_context.clone())
-                                                .menu_with_icon("Close", IconName::Close, Box::new(TabContextClose { tab_id }))
+                                                .menu_with_icon(
+                                                    rust_i18n::t!("common.close").into_owned(),
+                                                    IconName::Close,
+                                                    Box::new(TabContextClose { tab_id }),
+                                                )
                                                 .menu_with_icon_and_disabled(
-                                                    "Close Others",
+                                                    rust_i18n::t!("pane.close_others").into_owned(),
                                                     IconName::Close,
                                                     Box::new(TabContextCloseOthers { tab_id }),
                                                     !can_close_others,
                                                 )
                                                 .menu_with_icon_and_disabled(
-                                                    "Close to the Right",
+                                                    rust_i18n::t!("pane.close_to_right").into_owned(),
                                                     IconName::ChevronRight,
                                                     Box::new(TabContextCloseToRight { tab_id }),
                                                     !can_close_right,
                                                 )
-                                                .menu_with_icon_and_disabled("Close Saved", IconName::Check, Box::new(TabContextCloseSaved), !has_saved)
-                                                .menu_with_icon("Close All", IconName::Close, Box::new(crate::actions::CloseAllTabs))
+                                                .menu_with_icon_and_disabled(
+                                                    rust_i18n::t!("pane.close_saved").into_owned(),
+                                                    IconName::Check,
+                                                    Box::new(TabContextCloseSaved),
+                                                    !has_saved,
+                                                )
+                                                .menu_with_icon(
+                                                    rust_i18n::t!("pane.close_all").into_owned(),
+                                                    IconName::Close,
+                                                    Box::new(crate::actions::CloseAllTabs),
+                                                )
                                                 .separator()
-                                                .menu_with_icon("Split Right", IconName::PanelRight, Box::new(TabContextSplitRight { tab_id }))
-                                                .menu_with_icon("Split Down", IconName::PanelBottom, Box::new(TabContextSplitDown { tab_id }));
+                                                .menu_with_icon(
+                                                    rust_i18n::t!("pane.split_right").into_owned(),
+                                                    IconName::PanelRight,
+                                                    Box::new(TabContextSplitRight { tab_id }),
+                                                )
+                                                .menu_with_icon(
+                                                    rust_i18n::t!("pane.split_down").into_owned(),
+                                                    IconName::PanelBottom,
+                                                    Box::new(TabContextSplitDown { tab_id }),
+                                                );
 
                                             if let Some(current_path) = &tab_path {
                                                 let current_path_str = current_path.to_string_lossy().to_string();
@@ -605,7 +631,7 @@ impl Render for EditorGroup {
                                                     menu = menu.separator();
 
                                                     menu = menu.menu_with_icon(
-                                                        "Select for Compare",
+                                                        rust_i18n::t!("pane.select_for_compare").into_owned(),
                                                         IconName::GitCompare,
                                                         Box::new(crate::actions::SelectForCompare {
                                                             path: current_path_str.clone(),
@@ -618,9 +644,9 @@ impl Render for EditorGroup {
                                                         let pending_name = Path::new(pending_path)
                                                             .file_name()
                                                             .map(|n| n.to_string_lossy().to_string())
-                                                            .unwrap_or_else(|| "Selected".to_string());
+                                                            .unwrap_or_else(|| rust_i18n::t!("common.selected").into_owned());
                                                         menu = menu.menu_with_icon(
-                                                            format!("Compare with '{}'", pending_name),
+                                                            rust_i18n::t!("pane.compare_with", name = pending_name).into_owned(),
                                                             IconName::GitCompare,
                                                             Box::new(crate::actions::OpenDiff {
                                                                 left_path: pending_path.clone(),
@@ -634,7 +660,7 @@ impl Render for EditorGroup {
                                                         && active_p != current_path
                                                     {
                                                         menu = menu.menu_with_icon(
-                                                            "Compare with Active File",
+                                                            rust_i18n::t!("pane.compare_with_active").into_owned(),
                                                             IconName::GitCompare,
                                                             Box::new(crate::actions::OpenDiff {
                                                                 left_path: active_p.to_string_lossy().to_string(),
@@ -651,7 +677,7 @@ impl Render for EditorGroup {
                                                                     == Some(other_path.as_str()));
                                                         if !is_already_shown {
                                                             menu = menu.menu_with_icon(
-                                                                format!("Compare with '{}'", other_title),
+                                                                rust_i18n::t!("pane.compare_with", name = other_title).into_owned(),
                                                                 IconName::GitCompare,
                                                                 Box::new(crate::actions::OpenDiff {
                                                                     left_path: current_path_str.clone(),
@@ -662,20 +688,25 @@ impl Render for EditorGroup {
                                                     } else if other_open_tabs.len() > 1 {
                                                         let current_path_str_clone = current_path_str.clone();
                                                         let other_tabs_clone = other_open_tabs.clone();
-                                                        menu = menu.submenu("Compare with...", window, cx, move |menu, _window, _cx| {
-                                                            let mut sub = menu;
-                                                            for (title, path) in &other_tabs_clone {
-                                                                sub = sub.menu_with_icon(
-                                                                    title.clone(),
-                                                                    IconName::GitCompare,
-                                                                    Box::new(crate::actions::OpenDiff {
-                                                                        left_path: current_path_str_clone.clone(),
-                                                                        right_path: path.clone(),
-                                                                    }),
-                                                                );
-                                                            }
-                                                            sub
-                                                        });
+                                                        menu = menu.submenu(
+                                                            rust_i18n::t!("pane.compare_with_submenu").into_owned(),
+                                                            window,
+                                                            cx,
+                                                            move |menu, _window, _cx| {
+                                                                let mut sub = menu;
+                                                                for (title, path) in &other_tabs_clone {
+                                                                    sub = sub.menu_with_icon(
+                                                                        title.clone(),
+                                                                        IconName::GitCompare,
+                                                                        Box::new(crate::actions::OpenDiff {
+                                                                            left_path: current_path_str_clone.clone(),
+                                                                            right_path: path.clone(),
+                                                                        }),
+                                                                    );
+                                                                }
+                                                                sub
+                                                            },
+                                                        );
                                                     }
                                                 }
 
@@ -686,19 +717,23 @@ impl Render for EditorGroup {
                                                 menu = menu
                                                     .separator()
                                                     .menu_with_icon_and_disabled(
-                                                        "Copy Path",
+                                                        rust_i18n::t!("pane.copy_path").into_owned(),
                                                         IconName::Copy,
                                                         Box::new(TabContextCopyPath {
                                                             path: current_path_str.clone(),
                                                         }),
                                                         !has_disk_path,
                                                     )
-                                                    .menu_with_icon("Copy File Name", IconName::FileText, Box::new(TabContextCopyFileName { name: file_name }))
+                                                    .menu_with_icon(
+                                                        rust_i18n::t!("pane.copy_file_name").into_owned(),
+                                                        IconName::FileText,
+                                                        Box::new(TabContextCopyFileName { name: file_name }),
+                                                    )
                                                     .menu_with_icon_and_disabled(
                                                         if cfg!(target_os = "macos") {
-                                                            "Reveal in Finder"
+                                                            rust_i18n::t!("common.reveal_in_finder").into_owned()
                                                         } else {
-                                                            "Reveal in File Explorer"
+                                                            rust_i18n::t!("common.reveal_in_file_explorer").into_owned()
                                                         },
                                                         IconName::FolderSearch,
                                                         Box::new(TabContextRevealInExplorer { path: current_path_str }),
@@ -810,11 +845,10 @@ impl Render for EditorGroup {
                                     .icon(IconName::PanelRight)
                                     .xsmall()
                                     .ghost()
-                                    .tooltip(if cfg!(target_os = "macos") {
-                                        "Split Right (⌘\\)"
-                                    } else {
-                                        "Split Right (Ctrl+\\)"
-                                    })
+                                    .tooltip(
+                                        rust_i18n::t!("pane.split_right_tooltip", shortcut = if cfg!(target_os = "macos") { "⌘\\" } else { "Ctrl+\\" })
+                                            .into_owned(),
+                                    )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.split_active_tab(SplitDirection::Horizontal, window, cx);
                                     })),
@@ -824,11 +858,13 @@ impl Render for EditorGroup {
                                     .icon(IconName::PanelBottom)
                                     .xsmall()
                                     .ghost()
-                                    .tooltip(if cfg!(target_os = "macos") {
-                                        "Split Down (⇧⌘D)"
-                                    } else {
-                                        "Split Down (Ctrl+Shift+D)"
-                                    })
+                                    .tooltip(
+                                        rust_i18n::t!(
+                                            "pane.split_down_tooltip",
+                                            shortcut = if cfg!(target_os = "macos") { "⇧⌘D" } else { "Ctrl+Shift+D" }
+                                        )
+                                        .into_owned(),
+                                    )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.split_active_tab(SplitDirection::Vertical, window, cx);
                                     })),
@@ -838,7 +874,7 @@ impl Render for EditorGroup {
                                     .icon(IconName::Close)
                                     .xsmall()
                                     .ghost()
-                                    .tooltip("Close Pane")
+                                    .tooltip(rust_i18n::t!("pane.close_pane").into_owned())
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(EditorGroupEvent::RequestCloseGroup);
                                     })),
@@ -980,11 +1016,11 @@ impl Render for DragPreview {
     }
 }
 
-fn tab_icon_tooltip(is_read_only: bool) -> &'static str {
+fn tab_icon_tooltip(is_read_only: bool) -> String {
     if is_read_only {
-        "Read-only. Double-click to make writable"
+        rust_i18n::t!("pane.tab_read_only_tooltip").into_owned()
     } else {
-        "Writable. Double-click to make read-only"
+        rust_i18n::t!("pane.tab_writable_tooltip").into_owned()
     }
 }
 

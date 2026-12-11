@@ -124,13 +124,6 @@ impl DiffHtmlTheme {
         }
     }
 
-    pub fn label(&self) -> String {
-        match self {
-            Self::FollowApp => "Follow App Theme".to_string(),
-            Self::Custom(name) => name.clone(),
-        }
-    }
-
     pub fn cli_value(&self) -> &str {
         match self {
             Self::FollowApp => "follow-app",

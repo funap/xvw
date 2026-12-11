@@ -11,9 +11,11 @@ use crate::core::diff_export::{
 };
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
+use crate::core::language::Language;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOrder, CategoryColor, DisplayRadix, HexByteCategory, HexCase};
 use crate::core::structure::{MAX_STRUCTURE_YAML_SHA_THRESHOLD, StructureYamlIncludeOffsets, StructureYamlShaThreshold};
+use crate::ui::i18n;
 use crate::ui::icon::IconName;
 use crate::ui::views::hex_view::resolve_category_color;
 use gpui_kit::component::{
@@ -32,6 +34,7 @@ use gpui_kit::{
     Anchor, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement, Render,
     SharedString, Subscription, Window, div, px,
 };
+use rust_i18n::t;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -44,7 +47,7 @@ const RESET_SLOT_WIDTH: f32 = 28.0;
 pub(crate) fn validate_font_family(value: &str) -> Result<String, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        Err("Font family cannot be empty".to_string())
+        Err(t!("settings.validation.font_family_empty").into_owned())
     } else {
         Ok(trimmed.to_string())
     }
@@ -54,9 +57,9 @@ pub(crate) fn validate_font_size(value: &str) -> Result<f32, String> {
     let parsed = value
         .trim()
         .parse::<f32>()
-        .map_err(|_| format!("Enter a number ({}–{})", MIN_FONT_SIZE, MAX_FONT_SIZE))?;
+        .map_err(|_| t!("settings.validation.enter_number", min = MIN_FONT_SIZE, max = MAX_FONT_SIZE).into_owned())?;
     if !parsed.is_finite() || !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&parsed) {
-        Err(format!("Must be between {} and {}", MIN_FONT_SIZE, MAX_FONT_SIZE))
+        Err(t!("settings.validation.between", min = MIN_FONT_SIZE, max = MAX_FONT_SIZE).into_owned())
     } else {
         Ok(parsed)
     }
@@ -66,9 +69,9 @@ pub(crate) fn validate_bytes_per_row(value: &str) -> Result<usize, String> {
     let parsed = value
         .trim()
         .parse::<usize>()
-        .map_err(|_| format!("Enter an integer ({}–{})", MIN_BYTES_PER_ROW, MAX_BYTES_PER_ROW))?;
+        .map_err(|_| t!("settings.validation.enter_integer", min = MIN_BYTES_PER_ROW, max = MAX_BYTES_PER_ROW).into_owned())?;
     if !(MIN_BYTES_PER_ROW..=MAX_BYTES_PER_ROW).contains(&parsed) {
-        Err(format!("Must be between {} and {}", MIN_BYTES_PER_ROW, MAX_BYTES_PER_ROW))
+        Err(t!("settings.validation.between", min = MIN_BYTES_PER_ROW, max = MAX_BYTES_PER_ROW).into_owned())
     } else {
         Ok(parsed)
     }
@@ -78,9 +81,9 @@ pub(crate) fn validate_yaml_sha_threshold(value: &str) -> Result<usize, String> 
     let parsed = value
         .trim()
         .parse::<usize>()
-        .map_err(|_| format!("Enter an integer (0–{})", MAX_STRUCTURE_YAML_SHA_THRESHOLD))?;
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_STRUCTURE_YAML_SHA_THRESHOLD).into_owned())?;
     if parsed > MAX_STRUCTURE_YAML_SHA_THRESHOLD {
-        Err(format!("Must be at most {}", MAX_STRUCTURE_YAML_SHA_THRESHOLD))
+        Err(t!("settings.validation.at_most", max = MAX_STRUCTURE_YAML_SHA_THRESHOLD).into_owned())
     } else {
         Ok(parsed)
     }
@@ -90,9 +93,9 @@ pub(crate) fn validate_diff_html_context_rows(value: &str) -> Result<usize, Stri
     let parsed = value
         .trim()
         .parse::<usize>()
-        .map_err(|_| format!("Enter an integer (0–{})", MAX_DIFF_HTML_CONTEXT_ROWS))?;
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_DIFF_HTML_CONTEXT_ROWS).into_owned())?;
     if parsed > MAX_DIFF_HTML_CONTEXT_ROWS {
-        Err(format!("Must be at most {}", MAX_DIFF_HTML_CONTEXT_ROWS))
+        Err(t!("settings.validation.at_most", max = MAX_DIFF_HTML_CONTEXT_ROWS).into_owned())
     } else {
         Ok(parsed)
     }
@@ -102,9 +105,9 @@ pub(crate) fn validate_diff_html_max_rows(value: &str) -> Result<usize, String> 
     let parsed = value
         .trim()
         .parse::<usize>()
-        .map_err(|_| format!("Enter an integer (0–{})", MAX_DIFF_HTML_MAX_ROWS))?;
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_DIFF_HTML_MAX_ROWS).into_owned())?;
     if parsed > MAX_DIFF_HTML_MAX_ROWS {
-        Err(format!("Must be at most {}", MAX_DIFF_HTML_MAX_ROWS))
+        Err(t!("settings.validation.at_most", max = MAX_DIFF_HTML_MAX_ROWS).into_owned())
     } else {
         Ok(parsed)
     }
@@ -115,15 +118,15 @@ pub(crate) fn matches_settings_filter(query: &str, section: &str, label: &str, d
     if trimmed.is_empty() {
         return true;
     }
-    let haystack = format!("{section} {label} {description}").to_ascii_lowercase();
-    trimmed.split_whitespace().all(|term| haystack.contains(&term.to_ascii_lowercase()))
+    let haystack = format!("{section} {label} {description}").to_lowercase();
+    trimmed.split_whitespace().all(|term| haystack.contains(&term.to_lowercase()))
 }
 
 pub struct SettingsView {
     focus_handle: FocusHandle,
     filter_input: Entity<InputState>,
     theme_select: Entity<SelectState<ThemeListDelegate>>,
-    diff_html_theme_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    diff_html_theme_select: Entity<SelectState<SearchableVec<crate::theme::DiffHtmlThemeOption>>>,
     font_family_input: Entity<InputState>,
     font_size_input: Entity<InputState>,
     bytes_per_row_input: Entity<InputState>,
@@ -145,7 +148,7 @@ impl SettingsView {
         let focus_handle = cx.focus_handle();
         let theme_preview_state = Rc::new(RefCell::new(ThemePreviewState::default()));
 
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter settings..."));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings.filter_placeholder").into_owned()));
 
         let all_themes = crate::theme::all_theme_names(cx);
         let active_theme_name = cx.theme().theme_name().clone();
@@ -155,9 +158,9 @@ impl SettingsView {
         let theme_select = cx.new(|cx| SelectState::new(delegate, Some(IndexPath::new(current_idx)), window, cx));
         *select_handle.borrow_mut() = Some(theme_select.downgrade());
 
-        let diff_theme_options = crate::theme::diff_html_theme_options(&all_themes);
-        let current_diff_theme_opt = crate::theme::diff_html_theme_to_option(&cx.global::<DiffHtmlExportSettings>().theme);
-        let current_diff_theme_idx = diff_theme_options.iter().position(|t| t == &current_diff_theme_opt).unwrap_or(0);
+        let diff_theme_options = crate::theme::diff_html_theme_items(&all_themes, t!("common.follow_app_theme").into_owned());
+        let current_diff_theme = &cx.global::<DiffHtmlExportSettings>().theme;
+        let current_diff_theme_idx = diff_theme_options.iter().position(|opt| &opt.theme == current_diff_theme).unwrap_or(0);
         let diff_html_theme_select =
             cx.new(|cx| SelectState::new(SearchableVec::new(diff_theme_options), Some(IndexPath::new(current_diff_theme_idx)), window, cx).searchable(true));
 
@@ -231,6 +234,22 @@ impl SettingsView {
         }));
 
         subscriptions.push(cx.observe_global::<Theme>(|_, cx| {
+            cx.notify();
+        }));
+
+        subscriptions.push(cx.observe_global_in::<Language>(window, |this, window, cx| {
+            this.filter_input.update(cx, |input, cx| {
+                input.set_placeholder(t!("settings.filter_placeholder").into_owned(), window, cx);
+            });
+            let all_themes = crate::theme::all_theme_names(cx);
+            let options = crate::theme::diff_html_theme_items(&all_themes, t!("common.follow_app_theme").into_owned());
+            let current_diff_theme = cx.global::<DiffHtmlExportSettings>().theme.clone();
+            let idx = options.iter().position(|opt| opt.theme == current_diff_theme).unwrap_or(0);
+            this.diff_html_theme_select.update(cx, |select, cx| {
+                select.set_items(SearchableVec::new(options), window, cx);
+                select.set_selected_index(Some(IndexPath::new(idx)), window, cx);
+            });
+            this.revalidate_errors(cx);
             cx.notify();
         }));
 
@@ -420,16 +439,17 @@ impl SettingsView {
             }
         }));
 
-        subscriptions.push(
-            cx.subscribe(&diff_html_theme_select, |_, _, event: &SelectEvent<SearchableVec<SharedString>>, cx| {
+        subscriptions.push(cx.subscribe(
+            &diff_html_theme_select,
+            |_, _, event: &SelectEvent<SearchableVec<crate::theme::DiffHtmlThemeOption>>, cx| {
                 if let SelectEvent::Confirm(Some(selected)) = event {
-                    let next_theme = crate::theme::diff_html_theme_from_option(selected.as_ref());
+                    let next_theme = selected.clone();
                     cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = next_theme);
                     crate::settings::save_current(cx);
                     cx.notify();
                 }
-            }),
-        );
+            },
+        ));
 
         subscriptions.push(cx.subscribe_in(&theme_select, window, |this, _, _event: &DismissEvent, window, cx| {
             let origin = this.theme_preview_state.borrow_mut().cancel();
@@ -499,7 +519,7 @@ impl SettingsView {
         let diff_export = cx.global::<DiffHtmlExportSettings>();
         let diff_ctx_str = diff_export.context_rows.to_string();
         let diff_max_str = diff_export.max_rows.to_string();
-        let diff_theme_opt = crate::theme::diff_html_theme_to_option(&diff_export.theme);
+        let diff_theme = diff_export.theme.clone();
 
         let active_theme = cx.theme().theme_name().clone();
         self.theme_select.update(cx, |select, cx| {
@@ -508,8 +528,8 @@ impl SettingsView {
             }
         });
         self.diff_html_theme_select.update(cx, |select, cx| {
-            if select.selected_value() != Some(&diff_theme_opt) {
-                select.set_selected_value(&diff_theme_opt, window, cx);
+            if select.selected_value() != Some(&diff_theme) {
+                select.set_selected_value(&diff_theme, window, cx);
                 if select.selected_value().is_none() {
                     select.set_selected_index(Some(IndexPath::new(0)), window, cx);
                 }
@@ -554,13 +574,35 @@ impl SettingsView {
         self.diff_html_max_rows_error = None;
     }
 
+    fn revalidate_errors(&mut self, cx: &App) {
+        if self.font_family_error.is_some() {
+            self.font_family_error = validate_font_family(&self.font_family_input.read(cx).value()).err();
+        }
+        if self.font_size_error.is_some() {
+            self.font_size_error = validate_font_size(&self.font_size_input.read(cx).value()).err();
+        }
+        if self.bytes_per_row_error.is_some() {
+            self.bytes_per_row_error = validate_bytes_per_row(&self.bytes_per_row_input.read(cx).value()).err();
+        }
+        if self.yaml_sha_threshold_error.is_some() {
+            self.yaml_sha_threshold_error = validate_yaml_sha_threshold(&self.structure_yaml_sha_threshold_input.read(cx).value()).err();
+        }
+        if self.diff_html_context_rows_error.is_some() {
+            self.diff_html_context_rows_error = validate_diff_html_context_rows(&self.diff_html_context_rows_input.read(cx).value()).err();
+        }
+        if self.diff_html_max_rows_error.is_some() {
+            self.diff_html_max_rows_error = validate_diff_html_max_rows(&self.diff_html_max_rows_input.read(cx).value()).err();
+        }
+    }
+
     fn has_any_modified_setting(&self, cx: &App) -> bool {
         let active_theme = cx.theme().theme_name().clone();
         let saved_theme = self.theme_preview_state.borrow().origin().cloned().unwrap_or(active_theme);
         let appearance = cx.global::<Appearance>();
         let default_appearance = Appearance::default();
 
-        saved_theme != crate::settings::DEFAULT_LIGHT_THEME
+        *cx.global::<Language>() != Language::default()
+            || saved_theme != crate::settings::DEFAULT_LIGHT_THEME
             || appearance.font_family != default_appearance.font_family
             || (appearance.font_size - default_appearance.font_size).abs() > f32::EPSILON
             || cx.global::<BytesPerRow>().0 != DEFAULT_BYTES_PER_ROW
@@ -658,8 +700,8 @@ impl SettingsView {
         self.diff_html_context_rows_error = None;
         self.diff_html_max_rows_error = None;
 
-        crate::settings::save_current(cx);
-        window.push_notification(Notification::info("Reset all settings to defaults"), cx);
+        i18n::set_language(Language::default(), cx);
+        window.push_notification(Notification::info(t!("settings.reset_all_done").into_owned()), cx);
         cx.notify();
     }
 
@@ -680,7 +722,13 @@ impl SettingsView {
                         .items_center()
                         .gap_2()
                         .child(Icon::new(IconName::TriangleAlert).size(px(18.0)).text_color(theme.warning))
-                        .child(div().text_sm().font_semibold().text_color(theme.foreground).child("Reset All Settings")),
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child(t!("settings.reset_dialog.title").into_owned()),
+                        ),
                 )
                 .content(|content, _window, cx| {
                     content.child(
@@ -688,14 +736,14 @@ impl SettingsView {
                             .py_2()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Restore Theme, Editor, Byte Coloring, Structure Analysis, and Diff HTML Export preferences to their default values?"),
+                            .child(t!("settings.reset_dialog.message").into_owned()),
                     )
                 })
                 .footer(
                     DialogFooter::new()
                         .child(
                             Button::new("reset-all-cancel")
-                                .label("Cancel")
+                                .label(t!("common.cancel").into_owned())
                                 .ghost()
                                 .with_size(Size::Small)
                                 .on_click(|_, window, cx| {
@@ -704,7 +752,7 @@ impl SettingsView {
                         )
                         .child(
                             Button::new("reset-all-confirm")
-                                .label("Reset All")
+                                .label(t!("settings.reset_all").into_owned())
                                 .danger()
                                 .with_size(Size::Small)
                                 .on_click(move |_, window, cx| {
@@ -726,8 +774,8 @@ impl SettingsView {
 }
 
 fn render_setting_row(
-    label: &'static str,
-    description: &'static str,
+    label: impl Into<SharedString>,
+    description: impl Into<SharedString>,
     control: AnyElement,
     error: Option<&str>,
     reset_button: Option<AnyElement>,
@@ -747,8 +795,8 @@ fn render_setting_row(
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(div().text_sm().font_medium().text_color(theme.foreground).child(label))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(description)),
+                .child(div().text_sm().font_medium().text_color(theme.foreground).child(label.into()))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(description.into())),
         )
         .child(
             div()
@@ -781,7 +829,7 @@ fn render_setting_row(
         .into_any_element()
 }
 
-fn render_settings_section(title: &'static str, rows: Vec<AnyElement>, theme: &Theme) -> Option<AnyElement> {
+fn render_settings_section(title: impl Into<SharedString>, rows: Vec<AnyElement>, theme: &Theme) -> Option<AnyElement> {
     if rows.is_empty() {
         return None;
     }
@@ -810,7 +858,7 @@ fn render_settings_section(title: &'static str, rows: Vec<AnyElement>, theme: &T
                     .text_xs()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
-                    .child(title),
+                    .child(title.into()),
             )
             .children(body_rows)
             .into_any_element(),
@@ -832,569 +880,601 @@ impl Render for SettingsView {
         let filter_query = self.filter_input.read(cx).value().to_string();
         let any_modified = self.has_any_modified_setting(cx);
 
+        let sec_appearance = t!("settings.section.appearance").into_owned();
+        let sec_editor = t!("settings.section.editor").into_owned();
+        let sec_structure = t!("settings.section.structure").into_owned();
+        let sec_diff_html = t!("settings.section.diff_html").into_owned();
+        let enabled_label = t!("settings.enabled").into_owned();
+        let disabled_label = t!("settings.disabled").into_owned();
+
         // --- Section 1: Appearance ---
         let mut appearance_rows: Vec<AnyElement> = Vec::new();
-        if matches_settings_filter(&filter_query, "Appearance", "Theme", "Color theme for the editor and UI") {
-            let active_theme_name = cx.theme().theme_name().clone();
-            let all_themes = crate::theme::all_theme_names(cx);
-            let preview_state = self.theme_preview_state.clone();
-            let saved_theme_name = preview_state.borrow().origin().cloned().unwrap_or_else(|| active_theme_name.clone());
-            let is_modified = saved_theme_name != crate::settings::DEFAULT_LIGHT_THEME;
+        {
+            let label = t!("settings.language.label").into_owned();
+            let desc = t!("settings.language.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_appearance, &label, &desc) {
+                let current_language = *cx.global::<Language>();
+                let is_modified = current_language != Language::default();
+                let control = Button::new("ui-language")
+                    .w_full()
+                    .label(i18n::language_label(current_language))
+                    .outline()
+                    .dropdown_caret(true)
+                    .with_size(Size::Small)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        Language::ALL.iter().copied().fold(menu, |menu, lang| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::language_label(lang))
+                                    .checked(lang == current_language)
+                                    .on_click(move |_, _, cx| {
+                                        i18n::set_language(lang, cx);
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    Button::new("reset-language")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            i18n::set_language(Language::default(), cx);
+                            let name = t!("settings.language.label").into_owned();
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                appearance_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
+        }
 
-            let control = div()
-                .w_full()
-                .capture_key_down(cx.listener({
-                    let all_themes = all_themes.clone();
-                    move |this, event: &KeyDownEvent, window, cx| {
-                        let is_popup_open = this.theme_preview_state.borrow().is_open();
-                        if is_popup_open || event.keystroke.modifiers.modified() {
-                            return;
-                        }
-                        let step_down = if event.keystroke.key == "down" {
-                            Some(true)
-                        } else if event.keystroke.key == "up" {
-                            Some(false)
-                        } else {
-                            None
-                        };
+        {
+            let label = t!("settings.theme.label").into_owned();
+            let desc = t!("settings.theme.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_appearance, &label, &desc) {
+                let active_theme_name = cx.theme().theme_name().clone();
+                let all_themes = crate::theme::all_theme_names(cx);
+                let preview_state = self.theme_preview_state.clone();
+                let saved_theme_name = preview_state.borrow().origin().cloned().unwrap_or_else(|| active_theme_name.clone());
+                let is_modified = saved_theme_name != crate::settings::DEFAULT_LIGHT_THEME;
 
-                        if let Some(step_down) = step_down {
-                            window.prevent_default();
-                            cx.stop_propagation();
+                let control = div()
+                    .w_full()
+                    .capture_key_down(cx.listener({
+                        let all_themes = all_themes.clone();
+                        move |this, event: &KeyDownEvent, window, cx| {
+                            let is_popup_open = this.theme_preview_state.borrow().is_open();
+                            if is_popup_open || event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            let step_down = if event.keystroke.key == "down" {
+                                Some(true)
+                            } else if event.keystroke.key == "up" {
+                                Some(false)
+                            } else {
+                                None
+                            };
 
-                            let current_name = cx.theme().theme_name().clone();
-                            let current_idx = all_themes.iter().position(|t| t == &current_name).unwrap_or(0);
-                            let next_idx = cycle_theme_index(current_idx, step_down, all_themes.len());
+                            if let Some(step_down) = step_down {
+                                window.prevent_default();
+                                cx.stop_propagation();
 
-                            if let Some(next_theme) = all_themes.get(next_idx) {
-                                let next_theme = next_theme.clone();
-                                this.theme_select.update(cx, |select, cx| {
-                                    select.set_selected_index(Some(IndexPath::new(next_idx)), window, cx);
-                                });
-                                crate::theme::apply_theme_by_name(&next_theme, Some(window), cx);
-                                crate::settings::save_current(cx);
-                                this.theme_preview_state.borrow_mut().confirm();
-                                cx.notify();
+                                let current_name = cx.theme().theme_name().clone();
+                                let current_idx = all_themes.iter().position(|t| t == &current_name).unwrap_or(0);
+                                let next_idx = cycle_theme_index(current_idx, step_down, all_themes.len());
+
+                                if let Some(next_theme) = all_themes.get(next_idx) {
+                                    let next_theme = next_theme.clone();
+                                    this.theme_select.update(cx, |select, cx| {
+                                        select.set_selected_index(Some(IndexPath::new(next_idx)), window, cx);
+                                    });
+                                    crate::theme::apply_theme_by_name(&next_theme, Some(window), cx);
+                                    crate::settings::save_current(cx);
+                                    this.theme_preview_state.borrow_mut().confirm();
+                                    cx.notify();
+                                }
                             }
                         }
-                    }
-                }))
-                .child(Select::new(&self.theme_select).w_full().with_size(Size::Small))
-                .into_any_element();
-
-            let reset = is_modified.then(|| {
-                Button::new("reset-theme")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let default_theme = SharedString::from(crate::settings::DEFAULT_LIGHT_THEME);
-                        this.theme_select.update(cx, |select, cx| {
-                            select.set_selected_value(&default_theme, window, cx);
-                            select.focus(window, cx);
-                        });
-                        crate::theme::apply_theme_by_name(crate::settings::DEFAULT_LIGHT_THEME, Some(window), cx);
-                        crate::settings::save_current(cx);
-                        this.theme_preview_state.borrow_mut().confirm();
-                        window.push_notification(Notification::info("Reset Theme to default"), cx);
                     }))
-                    .into_any_element()
-            });
+                    .child(Select::new(&self.theme_select).w_full().with_size(Size::Small))
+                    .into_any_element();
 
-            appearance_rows.push(render_setting_row(
-                "Theme",
-                "Color theme for the editor and workspace",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-theme")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let default_theme = SharedString::from(crate::settings::DEFAULT_LIGHT_THEME);
+                            this.theme_select.update(cx, |select, cx| {
+                                select.set_selected_value(&default_theme, window, cx);
+                                select.focus(window, cx);
+                            });
+                            crate::theme::apply_theme_by_name(crate::settings::DEFAULT_LIGHT_THEME, Some(window), cx);
+                            crate::settings::save_current(cx);
+                            this.theme_preview_state.borrow_mut().confirm();
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+
+                appearance_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
         }
 
         // --- Section 2: Editor ---
         let mut editor_rows: Vec<AnyElement> = Vec::new();
 
-        if matches_settings_filter(&filter_query, "Editor", "Font Family", "Monospace font used in hex, ASCII, and data views") {
-            let default_family = Appearance::default().font_family;
-            let is_modified = cx.global::<Appearance>().font_family != default_family;
-            let control = Input::new(&self.font_family_input).small().into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-font-family")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let default_family = Appearance::default().font_family;
-                        this.font_family_error = None;
-                        cx.update_global::<Appearance, _>(|appearance, _| {
-                            appearance.font_family = default_family.clone();
-                        });
-                        this.font_family_input.update(cx, |input, cx| {
-                            input.set_value(default_family, window, cx);
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Font Family to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Font Family",
-                "Monospace font used in hex, ASCII, and inspector views",
-                control,
-                self.font_family_error.as_deref(),
-                reset,
-                &theme,
-            ));
+        {
+            let label = t!("settings.font_family.label").into_owned();
+            let desc = t!("settings.font_family.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let default_family = Appearance::default().font_family;
+                let is_modified = cx.global::<Appearance>().font_family != default_family;
+                let control = Input::new(&self.font_family_input).small().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-font-family")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let default_family = Appearance::default().font_family;
+                            this.font_family_error = None;
+                            cx.update_global::<Appearance, _>(|appearance, _| {
+                                appearance.font_family = default_family.clone();
+                            });
+                            this.font_family_input.update(cx, |input, cx| {
+                                input.set_value(default_family, window, cx);
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, self.font_family_error.as_deref(), reset, &theme));
+            }
         }
 
-        if matches_settings_filter(&filter_query, "Editor", "Font Size", "Editor font size in points (8–72)") {
-            let default_size = Appearance::default().font_size;
-            let is_modified = (cx.global::<Appearance>().font_size - default_size).abs() > f32::EPSILON;
-            let control = NumberInput::new(&self.font_size_input).small().into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-font-size")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let default_size = Appearance::default().font_size;
-                        this.font_size_error = None;
-                        cx.update_global::<Appearance, _>(|appearance, _| {
-                            appearance.font_size = default_size;
-                        });
-                        this.font_size_input.update(cx, |input, cx| {
-                            input.set_value(default_size.to_string(), window, cx);
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Font Size to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Font Size",
-                "Editor font size in points (8–72)",
-                control,
-                self.font_size_error.as_deref(),
-                reset,
-                &theme,
-            ));
+        {
+            let label = t!("settings.font_size.label").into_owned();
+            let desc = t!("settings.font_size.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let default_size = Appearance::default().font_size;
+                let is_modified = (cx.global::<Appearance>().font_size - default_size).abs() > f32::EPSILON;
+                let control = NumberInput::new(&self.font_size_input).small().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-font-size")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let default_size = Appearance::default().font_size;
+                            this.font_size_error = None;
+                            cx.update_global::<Appearance, _>(|appearance, _| {
+                                appearance.font_size = default_size;
+                            });
+                            this.font_size_input.update(cx, |input, cx| {
+                                input.set_value(default_size.to_string(), window, cx);
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, self.font_size_error.as_deref(), reset, &theme));
+            }
         }
 
-        if matches_settings_filter(&filter_query, "Editor", "Bytes Per Row", "Number of bytes displayed per row (1–64)") {
-            let default_bytes = DEFAULT_BYTES_PER_ROW;
-            let is_modified = cx.global::<BytesPerRow>().0 != default_bytes;
-            let control = NumberInput::new(&self.bytes_per_row_input).small().into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-bytes-per-row")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.bytes_per_row_error = None;
-                        cx.update_global::<BytesPerRow, _>(|bytes_per_row, _| {
-                            bytes_per_row.0 = DEFAULT_BYTES_PER_ROW;
-                        });
-                        this.bytes_per_row_input.update(cx, |input, cx| {
-                            input.set_value(DEFAULT_BYTES_PER_ROW.to_string(), window, cx);
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Bytes Per Row to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Bytes Per Row",
-                "Number of bytes displayed per row (1–64)",
-                control,
-                self.bytes_per_row_error.as_deref(),
-                reset,
-                &theme,
-            ));
+        {
+            let label = t!("settings.bytes_per_row.label").into_owned();
+            let desc = t!("settings.bytes_per_row.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let default_bytes = DEFAULT_BYTES_PER_ROW;
+                let is_modified = cx.global::<BytesPerRow>().0 != default_bytes;
+                let control = NumberInput::new(&self.bytes_per_row_input).small().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-bytes-per-row")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.bytes_per_row_error = None;
+                            cx.update_global::<BytesPerRow, _>(|bytes_per_row, _| {
+                                bytes_per_row.0 = DEFAULT_BYTES_PER_ROW;
+                            });
+                            this.bytes_per_row_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_BYTES_PER_ROW.to_string(), window, cx);
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, self.bytes_per_row_error.as_deref(), reset, &theme));
+            }
         }
 
-        if matches_settings_filter(&filter_query, "Editor", "Default Encoding", "Initial text decoding used for newly opened files") {
-            let default_encoding = *cx.global::<Encoding>();
-            let is_modified = default_encoding != Encoding::default();
-            let control = Button::new("default-encoding")
-                .w_full()
-                .label(default_encoding.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                    let menu = Encoding::primary_encodings().iter().copied().fold(menu, |menu, encoding| {
-                        menu.item(
-                            PopupMenuItem::new(encoding.label())
-                                .checked(encoding == default_encoding)
-                                .on_click(move |_, _, cx| {
-                                    cx.update_global::<Encoding, _>(|current, _| {
-                                        *current = encoding;
-                                    });
-                                    crate::settings::save_current(cx);
-                                }),
-                        )
-                    });
-                    let menu = menu.separator();
-                    Encoding::secondary_categories().iter().fold(menu, |menu, (cat, encs)| {
-                        menu.submenu(cat.label(), window, cx, move |menu, _window, _cx| {
-                            encs.iter().copied().fold(menu, |menu, encoding| {
-                                menu.item(
-                                    PopupMenuItem::new(encoding.label())
-                                        .checked(encoding == default_encoding)
-                                        .on_click(move |_, _, cx| {
-                                            cx.update_global::<Encoding, _>(|current, _| {
-                                                *current = encoding;
-                                            });
-                                            crate::settings::save_current(cx);
-                                        }),
-                                )
+        {
+            let label = t!("settings.default_encoding.label").into_owned();
+            let desc = t!("settings.default_encoding.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let default_encoding = *cx.global::<Encoding>();
+                let is_modified = default_encoding != Encoding::default();
+                let control = Button::new("default-encoding")
+                    .w_full()
+                    .label(default_encoding.label())
+                    .outline()
+                    .dropdown_caret(true)
+                    .with_size(Size::Small)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                        let menu = Encoding::primary_encodings().iter().copied().fold(menu, |menu, encoding| {
+                            menu.item(
+                                PopupMenuItem::new(encoding.label())
+                                    .checked(encoding == default_encoding)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<Encoding, _>(|current, _| {
+                                            *current = encoding;
+                                        });
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        });
+                        let menu = menu.separator();
+                        Encoding::secondary_categories().iter().fold(menu, |menu, (cat, encs)| {
+                            menu.submenu(i18n::labels::encoding_category_label(*cat), window, cx, move |menu, _window, _cx| {
+                                encs.iter().copied().fold(menu, |menu, encoding| {
+                                    menu.item(
+                                        PopupMenuItem::new(encoding.label())
+                                            .checked(encoding == default_encoding)
+                                            .on_click(move |_, _, cx| {
+                                                cx.update_global::<Encoding, _>(|current, _| {
+                                                    *current = encoding;
+                                                });
+                                                crate::settings::save_current(cx);
+                                            }),
+                                    )
+                                })
                             })
                         })
                     })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-encoding")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<Encoding, _>(|current, _| {
-                            *current = Encoding::default();
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Default Encoding to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Default Encoding",
-                "Initial text decoding used for newly opened files",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(&filter_query, "Editor", "Default Radix", "Number base for byte values in new tabs") {
-            let default_radix = *cx.global::<DisplayRadix>();
-            let is_modified = default_radix != DisplayRadix::default();
-            let control = Button::new("default-radix")
-                .w_full()
-                .label(default_radix.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    DisplayRadix::ALL.iter().copied().fold(menu, |menu, radix| {
-                        menu.item(PopupMenuItem::new(radix.label()).checked(radix == default_radix).on_click(move |_, _, cx| {
-                            cx.update_global::<DisplayRadix, _>(|current, _| {
-                                *current = radix;
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-encoding")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<Encoding, _>(|current, _| {
+                                *current = Encoding::default();
                             });
                             crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
                         }))
-                    })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-radix")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<DisplayRadix, _>(|current, _| {
-                            *current = DisplayRadix::default();
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Default Radix to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Default Radix",
-                "Number base for byte values in newly opened tabs",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
         }
 
-        if matches_settings_filter(&filter_query, "Editor", "Hex Case", "Uppercase or lowercase letters for hex digits") {
-            let hex_case = *cx.global::<HexCase>();
-            let is_modified = hex_case != HexCase::default();
-            let control = Button::new("hex-case")
-                .w_full()
-                .label(hex_case.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    HexCase::ALL.iter().copied().fold(menu, |menu, case| {
-                        menu.item(PopupMenuItem::new(case.label()).checked(case == hex_case).on_click(move |_, _, cx| {
-                            cx.update_global::<HexCase, _>(|current, _| {
-                                *current = case;
-                            });
-                            crate::settings::save_current(cx);
-                        }))
-                    })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-hex-case")
-                    .icon(IconName::Undo2)
-                    .ghost()
+        {
+            let label = t!("settings.default_radix.label").into_owned();
+            let desc = t!("settings.default_radix.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let default_radix = *cx.global::<DisplayRadix>();
+                let is_modified = default_radix != DisplayRadix::default();
+                let control = Button::new("default-radix")
+                    .w_full()
+                    .label(i18n::labels::display_radix_label(default_radix))
+                    .outline()
+                    .dropdown_caret(true)
                     .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<HexCase, _>(|current, _| {
-                            *current = HexCase::default();
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Hex Case to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Hex Case",
-                "Uppercase (A–F) or lowercase (a–f) digits across the UI",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(&filter_query, "Editor", "Default Grouping", "Byte grouping width in new tabs") {
-            let default_group_size = *cx.global::<ByteGroupSize>();
-            let is_modified = default_group_size != ByteGroupSize::default();
-            let control = Button::new("default-grouping")
-                .w_full()
-                .label(default_group_size.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    ByteGroupSize::ALL.iter().copied().fold(menu, |menu, group_size| {
-                        menu.item(
-                            PopupMenuItem::new(group_size.label())
-                                .checked(group_size == default_group_size)
-                                .on_click(move |_, _, cx| {
-                                    cx.update_global::<ByteGroupSize, _>(|current, _| {
-                                        *current = group_size;
-                                    });
-                                    crate::settings::save_current(cx);
-                                }),
-                        )
-                    })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-grouping")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<ByteGroupSize, _>(|current, _| {
-                            *current = ByteGroupSize::default();
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Default Grouping to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Default Grouping",
-                "Number of bytes grouped together per cell",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(&filter_query, "Editor", "Default Byte Order", "Endianness for multi-byte groups and inspector") {
-            let default_byte_order = *cx.global::<ByteOrder>();
-            let is_modified = default_byte_order != ByteOrder::default();
-            let control = Button::new("default-byte-order")
-                .w_full()
-                .label(default_byte_order.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    ByteOrder::ALL.iter().copied().fold(menu, |menu, byte_order| {
-                        menu.item(
-                            PopupMenuItem::new(byte_order.label())
-                                .checked(byte_order == default_byte_order)
-                                .on_click(move |_, _, cx| {
-                                    cx.update_global::<ByteOrder, _>(|current, _| {
-                                        *current = byte_order;
-                                    });
-                                    crate::settings::save_current(cx);
-                                }),
-                        )
-                    })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-byte-order")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<ByteOrder, _>(|current, _| {
-                            *current = ByteOrder::default();
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Default Byte Order to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Default Byte Order",
-                "Endianness for multi-byte grouping and status previews",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(
-            &filter_query,
-            "Editor",
-            "Overwrite Delete / Cut",
-            "Whether Delete, Backspace, and Cut remove bytes or zero-fill in Overwrite mode",
-        ) {
-            let overwrite_delete = *cx.global::<OverwriteDeleteBehavior>();
-            let is_modified = overwrite_delete != OverwriteDeleteBehavior::default();
-            let control = Button::new("overwrite-delete-behavior")
-                .w_full()
-                .label(overwrite_delete.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    OverwriteDeleteBehavior::ALL.iter().copied().fold(menu, |menu, behavior| {
-                        menu.item(
-                            PopupMenuItem::new(behavior.label())
-                                .checked(behavior == overwrite_delete)
-                                .on_click(move |_, _, cx| {
-                                    cx.update_global::<OverwriteDeleteBehavior, _>(|current, _| {
-                                        *current = behavior;
-                                    });
-                                    crate::settings::save_current(cx);
-                                }),
-                        )
-                    })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-overwrite-delete")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<OverwriteDeleteBehavior, _>(|current, _| {
-                            *current = OverwriteDeleteBehavior::default();
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Overwrite Delete / Cut to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Overwrite Delete / Cut",
-                "Choose whether Delete, Backspace, and Cut remove bytes or zero-fill in Overwrite mode",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(
-            &filter_query,
-            "Editor",
-            "Byte Coloring Category Colors",
-            "Color bytes by category (null, ASCII, control, extended, FF)",
-        ) {
-            let byte_coloring = *cx.global::<ByteColoring>();
-            let category_colors = *cx.global::<ByteCategoryColors>();
-            let default_colors = ByteCategoryColors::default();
-            let is_modified = byte_coloring != ByteColoring::default() || category_colors != default_colors;
-            let is_custom = byte_coloring == ByteColoring::Custom;
-            let status_text = if is_custom {
-                SharedString::from("Custom overrides")
-            } else {
-                SharedString::from(format!("Preset: {}", byte_coloring.label()))
-            };
-            let border_accent = if is_custom { theme.primary } else { theme.border };
-
-            let control = Button::new("byte-coloring")
-                .w_full()
-                .label(byte_coloring.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    let menu = ByteColoring::PRESETS.iter().copied().fold(menu, |menu, coloring| {
-                        menu.item(
-                            PopupMenuItem::new(coloring.label())
-                                .checked(coloring == byte_coloring)
-                                .on_click(move |_, _, cx| {
-                                    cx.update_global::<ByteColoring, _>(|current, _| {
-                                        *current = coloring;
-                                    });
-                                    if let Some(colors) = coloring.colors() {
-                                        cx.update_global::<ByteCategoryColors, _>(|current, _| {
-                                            *current = colors;
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        DisplayRadix::ALL.iter().copied().fold(menu, |menu, radix| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::display_radix_label(radix))
+                                    .checked(radix == default_radix)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<DisplayRadix, _>(|current, _| {
+                                            *current = radix;
                                         });
-                                    }
-                                    crate::settings::save_current(cx);
-                                }),
-                        )
-                    });
-                    if is_custom {
-                        menu.separator().item(PopupMenuItem::new(ByteColoring::Custom.label()).checked(true))
-                    } else {
-                        menu
-                    }
-                })
-                .into_any_element();
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-radix")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<DisplayRadix, _>(|current, _| {
+                                *current = DisplayRadix::default();
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
+        }
 
-            let reset = is_modified.then(|| {
-                Button::new("reset-byte-coloring")
-                    .icon(IconName::Undo2)
-                    .ghost()
+        {
+            let label = t!("settings.hex_case.label").into_owned();
+            let desc = t!("settings.hex_case.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let hex_case = *cx.global::<HexCase>();
+                let is_modified = hex_case != HexCase::default();
+                let control = Button::new("hex-case")
+                    .w_full()
+                    .label(i18n::labels::hex_case_label(hex_case))
+                    .outline()
+                    .dropdown_caret(true)
                     .with_size(Size::Small)
-                    .tooltip("Reset Byte Coloring & Category Colors to default")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<ByteColoring, _>(|current, _| {
-                            *current = ByteColoring::default();
-                        });
-                        cx.update_global::<ByteCategoryColors, _>(|current, _| {
-                            current.reset_all();
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Byte Coloring to default"), cx);
-                    }))
-                    .into_any_element()
-            });
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        HexCase::ALL.iter().copied().fold(menu, |menu, case| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::hex_case_label(case))
+                                    .checked(case == hex_case)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<HexCase, _>(|current, _| {
+                                            *current = case;
+                                        });
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-hex-case")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<HexCase, _>(|current, _| {
+                                *current = HexCase::default();
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
+        }
 
-            let category_panel =
-                div()
+        {
+            let label = t!("settings.default_grouping.label").into_owned();
+            let desc = t!("settings.default_grouping.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let default_group_size = *cx.global::<ByteGroupSize>();
+                let is_modified = default_group_size != ByteGroupSize::default();
+                let control = Button::new("default-grouping")
+                    .w_full()
+                    .label(i18n::labels::byte_group_size_label(default_group_size))
+                    .outline()
+                    .dropdown_caret(true)
+                    .with_size(Size::Small)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        ByteGroupSize::ALL.iter().copied().fold(menu, |menu, group_size| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::byte_group_size_label(group_size))
+                                    .checked(group_size == default_group_size)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<ByteGroupSize, _>(|current, _| {
+                                            *current = group_size;
+                                        });
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-grouping")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<ByteGroupSize, _>(|current, _| {
+                                *current = ByteGroupSize::default();
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
+        }
+
+        {
+            let label = t!("settings.default_byte_order.label").into_owned();
+            let desc = t!("settings.default_byte_order.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let default_byte_order = *cx.global::<ByteOrder>();
+                let is_modified = default_byte_order != ByteOrder::default();
+                let control = Button::new("default-byte-order")
+                    .w_full()
+                    .label(i18n::labels::byte_order_label(default_byte_order))
+                    .outline()
+                    .dropdown_caret(true)
+                    .with_size(Size::Small)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        ByteOrder::ALL.iter().copied().fold(menu, |menu, byte_order| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::byte_order_label(byte_order))
+                                    .checked(byte_order == default_byte_order)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<ByteOrder, _>(|current, _| {
+                                            *current = byte_order;
+                                        });
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-byte-order")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<ByteOrder, _>(|current, _| {
+                                *current = ByteOrder::default();
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
+        }
+
+        {
+            let label = t!("settings.overwrite_delete.label").into_owned();
+            let desc = t!("settings.overwrite_delete.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let overwrite_delete = *cx.global::<OverwriteDeleteBehavior>();
+                let is_modified = overwrite_delete != OverwriteDeleteBehavior::default();
+                let control = Button::new("overwrite-delete-behavior")
+                    .w_full()
+                    .label(i18n::labels::overwrite_delete_behavior_label(overwrite_delete))
+                    .outline()
+                    .dropdown_caret(true)
+                    .with_size(Size::Small)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        OverwriteDeleteBehavior::ALL.iter().copied().fold(menu, |menu, behavior| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::overwrite_delete_behavior_label(behavior))
+                                    .checked(behavior == overwrite_delete)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<OverwriteDeleteBehavior, _>(|current, _| {
+                                            *current = behavior;
+                                        });
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-overwrite-delete")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<OverwriteDeleteBehavior, _>(|current, _| {
+                                *current = OverwriteDeleteBehavior::default();
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
+        }
+
+        {
+            let label = t!("settings.byte_coloring.label").into_owned();
+            let desc = t!("settings.byte_coloring.description").into_owned();
+            let cat_colors_title = t!("settings.byte_coloring.category_colors").into_owned();
+            let filter_label = format!("{label} {cat_colors_title}");
+            if matches_settings_filter(&filter_query, &sec_editor, &filter_label, &desc) {
+                let byte_coloring = *cx.global::<ByteColoring>();
+                let category_colors = *cx.global::<ByteCategoryColors>();
+                let default_colors = ByteCategoryColors::default();
+                let is_modified = byte_coloring != ByteColoring::default() || category_colors != default_colors;
+                let is_custom = byte_coloring == ByteColoring::Custom;
+                let status_text = if is_custom {
+                    SharedString::from(t!("settings.byte_coloring.custom_overrides").into_owned())
+                } else {
+                    SharedString::from(t!("settings.byte_coloring.preset", name = i18n::labels::byte_coloring_label(byte_coloring)).into_owned())
+                };
+                let border_accent = if is_custom { theme.primary } else { theme.border };
+
+                let control = Button::new("byte-coloring")
+                    .w_full()
+                    .label(i18n::labels::byte_coloring_label(byte_coloring))
+                    .outline()
+                    .dropdown_caret(true)
+                    .with_size(Size::Small)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        let menu = ByteColoring::PRESETS.iter().copied().fold(menu, |menu, coloring| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::byte_coloring_label(coloring))
+                                    .checked(coloring == byte_coloring)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<ByteColoring, _>(|current, _| {
+                                            *current = coloring;
+                                        });
+                                        if let Some(colors) = coloring.colors() {
+                                            cx.update_global::<ByteCategoryColors, _>(|current, _| {
+                                                *current = colors;
+                                            });
+                                        }
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        });
+                        if is_custom {
+                            menu.separator()
+                                .item(PopupMenuItem::new(i18n::labels::byte_coloring_label(ByteColoring::Custom)).checked(true))
+                        } else {
+                            menu
+                        }
+                    })
+                    .into_any_element();
+
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-byte-coloring")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_byte_coloring_tooltip").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<ByteColoring, _>(|current, _| {
+                                *current = ByteColoring::default();
+                            });
+                            cx.update_global::<ByteCategoryColors, _>(|current, _| {
+                                current.reset_all();
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+
+                let category_panel = div()
                     .mx_4()
                     .mb_3()
                     .px_3()
@@ -1412,7 +1492,7 @@ impl Render for SettingsView {
                             .items_center()
                             .justify_between()
                             .pb_1()
-                            .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child("Category Colors"))
+                            .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child(cat_colors_title))
                             .child(
                                 div()
                                     .text_xs()
@@ -1425,6 +1505,7 @@ impl Render for SettingsView {
                         let default_cat_color = default_colors.color_for(Some(cat));
                         let is_cat_modified = color != default_cat_color;
                         let swatch_color = resolve_category_color(color, &theme);
+                        let cat_label = i18n::labels::hex_byte_category_label(cat);
 
                         div()
                             .flex()
@@ -1448,7 +1529,7 @@ impl Render for SettingsView {
                                             .border_1()
                                             .border_color(theme.border),
                                     )
-                                    .child(div().text_xs().text_color(theme.foreground).child(cat.label())),
+                                    .child(div().text_xs().text_color(theme.foreground).child(cat_label.clone())),
                             )
                             .child(
                                 div()
@@ -1460,24 +1541,28 @@ impl Render for SettingsView {
                                         div().w(px(CONTROL_WIDTH)).child(
                                             Button::new(format!("cat-color-{}", cat.id()))
                                                 .w_full()
-                                                .label(color.label())
+                                                .label(i18n::labels::category_color_label(color))
                                                 .outline()
                                                 .dropdown_caret(true)
                                                 .with_size(Size::Small)
                                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
                                                     CategoryColor::ALL.iter().copied().fold(menu, |menu, choice| {
-                                                        menu.item(PopupMenuItem::new(choice.label()).checked(choice == color).on_click(move |_, _, cx| {
-                                                            let mut next_colors = *cx.global::<ByteCategoryColors>();
-                                                            next_colors.set(cat, choice);
-                                                            let next_coloring = ByteColoring::from_colors(next_colors);
-                                                            cx.update_global::<ByteCategoryColors, _>(|current, _| {
-                                                                *current = next_colors;
-                                                            });
-                                                            cx.update_global::<ByteColoring, _>(|current, _| {
-                                                                *current = next_coloring;
-                                                            });
-                                                            crate::settings::save_current(cx);
-                                                        }))
+                                                        menu.item(
+                                                            PopupMenuItem::new(i18n::labels::category_color_label(choice))
+                                                                .checked(choice == color)
+                                                                .on_click(move |_, _, cx| {
+                                                                    let mut next_colors = *cx.global::<ByteCategoryColors>();
+                                                                    next_colors.set(cat, choice);
+                                                                    let next_coloring = ByteColoring::from_colors(next_colors);
+                                                                    cx.update_global::<ByteCategoryColors, _>(|current, _| {
+                                                                        *current = next_colors;
+                                                                    });
+                                                                    cx.update_global::<ByteColoring, _>(|current, _| {
+                                                                        *current = next_coloring;
+                                                                    });
+                                                                    crate::settings::save_current(cx);
+                                                                }),
+                                                        )
                                                     })
                                                 }),
                                         ),
@@ -1490,7 +1575,7 @@ impl Render for SettingsView {
                                                     .icon(IconName::Undo2)
                                                     .ghost()
                                                     .with_size(Size::Small)
-                                                    .tooltip("Reset category to default")
+                                                    .tooltip(t!("settings.reset_category_color").into_owned())
                                                     .on_click(cx.listener(move |_, _, window, cx| {
                                                         let mut next_colors = *cx.global::<ByteCategoryColors>();
                                                         next_colors.set(cat, default_cat_color);
@@ -1502,7 +1587,10 @@ impl Render for SettingsView {
                                                             *current = next_coloring;
                                                         });
                                                         crate::settings::save_current(cx);
-                                                        window.push_notification(Notification::info(format!("Reset {} color to default", cat.label())), cx);
+                                                        window.push_notification(
+                                                            Notification::info(t!("settings.reset_category_color_done", category = cat_label).into_owned()),
+                                                            cx,
+                                                        );
                                                     })),
                                             )
                                         },
@@ -1510,183 +1598,174 @@ impl Render for SettingsView {
                             )
                     }));
 
-            editor_rows.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(render_setting_row(
-                        "Byte Coloring",
-                        "Color hex bytes by value category for faster visual scanning",
-                        control,
-                        None,
-                        reset,
-                        &theme,
-                    ))
-                    .child(category_panel)
-                    .into_any_element(),
-            );
+                editor_rows.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(render_setting_row(label, desc, control, None, reset, &theme))
+                        .child(category_panel)
+                        .into_any_element(),
+                );
+            }
         }
 
-        if matches_settings_filter(
-            &filter_query,
-            "Editor",
-            "Unsaved Change Markers",
-            "Highlight unsaved edits with git-diff style gutter bars, underlines, and scrollbar marks",
-        ) {
-            let show_markers = cx.global::<ShowUnsavedChangeMarkers>().0;
-            let is_modified = show_markers != DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
-            let control = Button::new("show-unsaved-change-markers")
-                .w_full()
-                .label(if show_markers { "Enabled" } else { "Disabled" })
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    menu.item(PopupMenuItem::new("Enabled").checked(show_markers).on_click(move |_, _, cx| {
-                        cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
-                            current.0 = true;
-                        });
-                        crate::settings::save_current(cx);
-                    }))
-                    .item(PopupMenuItem::new("Disabled").checked(!show_markers).on_click(move |_, _, cx| {
-                        cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
-                            current.0 = false;
-                        });
-                        crate::settings::save_current(cx);
-                    }))
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-show-unsaved-change-markers")
-                    .icon(IconName::Undo2)
-                    .ghost()
+        {
+            let label = t!("settings.unsaved_markers.label").into_owned();
+            let desc = t!("settings.unsaved_markers.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_editor, &label, &desc) {
+                let show_markers = cx.global::<ShowUnsavedChangeMarkers>().0;
+                let is_modified = show_markers != DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
+                let enabled_opt = enabled_label.clone();
+                let disabled_opt = disabled_label.clone();
+                let control = Button::new("show-unsaved-change-markers")
+                    .w_full()
+                    .label(if show_markers { enabled_opt.clone() } else { disabled_opt.clone() })
+                    .outline()
+                    .dropdown_caret(true)
                     .with_size(Size::Small)
-                    .tooltip("Reset to default (Enabled)")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
-                            current.0 = DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Unsaved Change Markers to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            editor_rows.push(render_setting_row(
-                "Unsaved Change Markers",
-                "Highlight unsaved edits with git-diff style gutter bars, underlines, and scrollbar marks",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        menu.item(PopupMenuItem::new(enabled_opt.clone()).checked(show_markers).on_click(move |_, _, cx| {
+                            cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
+                                current.0 = true;
+                            });
+                            crate::settings::save_current(cx);
+                        }))
+                        .item(PopupMenuItem::new(disabled_opt.clone()).checked(!show_markers).on_click(move |_, _, cx| {
+                            cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
+                                current.0 = false;
+                            });
+                            crate::settings::save_current(cx);
+                        }))
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-show-unsaved-change-markers")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = &enabled_label).into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<ShowUnsavedChangeMarkers, _>(|current, _| {
+                                current.0 = DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS;
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                editor_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
         }
 
         // --- Section 3: Structure Analysis ---
         let mut structure_rows: Vec<AnyElement> = Vec::new();
 
-        if matches_settings_filter(
-            &filter_query,
-            "Structure Analysis",
-            "YAML SHA Threshold",
-            "Byte length above which YAML export replaces raw hex with SHA-256 hash",
-        ) {
-            let default_threshold = crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD;
-            let is_modified = cx.global::<StructureYamlShaThreshold>().0 != default_threshold;
-            let control = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(NumberInput::new(&self.structure_yaml_sha_threshold_input).small()),
-                )
-                .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("bytes"))
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-yaml-sha-threshold")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default (32 bytes)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.yaml_sha_threshold_error = None;
-                        cx.update_global::<StructureYamlShaThreshold, _>(|current, _| {
-                            current.0 = crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD;
-                        });
-                        this.structure_yaml_sha_threshold_input.update(cx, |input, cx| {
-                            input.set_value(crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD.to_string(), window, cx);
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset YAML SHA Threshold to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            structure_rows.push(render_setting_row(
-                "YAML SHA Threshold",
-                "Byte length above which YAML export summarizes raw bytes as SHA-256 (0 disables)",
-                control,
-                self.yaml_sha_threshold_error.as_deref(),
-                reset,
-                &theme,
-            ));
+        {
+            let label = t!("settings.yaml_sha_threshold.label").into_owned();
+            let desc = t!("settings.yaml_sha_threshold.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_structure, &label, &desc) {
+                let default_threshold = crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD;
+                let is_modified = cx.global::<StructureYamlShaThreshold>().0 != default_threshold;
+                let control = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(NumberInput::new(&self.structure_yaml_sha_threshold_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("settings.unit_bytes").into_owned()),
+                    )
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    let default_hint = t!("settings.yaml_sha_threshold.default_hint").into_owned();
+                    Button::new("reset-yaml-sha-threshold")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = default_hint).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.yaml_sha_threshold_error = None;
+                            cx.update_global::<StructureYamlShaThreshold, _>(|current, _| {
+                                current.0 = crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD;
+                            });
+                            this.structure_yaml_sha_threshold_input.update(cx, |input, cx| {
+                                input.set_value(crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD.to_string(), window, cx);
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                structure_rows.push(render_setting_row(
+                    label,
+                    desc,
+                    control,
+                    self.yaml_sha_threshold_error.as_deref(),
+                    reset,
+                    &theme,
+                ));
+            }
         }
 
-        if matches_settings_filter(
-            &filter_query,
-            "Structure Analysis",
-            "YAML Include Offsets",
-            "Include byte offset annotations when exporting parsed structures to YAML",
-        ) {
-            let include_offsets = cx.global::<StructureYamlIncludeOffsets>().0;
-            let default_include_offsets = crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS;
-            let is_modified = include_offsets != default_include_offsets;
-            let control = Button::new("yaml-include-offsets")
-                .w_full()
-                .label(if include_offsets { "Enabled" } else { "Disabled" })
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    menu.item(PopupMenuItem::new("Enabled").checked(include_offsets).on_click(move |_, _, cx| {
-                        cx.update_global::<StructureYamlIncludeOffsets, _>(|current, _| {
-                            current.0 = true;
-                        });
-                        crate::settings::save_current(cx);
-                    }))
-                    .item(PopupMenuItem::new("Disabled").checked(!include_offsets).on_click(move |_, _, cx| {
-                        cx.update_global::<StructureYamlIncludeOffsets, _>(|current, _| {
-                            current.0 = false;
-                        });
-                        crate::settings::save_current(cx);
-                    }))
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-yaml-include-offsets")
-                    .icon(IconName::Undo2)
-                    .ghost()
+        {
+            let label = t!("settings.yaml_include_offsets.label").into_owned();
+            let desc = t!("settings.yaml_include_offsets.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_structure, &label, &desc) {
+                let include_offsets = cx.global::<StructureYamlIncludeOffsets>().0;
+                let default_include_offsets = crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS;
+                let is_modified = include_offsets != default_include_offsets;
+                let enabled_opt = enabled_label.clone();
+                let disabled_opt = disabled_label.clone();
+                let control = Button::new("yaml-include-offsets")
+                    .w_full()
+                    .label(if include_offsets { enabled_opt.clone() } else { disabled_opt.clone() })
+                    .outline()
+                    .dropdown_caret(true)
                     .with_size(Size::Small)
-                    .tooltip("Reset to default (Enabled)")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<StructureYamlIncludeOffsets, _>(|current, _| {
-                            current.0 = crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS;
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset YAML Include Offsets to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            structure_rows.push(render_setting_row(
-                "YAML Include Offsets",
-                "Include byte offset comments when exporting parsed structures to YAML",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        menu.item(PopupMenuItem::new(enabled_opt.clone()).checked(include_offsets).on_click(move |_, _, cx| {
+                            cx.update_global::<StructureYamlIncludeOffsets, _>(|current, _| {
+                                current.0 = true;
+                            });
+                            crate::settings::save_current(cx);
+                        }))
+                        .item(PopupMenuItem::new(disabled_opt.clone()).checked(!include_offsets).on_click(move |_, _, cx| {
+                            cx.update_global::<StructureYamlIncludeOffsets, _>(|current, _| {
+                                current.0 = false;
+                            });
+                            crate::settings::save_current(cx);
+                        }))
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-yaml-include-offsets")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = &enabled_label).into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<StructureYamlIncludeOffsets, _>(|current, _| {
+                                current.0 = crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS;
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                structure_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
         }
 
         // --- Section 4: Diff HTML Export ---
@@ -1694,241 +1773,247 @@ impl Render for SettingsView {
         let diff_export = cx.global::<DiffHtmlExportSettings>().clone();
         let diff_defaults = DiffHtmlExportSettings::default();
 
-        if matches_settings_filter(
-            &filter_query,
-            "Diff HTML Export",
-            "Default Scope",
-            "Default row coverage when exporting Diff reports as HTML",
-        ) {
-            let current = diff_export.scope;
-            let is_modified = current != diff_defaults.scope;
-            let control = Button::new("diff-html-scope")
-                .w_full()
-                .label(current.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    DiffHtmlScope::ALL.into_iter().fold(menu, |menu, choice| {
-                        menu.item(PopupMenuItem::new(choice.label()).checked(choice == current).on_click(move |_, _, cx| {
-                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.scope = choice);
-                            crate::settings::save_current(cx);
-                        }))
+        {
+            let label = t!("settings.diff_html.scope.label").into_owned();
+            let desc = t!("settings.diff_html.scope.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_diff_html, &label, &desc) {
+                let current = diff_export.scope;
+                let is_modified = current != diff_defaults.scope;
+                let control = Button::new("diff-html-scope")
+                    .w_full()
+                    .label(i18n::labels::diff_html_scope_label(current))
+                    .outline()
+                    .dropdown_caret(true)
+                    .with_size(Size::Small)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        DiffHtmlScope::ALL.into_iter().fold(menu, |menu, choice| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::diff_html_scope_label(choice))
+                                    .checked(choice == current)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.scope = choice);
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        })
                     })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-diff-html-scope")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default (Diff with Context)")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.scope = DiffHtmlScope::default());
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Default Scope to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            diff_html_rows.push(render_setting_row(
-                "Default Scope",
-                "Export differing rows with surrounding context or all rows",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(
-            &filter_query,
-            "Diff HTML Export",
-            "Context Rows",
-            "Number of unchanged context rows before and after each differing chunk",
-        ) {
-            let is_modified = diff_export.context_rows != DEFAULT_DIFF_HTML_CONTEXT_ROWS;
-            let control = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .child(div().flex_1().min_w_0().child(NumberInput::new(&self.diff_html_context_rows_input).small()))
-                .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("rows"))
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-diff-html-context-rows")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default (4 rows)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.diff_html_context_rows_error = None;
-                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.context_rows = DEFAULT_DIFF_HTML_CONTEXT_ROWS);
-                        this.diff_html_context_rows_input.update(cx, |input, cx| {
-                            input.set_value(DEFAULT_DIFF_HTML_CONTEXT_ROWS.to_string(), window, cx);
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Context Rows to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            diff_html_rows.push(render_setting_row(
-                "Context Rows",
-                "Unchanged rows shown before and after each diff chunk (0–64)",
-                control,
-                self.diff_html_context_rows_error.as_deref(),
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(
-            &filter_query,
-            "Diff HTML Export",
-            "Max Exported Rows",
-            "Safety cap on maximum rows written to HTML (0 for unlimited)",
-        ) {
-            let is_modified = diff_export.max_rows != DEFAULT_DIFF_HTML_MAX_ROWS;
-            let control = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .child(div().flex_1().min_w_0().child(NumberInput::new(&self.diff_html_max_rows_input).small()))
-                .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("rows"))
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-diff-html-max-rows")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default (10,000 rows)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.diff_html_max_rows_error = None;
-                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.max_rows = DEFAULT_DIFF_HTML_MAX_ROWS);
-                        this.diff_html_max_rows_input.update(cx, |input, cx| {
-                            input.set_value(DEFAULT_DIFF_HTML_MAX_ROWS.to_string(), window, cx);
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Max Exported Rows to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            diff_html_rows.push(render_setting_row(
-                "Max Exported Rows",
-                "Maximum data rows exported to HTML (0 = unlimited, max 1,000,000)",
-                control,
-                self.diff_html_max_rows_error.as_deref(),
-                reset,
-                &theme,
-            ));
-        }
-
-        if matches_settings_filter(
-            &filter_query,
-            "Diff HTML Export",
-            "Default Layout",
-            "Initial comparison table layout in the exported HTML report",
-        ) {
-            let current = diff_export.layout;
-            let is_modified = current != diff_defaults.layout;
-            let control = Button::new("diff-html-layout")
-                .w_full()
-                .label(current.label())
-                .outline()
-                .dropdown_caret(true)
-                .with_size(Size::Small)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    DiffHtmlLayout::ALL.into_iter().fold(menu, |menu, choice| {
-                        menu.item(PopupMenuItem::new(choice.label()).checked(choice == current).on_click(move |_, _, cx| {
-                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.layout = choice);
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    let default_val = i18n::labels::diff_html_scope_label(DiffHtmlScope::default());
+                    Button::new("reset-diff-html-scope")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = default_val).into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.scope = DiffHtmlScope::default());
                             crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
                         }))
-                    })
-                })
-                .into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-diff-html-layout")
-                    .icon(IconName::Undo2)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .tooltip("Reset to default (Side-by-Side)")
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.layout = DiffHtmlLayout::default());
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Default Layout to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            diff_html_rows.push(render_setting_row(
-                "Default Layout",
-                "Initial layout used when opening the HTML report",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
+                        .into_any_element()
+                });
+                diff_html_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
         }
 
-        if matches_settings_filter(
-            &filter_query,
-            "Diff HTML Export",
-            "Default Theme",
-            "Follow the active application theme or select a dedicated xvw theme for HTML exports",
-        ) {
-            let is_modified = diff_export.theme != diff_defaults.theme;
-            let control = Select::new(&self.diff_html_theme_select).w_full().with_size(Size::Small).into_any_element();
-            let reset = is_modified.then(|| {
-                Button::new("reset-diff-html-theme")
-                    .icon(IconName::Undo2)
-                    .ghost()
+        {
+            let label = t!("settings.diff_html.context_rows.label").into_owned();
+            let desc = t!("settings.diff_html.context_rows.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_diff_html, &label, &desc) {
+                let is_modified = diff_export.context_rows != DEFAULT_DIFF_HTML_CONTEXT_ROWS;
+                let control = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().child(NumberInput::new(&self.diff_html_context_rows_input).small()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("settings.unit_rows").into_owned()),
+                    )
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    let default_hint = t!("settings.diff_html.context_rows.default_hint").into_owned();
+                    Button::new("reset-diff-html-context-rows")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = default_hint).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.diff_html_context_rows_error = None;
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.context_rows = DEFAULT_DIFF_HTML_CONTEXT_ROWS);
+                            this.diff_html_context_rows_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_DIFF_HTML_CONTEXT_ROWS.to_string(), window, cx);
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                diff_html_rows.push(render_setting_row(
+                    label,
+                    desc,
+                    control,
+                    self.diff_html_context_rows_error.as_deref(),
+                    reset,
+                    &theme,
+                ));
+            }
+        }
+
+        {
+            let label = t!("settings.diff_html.max_rows.label").into_owned();
+            let desc = t!("settings.diff_html.max_rows.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_diff_html, &label, &desc) {
+                let is_modified = diff_export.max_rows != DEFAULT_DIFF_HTML_MAX_ROWS;
+                let control = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().child(NumberInput::new(&self.diff_html_max_rows_input).small()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("settings.unit_rows").into_owned()),
+                    )
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    let default_hint = t!("settings.diff_html.max_rows.default_hint").into_owned();
+                    Button::new("reset-diff-html-max-rows")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = default_hint).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.diff_html_max_rows_error = None;
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.max_rows = DEFAULT_DIFF_HTML_MAX_ROWS);
+                            this.diff_html_max_rows_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_DIFF_HTML_MAX_ROWS.to_string(), window, cx);
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                diff_html_rows.push(render_setting_row(
+                    label,
+                    desc,
+                    control,
+                    self.diff_html_max_rows_error.as_deref(),
+                    reset,
+                    &theme,
+                ));
+            }
+        }
+
+        {
+            let label = t!("settings.diff_html.layout.label").into_owned();
+            let desc = t!("settings.diff_html.layout.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_diff_html, &label, &desc) {
+                let current = diff_export.layout;
+                let is_modified = current != diff_defaults.layout;
+                let control = Button::new("diff-html-layout")
+                    .w_full()
+                    .label(i18n::labels::diff_html_layout_label(current))
+                    .outline()
+                    .dropdown_caret(true)
                     .with_size(Size::Small)
-                    .tooltip("Reset to default (Follow App Theme)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = DiffHtmlTheme::default());
-                        this.diff_html_theme_select.update(cx, |select, cx| {
-                            select.set_selected_index(Some(IndexPath::new(0)), window, cx);
-                        });
-                        crate::settings::save_current(cx);
-                        window.push_notification(Notification::info("Reset Default Theme to default"), cx);
-                    }))
-                    .into_any_element()
-            });
-            diff_html_rows.push(render_setting_row(
-                "Default Theme",
-                "Follow the active application theme or select a dedicated xvw theme for HTML exports",
-                control,
-                None,
-                reset,
-                &theme,
-            ));
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        DiffHtmlLayout::ALL.into_iter().fold(menu, |menu, choice| {
+                            menu.item(
+                                PopupMenuItem::new(i18n::labels::diff_html_layout_label(choice))
+                                    .checked(choice == current)
+                                    .on_click(move |_, _, cx| {
+                                        cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.layout = choice);
+                                        crate::settings::save_current(cx);
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    let default_val = i18n::labels::diff_html_layout_label(DiffHtmlLayout::default());
+                    Button::new("reset-diff-html-layout")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = default_val).into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.layout = DiffHtmlLayout::default());
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                diff_html_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
+        }
+
+        {
+            let label = t!("settings.diff_html.theme.label").into_owned();
+            let desc = t!("settings.diff_html.theme.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_diff_html, &label, &desc) {
+                let is_modified = diff_export.theme != diff_defaults.theme;
+                let control = Select::new(&self.diff_html_theme_select).w_full().with_size(Size::Small).into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    let follow_label = t!("common.follow_app_theme").into_owned();
+                    Button::new("reset-diff-html-theme")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = follow_label).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.update_global::<DiffHtmlExportSettings, _>(|s, _| s.theme = DiffHtmlTheme::default());
+                            this.diff_html_theme_select.update(cx, |select, cx| {
+                                select.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                diff_html_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+            }
         }
 
         #[allow(clippy::too_many_arguments)]
         let mut push_diff_bool_row = |id: &'static str,
-                                      label: &'static str,
-                                      description: &'static str,
-                                      true_label: &'static str,
-                                      false_label: &'static str,
+                                      label: String,
+                                      description: String,
+                                      true_label: String,
+                                      false_label: String,
                                       current_val: bool,
                                       default_val: bool,
                                       setter: fn(&mut DiffHtmlExportSettings, bool)| {
-            if !matches_settings_filter(&filter_query, "Diff HTML Export", label, description) {
+            if !matches_settings_filter(&filter_query, &sec_diff_html, &label, &description) {
                 return;
             }
             let is_modified = current_val != default_val;
+            let true_opt = true_label.clone();
+            let false_opt = false_label.clone();
             let control = Button::new(id)
                 .w_full()
-                .label(if current_val { true_label } else { false_label })
+                .label(if current_val { true_label.clone() } else { false_label.clone() })
                 .outline()
                 .dropdown_caret(true)
                 .with_size(Size::Small)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
-                    menu.item(PopupMenuItem::new(true_label).checked(current_val).on_click(move |_, _, cx| {
+                    menu.item(PopupMenuItem::new(true_opt.clone()).checked(current_val).on_click(move |_, _, cx| {
                         cx.update_global::<DiffHtmlExportSettings, _>(|s, _| setter(s, true));
                         crate::settings::save_current(cx);
                     }))
-                    .item(PopupMenuItem::new(false_label).checked(!current_val).on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new(false_opt.clone()).checked(!current_val).on_click(move |_, _, cx| {
                         cx.update_global::<DiffHtmlExportSettings, _>(|s, _| setter(s, false));
                         crate::settings::save_current(cx);
                     }))
@@ -1936,15 +2021,16 @@ impl Render for SettingsView {
                 .into_any_element();
             let default_hint = if default_val { true_label } else { false_label };
             let reset = is_modified.then(|| {
+                let reset_name = label.clone();
                 Button::new(format!("reset-{id}"))
                     .icon(IconName::Undo2)
                     .ghost()
                     .with_size(Size::Small)
-                    .tooltip(format!("Reset to default ({default_hint})"))
+                    .tooltip(t!("settings.reset_to_default_value", value = default_hint).into_owned())
                     .on_click(cx.listener(move |_, _, window, cx| {
                         cx.update_global::<DiffHtmlExportSettings, _>(|s, _| setter(s, default_val));
                         crate::settings::save_current(cx);
-                        window.push_notification(Notification::info(format!("Reset {label} to default")), cx);
+                        window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
                     }))
                     .into_any_element()
             });
@@ -1953,100 +2039,100 @@ impl Render for SettingsView {
 
         push_diff_bool_row(
             "diff-html-inherit-display",
-            "Inherit Diff View Display",
-            "Use the active Diff View encoding, radix, grouping, endianness, and bytes/row",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.inherit_display.label").into_owned(),
+            t!("settings.diff_html.inherit_display.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.inherit_view_display,
             diff_defaults.inherit_view_display,
             |s, v| s.inherit_view_display = v,
         );
         push_diff_bool_row(
             "diff-html-include-text",
-            "Include Text Column",
-            "Show decoded text preview alongside byte values in the HTML report",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.include_text.label").into_owned(),
+            t!("settings.diff_html.include_text.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.include_text_column,
             diff_defaults.include_text_column,
             |s, v| s.include_text_column = v,
         );
         push_diff_bool_row(
             "diff-html-include-checksums",
-            "Include Checksums",
-            "Compute and embed SHA-256 and CRC32 digests in the summary cards",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.include_checksums.label").into_owned(),
+            t!("settings.diff_html.include_checksums.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.include_checksums,
             diff_defaults.include_checksums,
             |s, v| s.include_checksums = v,
         );
         push_diff_bool_row(
             "diff-html-include-full-paths",
-            "Include Full File Paths",
-            "Embed full local filesystem paths in addition to filenames",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.include_full_paths.label").into_owned(),
+            t!("settings.diff_html.include_full_paths.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.include_full_paths,
             diff_defaults.include_full_paths,
             |s, v| s.include_full_paths = v,
         );
         push_diff_bool_row(
             "diff-html-open-after-export",
-            "Open in Browser After Export",
-            "Automatically launch the generated HTML file in your default browser",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.open_after_export.label").into_owned(),
+            t!("settings.diff_html.open_after_export.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.open_after_export,
             diff_defaults.open_after_export,
             |s, v| s.open_after_export = v,
         );
         push_diff_bool_row(
             "diff-html-interactive",
-            "Interactive Features (Inline JS)",
-            "Master toggle for embedding inline JavaScript controls in exported HTML",
-            "Enabled",
-            "Disabled (Static HTML)",
+            t!("settings.diff_html.interactive.label").into_owned(),
+            t!("settings.diff_html.interactive.description").into_owned(),
+            enabled_label.clone(),
+            t!("settings.disabled_static_html").into_owned(),
             diff_export.interactive,
             diff_defaults.interactive,
             |s, v| s.interactive = v,
         );
         push_diff_bool_row(
             "diff-html-interactive-nav",
-            "Interactive: Diff Navigation & Filter",
-            "Enable Prev/Next chunk jumping, keyboard shortcuts, and Diff-rows-only filter",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.interactive_nav.label").into_owned(),
+            t!("settings.diff_html.interactive_nav.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.interactive_navigation,
             diff_defaults.interactive_navigation,
             |s, v| s.interactive_navigation = v,
         );
         push_diff_bool_row(
             "diff-html-interactive-toggles",
-            "Interactive: Layout Switcher",
-            "Enable toolbar buttons to toggle Side-by-Side / Unified layout",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.interactive_toggles.label").into_owned(),
+            t!("settings.diff_html.interactive_toggles.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.interactive_view_toggles,
             diff_defaults.interactive_view_toggles,
             |s, v| s.interactive_view_toggles = v,
         );
         push_diff_bool_row(
             "diff-html-interactive-inspector",
-            "Interactive: Hover Sync & Byte Inspector",
-            "Enable synchronized left/right cell hover highlights and bottom byte inspector",
-            "Enabled",
-            "Disabled",
+            t!("settings.diff_html.interactive_inspector.label").into_owned(),
+            t!("settings.diff_html.interactive_inspector.description").into_owned(),
+            enabled_label,
+            disabled_label,
             diff_export.interactive_inspector,
             diff_defaults.interactive_inspector,
             |s, v| s.interactive_inspector = v,
         );
 
         let sections: Vec<AnyElement> = [
-            render_settings_section("APPEARANCE", appearance_rows, &theme),
-            render_settings_section("EDITOR", editor_rows, &theme),
-            render_settings_section("STRUCTURE ANALYSIS", structure_rows, &theme),
-            render_settings_section("DIFF HTML EXPORT", diff_html_rows, &theme),
+            render_settings_section(sec_appearance, appearance_rows, &theme),
+            render_settings_section(sec_editor, editor_rows, &theme),
+            render_settings_section(sec_structure, structure_rows, &theme),
+            render_settings_section(sec_diff_html, diff_html_rows, &theme),
         ]
         .into_iter()
         .flatten()
@@ -2065,13 +2151,14 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_xl().font_bold().text_color(theme.foreground).child("Settings"))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Changes are applied and saved automatically"),
-                    ),
+                            .text_xl()
+                            .font_bold()
+                            .text_color(theme.foreground)
+                            .child(t!("settings.title").into_owned()),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(t!("settings.subtitle").into_owned())),
             )
             .child(
                 div()
@@ -2088,12 +2175,12 @@ impl Render for SettingsView {
                     )
                     .child(
                         Button::new("reset-all-settings")
-                            .label("Reset All")
+                            .label(t!("settings.reset_all").into_owned())
                             .icon(IconName::Undo2)
                             .ghost()
                             .with_size(Size::Small)
                             .disabled(!any_modified)
-                            .tooltip("Reset all settings to their default values")
+                            .tooltip(t!("settings.reset_all_tooltip").into_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_reset_all_confirmation(window, cx);
                             })),
@@ -2130,7 +2217,7 @@ impl Render for SettingsView {
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
                                 .child(Icon::new(IconName::Search).size(px(24.0)).text_color(theme.muted_foreground))
-                                .child(format!("No settings matching \"{}\"", filter_query.trim())),
+                                .child(t!("settings.no_matching", query = filter_query.trim()).into_owned()),
                         )
                     })
                     .children(sections),
@@ -2146,10 +2233,10 @@ impl Focusable for SettingsView {
 }
 impl Panel for SettingsView {
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        "Settings"
+        t!("settings.title").into_owned()
     }
     fn tab_name(&self, _: &App) -> Option<SharedString> {
-        Some("Settings".into())
+        Some(t!("settings.title").into_owned().into())
     }
     fn zoom_control(&self, _: &App) -> Option<gpui_kit::component::dock::PanelControl> {
         None
@@ -2183,7 +2270,7 @@ impl crate::ui::pane::WorkspaceTab for Entity<SettingsView> {
     }
 
     fn title(&self, _cx: &App) -> String {
-        "Settings".to_string()
+        t!("settings.title").into_owned()
     }
 
     fn icon(&self, _cx: &App) -> crate::ui::icon::IconName {

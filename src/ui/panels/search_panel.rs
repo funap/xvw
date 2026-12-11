@@ -2,7 +2,8 @@ use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
-use crate::core::search::{SearchMode, TextSearchFlags, compile_search};
+use crate::core::language::Language;
+use crate::core::search::{SearchMode, SearchParseError, TextSearchFlags, compile_search};
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState};
@@ -12,18 +13,19 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, T
 use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, StyledExt, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub trait SearchModeExt {
-    fn placeholder(&self) -> &'static str;
+    fn placeholder(&self) -> String;
 }
 
 impl SearchModeExt for SearchMode {
-    fn placeholder(&self) -> &'static str {
+    fn placeholder(&self) -> String {
         match self {
-            SearchMode::Hex => "Hex (e.g. 48 89 ?? 24, FF, ?)...",
-            SearchMode::Text => "Text (e.g. hello, magic, HTTP)...",
+            SearchMode::Hex => t!("panel.search.placeholder_hex").into_owned(),
+            SearchMode::Text => t!("panel.search.placeholder_text").into_owned(),
         }
     }
 }
@@ -90,9 +92,18 @@ impl TableDelegate for SearchTableDelegate {
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         match col_ix {
-            0 => Column::new("address", "Address").width(px(88.0)).min_width(px(50.0)).resizable(true),
-            1 => Column::new("hex", "Hex").width(px(180.0)).min_width(px(80.0)).resizable(true),
-            2 => Column::new("text", "Text").width(px(140.0)).min_width(px(60.0)).resizable(true),
+            0 => Column::new("address", t!("panel.common.col_address").into_owned())
+                .width(px(88.0))
+                .min_width(px(50.0))
+                .resizable(true),
+            1 => Column::new("hex", t!("panel.common.col_hex").into_owned())
+                .width(px(180.0))
+                .min_width(px(80.0))
+                .resizable(true),
+            2 => Column::new("text", t!("panel.common.col_text").into_owned())
+                .width(px(140.0))
+                .min_width(px(60.0))
+                .resizable(true),
             _ => Column::default(),
         }
     }
@@ -156,9 +167,23 @@ impl TableDelegate for SearchTableDelegate {
         let text_empty = preview_text.is_empty();
 
         menu.action_context(self.focus_handle.clone())
-            .menu_with_icon("Copy Address", IconName::Hash, Box::new(CopyAddress { value: offset_value }))
-            .menu_with_icon_and_disabled("Copy Hex Value", IconName::Binary, Box::new(CopyValue { value: preview_hex }), hex_empty)
-            .menu_with_icon_and_disabled("Copy Text", IconName::TextInitial, Box::new(CopyText { value: preview_text }), text_empty)
+            .menu_with_icon(
+                t!("panel.common.copy_address").into_owned(),
+                IconName::Hash,
+                Box::new(CopyAddress { value: offset_value }),
+            )
+            .menu_with_icon_and_disabled(
+                t!("panel.search.menu_copy_hex").into_owned(),
+                IconName::Binary,
+                Box::new(CopyValue { value: preview_hex }),
+                hex_empty,
+            )
+            .menu_with_icon_and_disabled(
+                t!("panel.search.menu_copy_text").into_owned(),
+                IconName::TextInitial,
+                Box::new(CopyText { value: preview_text }),
+                text_empty,
+            )
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
@@ -221,7 +246,7 @@ pub struct SearchPanel {
     pub is_truncated: bool,
     pub selected_index: Option<usize>,
     pub last_query: String,
-    pub error_message: Option<String>,
+    pub error_message: Option<SearchParseError>,
     pub search_task: Option<Task<()>>,
     cancel_flag: Option<Arc<AtomicBool>>,
     search_content_state: Option<(usize, usize)>,
@@ -231,6 +256,7 @@ pub struct SearchPanel {
     _input_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _language_subscription: Subscription,
 }
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
@@ -286,6 +312,17 @@ impl SearchPanel {
             cx.notify();
         });
 
+        let language_sub = cx.observe_global_in::<Language>(window, |this, window, cx| {
+            let placeholder = this.mode.placeholder();
+            this.input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
+            this.table_state.update(cx, |table, cx| {
+                table.refresh(cx);
+            });
+            cx.notify();
+        });
+
         let mut this = Self {
             editor: None,
             focus_handle,
@@ -308,6 +345,7 @@ impl SearchPanel {
             _input_subscription: Some(input_sub),
             _editor_subscription: None,
             _hex_case_subscription: hex_case_sub,
+            _language_subscription: language_sub,
         };
 
         this.set_editor(editor, cx);
@@ -441,7 +479,7 @@ impl SearchPanel {
         if let Err(err) = compile_search(&query, mode, encoding, flags) {
             self.clear_results(cx);
             self.last_query = query;
-            self.error_message = Some(err.to_string());
+            self.error_message = Some(err);
             cx.notify();
             return;
         }
@@ -523,7 +561,7 @@ impl SearchPanel {
                             }
                         }
                         Err(err) => {
-                            this.error_message = Some(err.to_string());
+                            this.error_message = Some(err);
                             this.results.clear();
                             this.is_truncated = false;
                             this.selected_index = None;
@@ -637,17 +675,17 @@ impl SearchPanel {
 
     fn copy_address(&mut self, action: &CopyAddress, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info(format!("Copied address {}", action.value)), cx);
+        window.push_notification(Notification::info(t!("panel.common.copied_address", addr = &action.value).into_owned()), cx);
     }
 
     fn copy_value(&mut self, action: &CopyValue, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info("Copied hex value"), cx);
+        window.push_notification(Notification::info(t!("panel.search.copied_hex").into_owned()), cx);
     }
 
     fn copy_text(&mut self, action: &CopyText, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info("Copied text value"), cx);
+        window.push_notification(Notification::info(t!("panel.search.copied_text").into_owned()), cx);
     }
 
     fn sync_selected_index_from_editor(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) -> bool {
@@ -736,23 +774,37 @@ impl Render for SearchPanel {
         let count = self.results.len();
 
         let badge = if self.is_searching {
-            Some(crate::ui::panels::panel_badge("Scanning...", theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(t!("panel.common.scanning").into_owned(), theme).into_any_element())
         } else if self.error_message.is_some() {
-            Some(crate::ui::panels::panel_badge("Error", theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(t!("panel.common.error_badge").into_owned(), theme).into_any_element())
         } else if self.is_truncated {
             if let Some(idx) = self.selected_index {
-                Some(crate::ui::panels::panel_badge(format!("{}/{}+ matches", idx + 1, MAX_SEARCH_RESULTS), theme).into_any_element())
+                Some(
+                    crate::ui::panels::panel_badge(
+                        t!("panel.search.matches_truncated_selected", current = idx + 1, max = MAX_SEARCH_RESULTS).into_owned(),
+                        theme,
+                    )
+                    .into_any_element(),
+                )
             } else {
-                Some(crate::ui::panels::panel_badge(format!("{}+ matches", MAX_SEARCH_RESULTS), theme).into_any_element())
+                Some(crate::ui::panels::panel_badge(t!("panel.search.matches_truncated", max = MAX_SEARCH_RESULTS).into_owned(), theme).into_any_element())
             }
         } else if count > 0 {
             if let Some(idx) = self.selected_index {
-                Some(crate::ui::panels::panel_badge(format!("{}/{} matches", idx + 1, count), theme).into_any_element())
+                Some(
+                    crate::ui::panels::panel_badge(t!("panel.search.matches_selected", current = idx + 1, total = count).into_owned(), theme)
+                        .into_any_element(),
+                )
             } else {
-                Some(crate::ui::panels::panel_badge(format!("{} matches", count), theme).into_any_element())
+                let text = if count == 1 {
+                    t!("panel.search.matches_count_one", count = count).into_owned()
+                } else {
+                    t!("panel.search.matches_count_other", count = count).into_owned()
+                };
+                Some(crate::ui::panels::panel_badge(text, theme).into_any_element())
             }
         } else if !self.last_query.is_empty() {
-            Some(crate::ui::panels::panel_badge("0 matches", theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(t!("panel.search.matches_zero").into_owned(), theme).into_any_element())
         } else {
             None
         };
@@ -761,26 +813,32 @@ impl Render for SearchPanel {
             .ghost()
             .icon(IconName::Eraser)
             .with_size(Size::XSmall)
-            .tooltip("Clear results")
+            .tooltip(t!("panel.common.clear_results").into_owned())
             .disabled(!has_editor || (self.results.is_empty() && self.last_query.is_empty() && self.error_message.is_none() && !self.is_searching))
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.clear_results(cx);
             }));
 
-        let header = crate::ui::panels::panel_header("SEARCH", is_focused, theme, badge, Some(actions.into_any_element()));
+        let header = crate::ui::panels::panel_header(
+            t!("panel.search.header").into_owned(),
+            is_focused,
+            theme,
+            badge,
+            Some(actions.into_any_element()),
+        );
 
         let action_button = if self.is_searching {
             Button::new("cancel_scan_btn")
-                .label("Cancel")
+                .label(t!("common.cancel").into_owned())
                 .danger()
                 .with_size(Size::Small)
-                .tooltip("Cancel ongoing search")
+                .tooltip(t!("panel.search.cancel_tooltip").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_search(cx);
                 }))
         } else {
             Button::new("scan_btn")
-                .label("Find All")
+                .label(t!("panel.search.find_all").into_owned())
                 .primary()
                 .with_size(Size::Small)
                 .disabled(!has_editor || is_query_empty)
@@ -802,22 +860,34 @@ impl Render for SearchPanel {
                     .flex_wrap()
                     .child(
                         if self.mode == SearchMode::Hex {
-                            Button::new("mode_hex").label("Hex").primary().with_size(Size::XSmall)
+                            Button::new("mode_hex")
+                                .label(t!("panel.search.mode_hex").into_owned())
+                                .primary()
+                                .with_size(Size::XSmall)
                         } else {
-                            Button::new("mode_hex").label("Hex").ghost().with_size(Size::XSmall)
+                            Button::new("mode_hex")
+                                .label(t!("panel.search.mode_hex").into_owned())
+                                .ghost()
+                                .with_size(Size::XSmall)
                         }
-                        .tooltip("Search hexadecimal byte pattern (supports ?? wildcards)")
+                        .tooltip(t!("panel.search.mode_hex_tooltip").into_owned())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.set_mode(SearchMode::Hex, window, cx);
                         })),
                     )
                     .child(
                         if self.mode == SearchMode::Text {
-                            Button::new("mode_text").label("Text").primary().with_size(Size::XSmall)
+                            Button::new("mode_text")
+                                .label(t!("panel.search.mode_text").into_owned())
+                                .primary()
+                                .with_size(Size::XSmall)
                         } else {
-                            Button::new("mode_text").label("Text").ghost().with_size(Size::XSmall)
+                            Button::new("mode_text")
+                                .label(t!("panel.search.mode_text").into_owned())
+                                .ghost()
+                                .with_size(Size::XSmall)
                         }
-                        .tooltip("Search text using the active file encoding")
+                        .tooltip(t!("panel.search.mode_text_tooltip").into_owned())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.set_mode(SearchMode::Text, window, cx);
                         })),
@@ -833,9 +903,9 @@ impl Render for SearchPanel {
                                     Button::new("panel_match_case").label("Aa").ghost().with_size(Size::XSmall)
                                 }
                                 .tooltip(if match_case {
-                                    "Match Case: On (click for case-insensitive)"
+                                    t!("panel.search.match_case_on").into_owned()
                                 } else {
-                                    "Match Case: Off (click for case-sensitive)"
+                                    t!("panel.search.match_case_off").into_owned()
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_case_insensitive(cx);
@@ -847,7 +917,7 @@ impl Render for SearchPanel {
                                 } else {
                                     Button::new("panel_regex").label(".*").ghost().with_size(Size::XSmall)
                                 }
-                                .tooltip("Use Regular Expression (bytes)")
+                                .tooltip(t!("panel.search.regex_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_regex(cx);
                                 })),
@@ -887,11 +957,11 @@ impl Render for SearchPanel {
                         .truncate()
                         .text_xs()
                         .text_color(theme.warning)
-                        .child("File changed — results may be outdated"),
+                        .child(t!("panel.search.stale_notice").into_owned()),
                 )
                 .child(
                     Button::new("rescan-stale-search")
-                        .label("Re-scan")
+                        .label(t!("panel.search.rescan_btn").into_owned())
                         .ghost()
                         .with_size(Size::XSmall)
                         .disabled(is_query_empty)
@@ -913,10 +983,7 @@ impl Render for SearchPanel {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .truncate()
-                    .child(format!(
-                        "{}+ occurrences found (showing first {} entries)",
-                        MAX_SEARCH_RESULTS, MAX_SEARCH_RESULTS
-                    )),
+                    .child(t!("panel.search.truncated_notice", max = MAX_SEARCH_RESULTS).into_owned()),
             )
         } else {
             None
@@ -925,15 +992,15 @@ impl Render for SearchPanel {
         let body = if !has_editor {
             crate::ui::panels::panel_empty_state(
                 IconName::Search,
-                "No Active File",
-                Some("Open a binary file to search its contents"),
+                t!("panel.common.no_active_file").into_owned(),
+                Some(t!("panel.search.no_active_file_desc").into_owned()),
                 None,
                 theme,
             )
             .into_any_element()
         } else if self.is_searching {
             let cancel_btn = Button::new("empty_cancel_scan")
-                .label("Cancel Search")
+                .label(t!("panel.common.cancel_search").into_owned())
                 .ghost()
                 .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -941,21 +1008,29 @@ impl Render for SearchPanel {
                 }));
             crate::ui::panels::panel_empty_state(
                 IconName::Loader,
-                "Searching File...",
-                Some("Finding matching occurrences in the background"),
+                t!("panel.search.searching_title").into_owned(),
+                Some(t!("panel.search.searching_desc").into_owned()),
                 Some(cancel_btn.into_any_element()),
                 theme,
             )
             .into_any_element()
         } else if let Some(err) = &self.error_message {
-            crate::ui::panels::panel_empty_state(IconName::CircleAlert, "Invalid Pattern", Some(err.as_str()), None, theme).into_any_element()
+            crate::ui::panels::panel_empty_state(
+                IconName::CircleAlert,
+                t!("panel.search.invalid_pattern_title").into_owned(),
+                Some(crate::ui::i18n::errors::format_search_parse_error(err)),
+                None,
+                theme,
+            )
+            .into_any_element()
         } else if self.results.is_empty() {
             let message = if self.last_query.is_empty() {
-                "Enter a pattern and click Find All"
+                t!("panel.search.no_results_initial").into_owned()
             } else {
-                "No occurrences found for query"
+                t!("panel.search.no_results_not_found").into_owned()
             };
-            crate::ui::panels::panel_empty_state(IconName::Search, "No Results", Some(message), None, theme).into_any_element()
+            crate::ui::panels::panel_empty_state(IconName::Search, t!("panel.search.no_results_title").into_owned(), Some(message), None, theme)
+                .into_any_element()
         } else {
             v_flex()
                 .flex_1()

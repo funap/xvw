@@ -559,36 +559,42 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
         };
 
         let fold_size = fold_end.saturating_sub(offset);
+        let start_str = params.hex_case.format_prefixed_pad(fold_start_addr, 8);
+        let end_str = params.hex_case.format_prefixed_pad(fold_end_addr, 8);
+        let hex_size_str = params.hex_case.format_prefixed(fold_size);
         let fold_label = if is_unbookmarked {
-            format!(
-                "── Unbookmarked: {} - {} ({} / {} bytes) ──",
-                params.hex_case.format_prefixed_pad(fold_start_addr, 8),
-                params.hex_case.format_prefixed_pad(fold_end_addr, 8),
-                params.hex_case.format_prefixed(fold_size),
-                fold_size
+            rust_i18n::t!(
+                "view.hex.fold_unbookmarked",
+                start = start_str,
+                end = end_str,
+                hex_size = hex_size_str,
+                size = fold_size
             )
+            .into_owned()
         } else if !comment.is_empty() {
             let clean_comment = if comment.contains('\n') || comment.contains('\r') {
                 comment.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
             } else {
                 comment.as_str()
             };
-            format!(
-                "── {}: {} - {} ({} / {} bytes) ──",
-                clean_comment,
-                params.hex_case.format_prefixed_pad(fold_start_addr, 8),
-                params.hex_case.format_prefixed_pad(fold_end_addr, 8),
-                params.hex_case.format_prefixed(fold_size),
-                fold_size
+            rust_i18n::t!(
+                "view.hex.fold_commented",
+                comment = clean_comment,
+                start = start_str,
+                end = end_str,
+                hex_size = hex_size_str,
+                size = fold_size
             )
+            .into_owned()
         } else {
-            format!(
-                "── {} - {} ({} / {} bytes) ──",
-                params.hex_case.format_prefixed_pad(fold_start_addr, 8),
-                params.hex_case.format_prefixed_pad(fold_end_addr, 8),
-                params.hex_case.format_prefixed(fold_size),
-                fold_size
+            rust_i18n::t!(
+                "view.hex.fold_plain",
+                start = start_str,
+                end = end_str,
+                hex_size = hex_size_str,
+                size = fold_size
             )
+            .into_owned()
         };
         let theme = cx.theme();
         let (fill_bg, border_tint, text_tint) = if is_unbookmarked {
@@ -643,13 +649,14 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
         };
 
         let gap_size = gap_end.saturating_sub(gap_start);
-        let gap_label = format!(
-            "── Address Gap: {} - {} ({} / {} bytes unmapped) ──",
-            params.hex_case.format_prefixed_pad(gap_start, 8),
-            params.hex_case.format_prefixed_pad(gap_end, 8),
-            params.hex_case.format_prefixed(gap_size),
-            gap_size
-        );
+        let gap_label = rust_i18n::t!(
+            "view.hex.address_gap",
+            start = params.hex_case.format_prefixed_pad(gap_start, 8),
+            end = params.hex_case.format_prefixed_pad(gap_end, 8),
+            hex_size = params.hex_case.format_prefixed(gap_size),
+            size = gap_size
+        )
+        .into_owned();
         let theme = cx.theme();
         paint_special_banner_row(
             BannerRowSpec {

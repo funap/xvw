@@ -108,7 +108,7 @@ pub fn build_structure_header_runs(container: &IndexedField, is_collapsed: bool,
     // 3. Size & status badge (" (30B)" or " (30B, collapsed)")
     let size_start = text.len();
     if is_collapsed {
-        text.push_str(&format!(" ({}B, collapsed)", container.size));
+        text.push_str(&rust_i18n::t!("view.hex.struct_collapsed", size = container.size));
     } else {
         text.push_str(&format!(" ({}B)", container.size));
     }

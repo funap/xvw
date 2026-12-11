@@ -199,10 +199,10 @@ impl ExprEvaluator {
             ast.eval(ctx)
         } else {
             if let Some(err_cell) = ctx.errors {
-                err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                    message: "Empty expression".to_string(),
-                    offset: ctx.stream_pos,
-                });
+                err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                    crate::core::structure::types::ParseErrorKind::EmptyExpression,
+                    ctx.stream_pos,
+                ));
             }
             ExprValue::Int(0)
         }
@@ -250,10 +250,10 @@ enum PathSegment {
     Index(i64),
 }
 
-pub(super) fn parse_str_to_int_checked(s: &str, radix: u32) -> Result<ExprValue, String> {
+pub(super) fn parse_str_to_int_checked(s: &str, radix: u32) -> Result<ExprValue, crate::core::structure::types::ParseErrorKind> {
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed.ends_with('_') || trimmed.contains("__") {
-        return Err(format!("Cannot parse string as base-{radix} integer: {s:?}"));
+        return Err(crate::core::structure::types::ParseErrorKind::InvalidIntegerConversion { radix, value: s.to_string() });
     }
     let cleaned: String = trimmed.chars().filter(|&c| c != '_').collect();
     let (is_neg, rest) = if let Some(r) = cleaned.strip_prefix('-') {
@@ -286,7 +286,7 @@ pub(super) fn parse_str_to_int_checked(s: &str, radix: u32) -> Result<ExprValue,
                 Ok(ExprValue::Int(v as i64))
             }
         }
-        Err(_) => Err(format!("ConversionError: invalid base-{radix} integer: {s:?}")),
+        Err(_) => Err(crate::core::structure::types::ParseErrorKind::InvalidIntegerConversion { radix, value: s.to_string() }),
     }
 }
 
@@ -401,12 +401,9 @@ impl ExprAST {
             "to_i" => match base_val {
                 ExprValue::Str(ref s) => match parse_str_to_int_checked(s, 10) {
                     Ok(v) => Some(v),
-                    Err(msg) => {
+                    Err(kind) => {
                         if let Some(err_cell) = ctx.errors {
-                            err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                                message: msg,
-                                offset: ctx.stream_pos,
-                            });
+                            err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(kind, ctx.stream_pos));
                         }
                         Some(ExprValue::Int(0))
                     }
@@ -713,10 +710,10 @@ impl ExprAST {
                     return ExprValue::Int(sz);
                 }
                 if let Some(err_cell) = ctx.errors {
-                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                        message: format!("Unknown type for sizeof: {type_name}"),
-                        offset: ctx.stream_pos,
-                    });
+                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::UnknownSizeofType(type_name.clone()),
+                        ctx.stream_pos,
+                    ));
                 }
                 ExprValue::Int(0)
             }
@@ -771,12 +768,12 @@ impl ExprAST {
                         let encoding = args.first().map(|a| a.eval(ctx).to_string_val()).unwrap_or_else(|| "UTF-8".to_string());
                         let decode_checked = |b: &[u8]| match try_decode_bytes(b, &encoding) {
                             Ok(s) => s,
-                            Err(msg) => {
+                            Err(unknown_encoding) => {
                                 if let Some(err_cell) = ctx.errors {
-                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                                        message: msg,
-                                        offset: ctx.stream_pos,
-                                    });
+                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                                        crate::core::structure::types::ParseErrorKind::UnknownEncoding(unknown_encoding),
+                                        ctx.stream_pos,
+                                    ));
                                 }
                                 String::from_utf8_lossy(b).into_owned()
                             }
@@ -804,12 +801,9 @@ impl ExprAST {
                         match base_val {
                             ExprValue::Str(ref s) => match parse_str_to_int_checked(s, radix) {
                                 Ok(v) => v,
-                                Err(msg) => {
+                                Err(kind) => {
                                     if let Some(err_cell) = ctx.errors {
-                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                                            message: msg,
-                                            offset: ctx.stream_pos,
-                                        });
+                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(kind, ctx.stream_pos));
                                     }
                                     ExprValue::Int(0)
                                 }
@@ -924,10 +918,10 @@ impl ExprAST {
                                 let r_val = r.to_f64();
                                 if r_val == 0.0 {
                                     if let Some(err_cell) = ctx.errors {
-                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                                            message: "Division by zero in float expression".to_string(),
-                                            offset: ctx.stream_pos,
-                                        });
+                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                                            crate::core::structure::types::ParseErrorKind::DivisionByZeroFloat,
+                                            ctx.stream_pos,
+                                        ));
                                     }
                                     ExprValue::Float(0.0)
                                 } else {
@@ -939,14 +933,14 @@ impl ExprAST {
                                 let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
                                 if r_val == 0 || is_i64_min_overflow {
                                     if let Some(err_cell) = ctx.errors {
-                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                                            message: if r_val == 0 {
-                                                "Division by zero in integer expression".to_string()
+                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                                            if r_val == 0 {
+                                                crate::core::structure::types::ParseErrorKind::DivisionByZeroInt
                                             } else {
-                                                "Integer division overflow in expression".to_string()
+                                                crate::core::structure::types::ParseErrorKind::IntegerDivisionOverflow
                                             },
-                                            offset: ctx.stream_pos,
-                                        });
+                                            ctx.stream_pos,
+                                        ));
                                     }
                                     ExprValue::Int(0)
                                 } else {
@@ -963,14 +957,14 @@ impl ExprAST {
                             let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
                             if r_val == 0 || is_i64_min_overflow {
                                 if let Some(err_cell) = ctx.errors {
-                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                                        message: if r_val == 0 {
-                                            "Modulo by zero in expression".to_string()
+                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                                        if r_val == 0 {
+                                            crate::core::structure::types::ParseErrorKind::ModuloByZero
                                         } else {
-                                            "Integer modulo overflow in expression".to_string()
+                                            crate::core::structure::types::ParseErrorKind::IntegerModuloOverflow
                                         },
-                                        offset: ctx.stream_pos,
-                                    });
+                                        ctx.stream_pos,
+                                    ));
                                 }
                                 ExprValue::Int(0)
                             } else {
@@ -1186,10 +1180,10 @@ impl ExprAST {
             && id != "false"
             && let Some(err_cell) = ctx.errors
         {
-            err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                message: format!("Unresolved identifier: {}", full_id),
-                offset: ctx.stream_pos,
-            });
+            err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                crate::core::structure::types::ParseErrorKind::UnresolvedIdentifier(full_id),
+                ctx.stream_pos,
+            ));
         }
 
         ExprValue::Int(0)
@@ -1249,10 +1243,10 @@ impl ExprAST {
                 return ExprValue::Int(0);
             }
             if let Some(err_cell) = ctx.errors {
-                err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                    message: format!("Unresolved identifier: {}::{}", enum_path, member),
-                    offset: ctx.stream_pos,
-                });
+                err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                    crate::core::structure::types::ParseErrorKind::UnresolvedIdentifier(format!("{enum_path}::{member}")),
+                    ctx.stream_pos,
+                ));
             }
             return ExprValue::Int(0);
         }
@@ -1330,10 +1324,10 @@ impl ExprAST {
                 .or_else(|| io_owner.format_expr_path())
                 .unwrap_or_else(|| io_member.clone());
             if let Some(err_cell) = ctx.errors {
-                err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                    message: format!("Unresolved identifier: {unresolved_path}._io.{member}"),
-                    offset: ctx.stream_pos,
-                });
+                err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                    crate::core::structure::types::ParseErrorKind::UnresolvedIdentifier(format!("{unresolved_path}._io.{member}")),
+                    ctx.stream_pos,
+                ));
             }
             return ExprValue::Int(0);
         }
@@ -1417,10 +1411,10 @@ impl ExprAST {
         if !first_path.starts_with('_')
             && let Some(err_cell) = ctx.errors
         {
-            err_cell.borrow_mut().push(crate::core::structure::types::ParseError {
-                message: format!("Unresolved identifier: {}", first_path),
-                offset: ctx.stream_pos,
-            });
+            err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                crate::core::structure::types::ParseErrorKind::UnresolvedIdentifier(first_path),
+                ctx.stream_pos,
+            ));
         }
 
         ExprValue::Int(0)

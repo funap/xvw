@@ -78,22 +78,22 @@ impl FileFormat {
 
     /// Decodes textual content into binary data and address map according to format.
     #[allow(dead_code)]
-    pub fn decode_text(&self, content: &str) -> anyhow::Result<(Vec<u8>, AddressMap, Self)> {
+    pub fn decode_text(&self, content: &str) -> Result<(Vec<u8>, AddressMap, Self), FormatDecodeError> {
         match self {
             Self::Base64 => {
-                let data = parse_base64(content).map_err(|e| anyhow::anyhow!("Base64 parse error: {e}"))?;
+                let data = parse_base64(content).map_err(FormatDecodeError::Base64)?;
                 Ok((data, AddressMap::default(), Self::Base64))
             }
             Self::IntelHex => {
-                let res = parse_intel_hex(content).map_err(|e| anyhow::anyhow!("Intel HEX parse error: {e}"))?;
+                let res = parse_intel_hex(content).map_err(FormatDecodeError::IntelHex)?;
                 Ok((res.data, res.address_map, Self::IntelHex))
             }
             Self::MotorolaSrec => {
-                let res = parse_motorola_srec(content).map_err(|e| anyhow::anyhow!("SREC parse error: {e}"))?;
+                let res = parse_motorola_srec(content).map_err(FormatDecodeError::MotorolaSrec)?;
                 Ok((res.data, res.address_map, Self::from(res.format)))
             }
             Self::HexOrMot | Self::Binary => {
-                let res = parse_hex_or_mot(content).map_err(|e| anyhow::anyhow!("Hex/SREC parse error: {e}"))?;
+                let res = parse_hex_or_mot(content).map_err(FormatDecodeError::HexOrMot)?;
                 Ok((res.data, res.address_map, Self::from(res.format)))
             }
         }
@@ -177,6 +177,24 @@ pub struct HexImportResult {
     pub header: Option<String>,
 }
 
+/// Structured error code returned when decoding a formatted text document.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatDecodeError {
+    Base64(Base64ImportError),
+    IntelHex(HexImportError),
+    MotorolaSrec(HexImportError),
+    HexOrMot(HexImportError),
+}
+
+impl fmt::Display for FormatDecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for FormatDecodeError {}
+
 /// Error type for parsing S-Record or Intel HEX files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HexImportError {
@@ -193,29 +211,7 @@ pub enum HexImportError {
 
 impl fmt::Display for HexImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            HexImportError::EmptyInput => write!(f, "File is empty"),
-            HexImportError::InvalidRecordStart { line, char } => {
-                write!(f, "Line {}: invalid record start character '{}'", line, char)
-            }
-            HexImportError::InvalidHexDigits { line, content } => {
-                write!(f, "Line {}: invalid hex string '{}'", line, content)
-            }
-            HexImportError::LineTooShort { line } => write!(f, "Line {}: line is too short", line),
-            HexImportError::ChecksumMismatch { line, expected, actual } => {
-                write!(
-                    f,
-                    "Line {}: checksum mismatch (calculated: 0x{:02X}, in file: 0x{:02X})",
-                    line, expected, actual
-                )
-            }
-            HexImportError::UnsupportedRecordType { line, record_type } => {
-                write!(f, "Line {}: unsupported record type '{}'", line, record_type)
-            }
-            HexImportError::NoDataRecords => write!(f, "No data records found in file"),
-            HexImportError::UnknownFormat => write!(f, "Unrecognized format (not valid Motorola S-Record or Intel HEX)"),
-            HexImportError::AddressOverflow => write!(f, "Address space overflow while assembling records"),
-        }
+        write!(f, "{self:?}")
     }
 }
 

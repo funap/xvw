@@ -134,10 +134,7 @@ impl HexView {
         let is_read_only = self.editor.read(cx).is_read_only();
         let Some(replacement) = self.input.encode_ascii_text(text, self.encoding, is_read_only) else {
             window.push_notification(
-                Notification::warning(format!(
-                    "Cannot encode input as {}. Change encoding to enter these characters.",
-                    self.encoding.label()
-                )),
+                Notification::warning(rust_i18n::t!("view.hex.cannot_encode_warning", encoding = self.encoding.label()).into_owned()),
                 cx,
             );
             cx.notify();
@@ -1150,17 +1147,15 @@ impl HexView {
             return;
         }
 
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            "Clear all bookmarks?",
-            Some(&format!(
-                "Are you sure you want to clear all {} bookmark{} and comments? This action cannot be undone.",
-                count,
-                if count == 1 { "" } else { "s" }
-            )),
-            &["Clear All", "Cancel"],
-            cx,
-        );
+        let title = rust_i18n::t!("panel.bookmark.clear_all_title").into_owned();
+        let detail = if count == 1 {
+            rust_i18n::t!("panel.bookmark.clear_all_detail_one", count = count).into_owned()
+        } else {
+            rust_i18n::t!("panel.bookmark.clear_all_detail_other", count = count).into_owned()
+        };
+        let clear_btn = rust_i18n::t!("panel.bookmark.clear_all_btn").into_owned();
+        let cancel_btn = rust_i18n::t!("common.cancel").into_owned();
+        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[clear_btn.as_str(), cancel_btn.as_str()], cx);
 
         let editor = self.editor.clone();
         let doc_path = editor.read(cx).document.read().ok().map(|d| d.path().to_path_buf());

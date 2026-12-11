@@ -7,6 +7,8 @@ use crate::core::appearance::Appearance;
 use crate::core::checksum::{ChecksumAlgorithm, ChecksumCategory, ChecksumCompareStatus, ChecksumResults};
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
+use crate::core::language::Language;
+use crate::ui::i18n::labels::checksum_category_label;
 use crate::ui::icon::IconName;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{self, Input, InputState};
@@ -18,6 +20,7 @@ use gpui_kit::component::{ActiveTheme as _, button::Button, button::ButtonVarian
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size, StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -92,13 +95,14 @@ pub struct ChecksumPanel {
     _editor_subscription: Option<Subscription>,
     _compare_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _language_subscription: Subscription,
     calculation_task: Option<Task<()>>,
 }
 
 impl ChecksumPanel {
     pub fn new(editor: Option<Entity<Editor>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        let compare_input = cx.new(|cx| InputState::new(window, cx).placeholder("Verify checksum / hash..."));
+        let compare_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.checksum.compare_placeholder").into_owned()));
 
         let compare_subscription = cx.subscribe_in(&compare_input, window, |_this, _, event: &input::InputEvent, _window, cx| {
             if matches!(event, input::InputEvent::Change | input::InputEvent::Focus | input::InputEvent::Blur) {
@@ -107,6 +111,13 @@ impl ChecksumPanel {
         });
 
         let hex_case_subscription = cx.observe_global::<HexCase>(|_this, cx| {
+            cx.notify();
+        });
+
+        let language_subscription = cx.observe_global_in::<Language>(window, |this, window, cx| {
+            this.compare_input.update(cx, |input, cx| {
+                input.set_placeholder(t!("panel.checksum.compare_placeholder").into_owned(), window, cx);
+            });
             cx.notify();
         });
 
@@ -128,6 +139,7 @@ impl ChecksumPanel {
             _editor_subscription: None,
             _compare_subscription: Some(compare_subscription),
             _hex_case_subscription: hex_case_subscription,
+            _language_subscription: language_subscription,
             calculation_task: None,
         };
         this.set_editor(editor, cx);
@@ -433,7 +445,7 @@ impl ChecksumPanel {
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(value));
-        window.push_notification(Notification::info(format!("Copied {} value", algo.label())), cx);
+        window.push_notification(Notification::info(t!("panel.checksum.copied_algo_value", algo = algo.label()).into_owned()), cx);
     }
 
     fn copy_value(&mut self, action: &CopyValue, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,21 +455,24 @@ impl ChecksumPanel {
     fn copy_raw_hex(&mut self, action: &CopyRawHex, window: &mut Window, cx: &mut Context<Self>) {
         if !action.value.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-            window.push_notification(Notification::info(format!("Copied {} raw hex", action.algo.label())), cx);
+            window.push_notification(
+                Notification::info(t!("panel.checksum.copied_algo_raw_hex", algo = action.algo.label()).into_owned()),
+                cx,
+            );
         }
     }
 
     fn copy_row(&mut self, action: &CopyRow, window: &mut Window, cx: &mut Context<Self>) {
         if !action.text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(action.text.clone()));
-            window.push_notification(Notification::info("Copied checksum row to clipboard"), cx);
+            window.push_notification(Notification::info(t!("panel.checksum.copied_row").into_owned()), cx);
         }
     }
 
     fn copy_all_checksums(&mut self, action: &CopyAllChecksums, window: &mut Window, cx: &mut Context<Self>) {
         if !action.text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(action.text.clone()));
-            window.push_notification(Notification::info("Copied all checksums to clipboard"), cx);
+            window.push_notification(Notification::info(t!("panel.checksum.copied_all").into_owned()), cx);
         }
     }
 
@@ -519,7 +534,7 @@ impl ChecksumPanel {
                     .text_color(theme.success_foreground)
                     .text_xs()
                     .font_semibold()
-                    .child("MATCH"),
+                    .child(t!("panel.checksum.match_badge").into_owned()),
             );
         }
 
@@ -537,13 +552,13 @@ impl ChecksumPanel {
         let view_handle = view.clone();
         let copy_button = Clipboard::new(SharedString::from(format!("checksum-copy-{}", label)))
             .value(copy_val_for_btn)
-            .tooltip("Copy Value")
+            .tooltip(t!("panel.common.copy_value").into_owned())
             .with_size(Size::XSmall)
             .on_copied(move |_, window, cx| {
                 view_handle.update(cx, |this, _| {
                     this.selected_algorithm = Some(algo);
                 });
-                window.push_notification(Notification::info(format!("Copied {} value", algo.label())), cx);
+                window.push_notification(Notification::info(t!("panel.checksum.copied_algo_value", algo = algo.label()).into_owned()), cx);
             });
 
         let right_container = h_flex()
@@ -654,20 +669,20 @@ impl ChecksumPanel {
                     .text_color(theme.success_foreground)
                     .text_xs()
                     .font_semibold()
-                    .child("MATCH"),
+                    .child(t!("panel.checksum.match_badge").into_owned()),
             );
         }
 
         let view_handle = view.clone();
         let copy_button = Clipboard::new(SharedString::from(format!("checksum-copy-{}", label)))
             .value(copy_val_for_btn)
-            .tooltip("Copy Value")
+            .tooltip(t!("panel.common.copy_value").into_owned())
             .with_size(Size::XSmall)
             .on_copied(move |_, window, cx| {
                 view_handle.update(cx, |this, _| {
                     this.selected_algorithm = Some(algo);
                 });
-                window.push_notification(Notification::info(format!("Copied {} value", algo.label())), cx);
+                window.push_notification(Notification::info(t!("panel.checksum.copied_algo_value", algo = algo.label()).into_owned()), cx);
             });
 
         let header_row = h_flex().w_full().justify_between().items_center().child(label_el).child(copy_button);
@@ -737,10 +752,10 @@ impl ChecksumPanel {
             actions_row = actions_row.child(
                 Clipboard::new("copy_all_checksums_header")
                     .value(all_str)
-                    .tooltip("Copy All Checksums")
+                    .tooltip(t!("panel.checksum.copy_all_tooltip").into_owned())
                     .with_size(Size::XSmall)
                     .on_copied(|_, window, cx| {
-                        window.push_notification(Notification::info("Copied all checksums to clipboard"), cx);
+                        window.push_notification(Notification::info(t!("panel.checksum.copied_all").into_owned()), cx);
                     }),
             );
         }
@@ -750,7 +765,7 @@ impl ChecksumPanel {
                 .ghost()
                 .icon(IconName::Eraser)
                 .with_size(Size::XSmall)
-                .tooltip("Clear results")
+                .tooltip(t!("panel.common.clear_results").into_owned())
                 .disabled(!can_clear)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.invalidate_calculation(cx);
@@ -759,14 +774,20 @@ impl ChecksumPanel {
         );
 
         let header_badge = if self.is_calculating {
-            Some(crate::ui::panels::panel_badge("Calculating...", theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(t!("panel.checksum.calculating_badge").into_owned(), theme).into_any_element())
         } else if is_outdated {
-            Some(crate::ui::panels::panel_badge("Pinned", theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(t!("panel.checksum.pinned_badge").into_owned(), theme).into_any_element())
         } else {
             None
         };
 
-        crate::ui::panels::panel_header("CHECKSUM & HASH", is_focused, theme, header_badge, Some(actions_row.into_any_element()))
+        crate::ui::panels::panel_header(
+            t!("panel.checksum.header").into_owned(),
+            is_focused,
+            theme,
+            header_badge,
+            Some(actions_row.into_any_element()),
+        )
     }
 
     fn render_segmented_control(&self, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> Div {
@@ -791,7 +812,7 @@ impl ChecksumPanel {
                     .when(!is_selection, |this| {
                         this.text_color(theme.muted_foreground).hover(|s| s.text_color(theme.foreground))
                     })
-                    .child("Selection")
+                    .child(t!("panel.checksum.range_selection").into_owned())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -821,7 +842,7 @@ impl ChecksumPanel {
                     .when(is_selection, |this| {
                         this.text_color(theme.muted_foreground).hover(|s| s.text_color(theme.foreground))
                     })
-                    .child("Entire File")
+                    .child(t!("panel.checksum.range_entire_file").into_owned())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -845,14 +866,14 @@ impl ChecksumPanel {
             .gap_1p5()
             .child(
                 Button::new("auto_calc_toggle")
-                    .label("Auto")
+                    .label(t!("panel.checksum.auto_btn").into_owned())
                     .ghost()
                     .selected(self.auto_calculate)
                     .with_size(Size::XSmall)
                     .tooltip(if self.auto_calculate {
-                        "Auto-calculate is ON (computes automatically for ranges up to 1 MB)"
+                        t!("panel.checksum.auto_on_tooltip").into_owned()
                     } else {
-                        "Auto-calculate is OFF (results stay pinned until Calculate is clicked)"
+                        t!("panel.checksum.auto_off_tooltip").into_owned()
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.auto_calculate = !this.auto_calculate;
@@ -865,12 +886,12 @@ impl ChecksumPanel {
             )
             .child(
                 Button::new("calc_button")
-                    .label("Calculate")
+                    .label(t!("panel.checksum.calculate_btn").into_owned())
                     .icon(IconName::Calculator)
                     .primary()
                     .with_size(Size::XSmall)
                     .disabled(data_len == 0 || self.is_calculating)
-                    .tooltip("Compute checksums for target range")
+                    .tooltip(t!("panel.checksum.calculate_tooltip").into_owned())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.start_calculation(true, cx);
                     })),
@@ -901,7 +922,12 @@ impl ChecksumPanel {
                 .items_center()
                 .gap_2()
                 .child(Icon::new(IconName::Binary).size(px(14.0)).text_color(theme.muted_foreground))
-                .child(div().text_xs().text_color(theme.muted_foreground).child("No active file"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("panel.common.no_active_file_lower").into_owned()),
+                )
                 .into_any_element()
         } else if total_len == 0 {
             h_flex()
@@ -913,7 +939,12 @@ impl ChecksumPanel {
                 .items_center()
                 .gap_2()
                 .child(Icon::new(IconName::Binary).size(px(14.0)).text_color(theme.muted_foreground))
-                .child(div().text_xs().text_color(theme.muted_foreground).child("Empty file (0 B)"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("panel.common.empty_file_0b").into_owned()),
+                )
                 .into_any_element()
         } else if data_len == 0 {
             h_flex()
@@ -929,11 +960,16 @@ impl ChecksumPanel {
                         .items_center()
                         .gap_2()
                         .child(Icon::new(IconName::Binary).size(px(14.0)).text_color(theme.muted_foreground))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child("No bytes selected")),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("panel.checksum.no_bytes_selected").into_owned()),
+                        ),
                 )
                 .child(
                     Button::new("switch_to_file")
-                        .label("Use Entire File")
+                        .label(t!("panel.checksum.use_entire_file").into_owned())
                         .ghost()
                         .with_size(Size::XSmall)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -949,6 +985,7 @@ impl ChecksumPanel {
                 .into_any_element()
         } else {
             let nav_range = target_range.clone();
+            let target_tooltip = t!("panel.checksum.target_range_tooltip").into_owned();
             h_flex()
                 .id("checksum_target_range_card")
                 .w_full()
@@ -963,7 +1000,7 @@ impl ChecksumPanel {
                 .gap_2()
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.muted))
-                .tooltip(|window, cx| Tooltip::new("Click to jump to range in hex view").build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(target_tooltip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate_to_range(nav_range.clone(), false, cx);
                 }))
@@ -1015,6 +1052,7 @@ impl ChecksumPanel {
             let res_end_addr = editor.offset_to_address(res.range_end.saturating_sub(1));
             let res_range = res.range_start..res.range_end;
             let res_size = format_byte_size(res.data_len);
+            let pinned_tooltip = t!("panel.checksum.pinned_range_tooltip").into_owned();
 
             container = container.child(
                 h_flex()
@@ -1031,7 +1069,7 @@ impl ChecksumPanel {
                     .gap_1p5()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.secondary_hover))
-                    .tooltip(|window, cx| Tooltip::new("Click to jump to and select the pinned range").build(window, cx))
+                    .tooltip(move |window, cx| Tooltip::new(pinned_tooltip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate_to_range(res_range.clone(), true, cx);
                     }))
@@ -1045,14 +1083,24 @@ impl ChecksumPanel {
                             .font_family(font_family.to_string())
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "Showing {}..{} ({})",
-                                hex_case.format_prefixed_pad(res_start_addr, 8),
-                                hex_case.format_prefixed_pad(res_end_addr, 8),
-                                res_size
-                            )),
+                            .child(
+                                t!(
+                                    "panel.checksum.showing_range",
+                                    start = hex_case.format_prefixed_pad(res_start_addr, 8),
+                                    end = hex_case.format_prefixed_pad(res_end_addr, 8),
+                                    size = res_size
+                                )
+                                .into_owned(),
+                            ),
                     )
-                    .child(div().flex_shrink_0().text_xs().font_medium().text_color(theme.link).child("Jump")),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.link)
+                            .child(t!("panel.checksum.jump").into_owned()),
+                    ),
             );
         }
 
@@ -1077,7 +1125,7 @@ impl ChecksumPanel {
                         .gap_1p5()
                         .px_1()
                         .child(Icon::new(IconName::TriangleAlert).size(px(12.0)).text_color(theme.danger))
-                        .child(div().text_xs().text_color(theme.danger).child("Invalid hexadecimal characters in query")),
+                        .child(div().text_xs().text_color(theme.danger).child(t!("panel.checksum.invalid_hex").into_owned())),
                 );
             }
             ChecksumCompareStatus::NoMatch => {
@@ -1087,7 +1135,7 @@ impl ChecksumPanel {
                         .gap_1p5()
                         .px_1()
                         .child(Icon::new(IconName::Close).size(px(12.0)).text_color(theme.danger))
-                        .child(div().text_xs().text_color(theme.danger).child("No matching checksum or hash")),
+                        .child(div().text_xs().text_color(theme.danger).child(t!("panel.checksum.no_match").into_owned())),
                 );
             }
             ChecksumCompareStatus::Matched(algos) => {
@@ -1108,7 +1156,7 @@ impl ChecksumPanel {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.success)
-                                .child(format!("Matched: {}", names)),
+                                .child(t!("panel.checksum.matched_prefix", algos = names).into_owned()),
                         ),
                 );
             }
@@ -1119,17 +1167,27 @@ impl ChecksumPanel {
 
     fn render_empty_state(&self, total_len: usize, data_len: usize, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> AnyElement {
         let (icon, title, msg, action) = if self.editor.is_none() {
-            (IconName::Hash, "No Active File", Some("Open a binary file to compute checksums"), None)
+            (
+                IconName::Hash,
+                t!("panel.common.no_active_file").into_owned(),
+                Some(t!("panel.checksum.no_active_file_desc").into_owned()),
+                None,
+            )
         } else if total_len == 0 {
-            (IconName::Binary, "Empty File", Some("The active file contains 0 bytes"), None)
+            (
+                IconName::Binary,
+                t!("panel.common.empty_file").into_owned(),
+                Some(t!("panel.common.empty_file_desc").into_owned()),
+                None,
+            )
         } else if data_len == 0 {
             (
                 IconName::SquareMousePointer,
-                "Selection Empty",
-                Some("Select bytes in hex view or switch to Entire File"),
+                t!("panel.checksum.selection_empty_title").into_owned(),
+                Some(t!("panel.checksum.selection_empty_desc").into_owned()),
                 Some(
                     Button::new("empty_switch_file")
-                        .label("Switch to Entire File")
+                        .label(t!("panel.checksum.switch_to_entire_file").into_owned())
                         .primary()
                         .with_size(Size::Small)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1147,11 +1205,11 @@ impl ChecksumPanel {
         } else if self.auto_calculate && data_len > AUTO_CALC_MAX_BYTES {
             (
                 IconName::SlidersHorizontal,
-                "Large Data Range",
-                Some("Data exceeds 1 MB. Click Calculate to compute."),
+                t!("panel.checksum.large_range_title").into_owned(),
+                Some(t!("panel.checksum.large_range_desc").into_owned()),
                 Some(
                     Button::new("empty_calc_large")
-                        .label(format!("Calculate ({})", format_byte_size(data_len)))
+                        .label(t!("panel.checksum.calculate_size", size = format_byte_size(data_len)).into_owned())
                         .primary()
                         .with_size(Size::Small)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1163,11 +1221,11 @@ impl ChecksumPanel {
         } else {
             (
                 IconName::Calculator,
-                "Ready to Compute",
-                Some("Click Calculate to compute checksums"),
+                t!("panel.checksum.ready_title").into_owned(),
+                Some(t!("panel.checksum.ready_desc").into_owned()),
                 Some(
                     Button::new("empty_calc_ready")
-                        .label("Calculate Checksums")
+                        .label(t!("panel.checksum.calculate_checksums").into_owned())
                         .primary()
                         .with_size(Size::Small)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1266,7 +1324,7 @@ impl Render for ChecksumPanel {
                     continue;
                 }
 
-                rows = rows.child(crate::ui::panels::panel_section_header(cat.label(), &theme));
+                rows = rows.child(crate::ui::panels::panel_section_header(checksum_category_label(cat), &theme));
 
                 for algo in cat_algos {
                     let is_matched = matched_algos.contains(&algo);
@@ -1287,16 +1345,22 @@ impl Render for ChecksumPanel {
                 .gap_2p5()
                 .p_6()
                 .child(Icon::new(IconName::LoaderCircle).size(px(24.0)).text_color(theme.primary))
-                .child(div().text_sm().font_medium().text_color(theme.foreground).child("Computing checksums..."))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(theme.foreground)
+                        .child(t!("panel.checksum.computing_title").into_owned()),
+                )
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("Processing {} of data", format_byte_size(data_len))),
+                        .child(t!("panel.checksum.computing_desc", size = format_byte_size(data_len)).into_owned()),
                 )
                 .child(
                     Button::new("cancel_checksum_calc")
-                        .label("Cancel")
+                        .label(t!("common.cancel").into_owned())
                         .ghost()
                         .with_size(Size::XSmall)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1353,26 +1417,30 @@ impl Render for ChecksumPanel {
                 let row_copy = format!("{}: {}", label, copy_val);
 
                 let mut menu = menu.action_context(context_focus_handle.clone()).menu_with_icon(
-                    format!("Copy Value ({})", val_preview),
+                    t!("panel.checksum.menu_copy_value", preview = &val_preview).into_owned(),
                     IconName::Copy,
                     Box::new(CopyValue { algo, value: copy_val.clone() }),
                 );
 
                 if copy_val.starts_with("0x") {
                     menu = menu.menu_with_icon(
-                        format!("Copy Raw Hex ({})", truncate_menu_preview(&raw_hex, 20)),
+                        t!("panel.checksum.menu_copy_raw_hex", preview = truncate_menu_preview(&raw_hex, 20)).into_owned(),
                         IconName::Copy,
                         Box::new(CopyRawHex { algo, value: raw_hex }),
                     );
                 }
 
                 menu.menu_with_icon(
-                    format!("Copy Row ({}: {})", label, val_preview),
+                    t!("panel.checksum.menu_copy_row", label = label, preview = &val_preview).into_owned(),
                     IconName::Copy,
                     Box::new(CopyRow { algo, text: row_copy }),
                 )
                 .separator()
-                .menu_with_icon("Copy All Checksums", IconName::Copy, Box::new(CopyAllChecksums { text: all_text }))
+                .menu_with_icon(
+                    t!("panel.checksum.menu_copy_all").into_owned(),
+                    IconName::Copy,
+                    Box::new(CopyAllChecksums { text: all_text }),
+                )
             })
             .child(header)
             .child(control_card)

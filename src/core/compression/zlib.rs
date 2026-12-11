@@ -348,7 +348,7 @@ pub fn decompress_zlib_at_cancellable(
             .decompress(&slice[in_pos..], &mut scratch, FlushDecompress::None)
             .map_err(|err| CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Zlib,
-                message: err.to_string(),
+                detail: super::CompressionFailureDetail::Backend(err.to_string()),
             })?;
         let consumed = (decompress.total_in() - before_in) as usize;
         let produced = (decompress.total_out() - before_out) as usize;

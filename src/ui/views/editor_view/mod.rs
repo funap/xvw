@@ -50,7 +50,7 @@ mod search_bar;
 mod tests;
 
 pub use goto_offset_bar::{GotoBarEvent, GotoOffsetBar};
-pub use search_bar::{SearchBar, SearchBarEvent};
+pub use search_bar::{SearchBar, SearchBarEvent, SearchWrappedNotice};
 pub(crate) use search_bar::{SearchMatchStatus, format_selection_for_find};
 
 const CONTEXT: &str = "EditorView";
@@ -767,7 +767,7 @@ impl EditorView {
             self.find_count_truncated = false;
             self.last_find_match_range = None;
             self.search_bar.update(cx, |bar, cx| {
-                bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
+                bar.set_match_status(SearchMatchStatus::Error(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
             });
             self.update_scrollbar_search_marks(cx);
             return;
@@ -833,7 +833,7 @@ impl EditorView {
                             this.find_overview_tail_ranges = Arc::new(Vec::new());
                             this.find_count_truncated = false;
                             this.search_bar.update(cx, |bar, cx| {
-                                bar.set_match_status(SearchMatchStatus::Error(err.to_string()), cx);
+                                bar.set_match_status(SearchMatchStatus::Error(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
                             });
                             this.update_scrollbar_search_marks(cx);
                         }
@@ -1066,7 +1066,7 @@ impl EditorView {
         if is_search_visible {
             self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
-                bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
+                bar.set_wrapped_notice(wrapped.then_some(SearchWrappedNotice::Top), cx);
             });
             self.refresh_find_match_status(cx);
         }
@@ -1120,7 +1120,7 @@ impl EditorView {
         if is_search_visible {
             self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
-                bar.set_wrapped_notice(wrapped.then_some("Wrapped to bottom"), cx);
+                bar.set_wrapped_notice(wrapped.then_some(SearchWrappedNotice::Bottom), cx);
             });
             self.refresh_find_match_status(cx);
         }
@@ -1145,7 +1145,7 @@ impl EditorView {
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_read_only(true, cx);
             });
-            window.push_notification(Notification::warning("File is read-only. Disable read-only mode to replace bytes."), cx);
+            window.push_notification(Notification::warning(rust_i18n::t!("view.editor.read_only_replace_warning").into_owned()), cx);
             return;
         }
         let replacement_bytes = match parse_replacement_bytes(replacement, mode, encoding) {
@@ -1157,7 +1157,7 @@ impl EditorView {
             }
             Err(err) => {
                 self.search_bar.update(cx, |bar, cx| {
-                    bar.set_replace_error(Some(err.to_string()), cx);
+                    bar.set_replace_error(Some(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
                 });
                 return;
             }
@@ -1174,7 +1174,7 @@ impl EditorView {
         match result {
             Some((_replaced, next_range, wrapped)) => {
                 self.search_bar.update(cx, |bar, cx| {
-                    bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
+                    bar.set_wrapped_notice(wrapped.then_some(SearchWrappedNotice::Top), cx);
                 });
                 if let Some(range) = next_range.as_ref() {
                     self.hex_view.update(cx, |view, cx| {
@@ -1207,7 +1207,7 @@ impl EditorView {
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_read_only(true, cx);
             });
-            window.push_notification(Notification::warning("File is read-only. Disable read-only mode to replace bytes."), cx);
+            window.push_notification(Notification::warning(rust_i18n::t!("view.editor.read_only_replace_warning").into_owned()), cx);
             return;
         }
         let replacement_bytes = match parse_replacement_bytes(replacement, mode, encoding) {
@@ -1219,7 +1219,7 @@ impl EditorView {
             }
             Err(err) => {
                 self.search_bar.update(cx, |bar, cx| {
-                    bar.set_replace_error(Some(err.to_string()), cx);
+                    bar.set_replace_error(Some(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
                 });
                 return;
             }
@@ -1238,10 +1238,14 @@ impl EditorView {
             self.hex_view.update(cx, |view, cx| {
                 view.scroll_to_byte_if_needed(cursor_offset, cx);
             });
-            let word = if replaced_count == 1 { "occurrence" } else { "occurrences" };
-            window.push_notification(Notification::info(format!("Replaced {replaced_count} {word}")), cx);
+            let msg = if replaced_count == 1 {
+                rust_i18n::t!("view.editor.replaced_one", count = replaced_count).into_owned()
+            } else {
+                rust_i18n::t!("view.editor.replaced_other", count = replaced_count).into_owned()
+            };
+            window.push_notification(Notification::info(msg), cx);
         } else {
-            window.push_notification(Notification::info("No matches replaced"), cx);
+            window.push_notification(Notification::info(rust_i18n::t!("view.editor.no_matches_replaced").into_owned()), cx);
         }
 
         self.search_bar.update(cx, |bar, cx| {
@@ -1685,7 +1689,7 @@ impl Panel for EditorView {
             .path()
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "(untitled)".to_string());
+            .unwrap_or_else(|| rust_i18n::t!("view.editor.untitled_paren").into_owned());
 
         if doc.is_dirty() {
             name.push_str(" *");
@@ -1702,7 +1706,7 @@ impl Panel for EditorView {
             .path()
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "(untitled)".to_string());
+            .unwrap_or_else(|| rust_i18n::t!("view.editor.untitled_paren").into_owned());
 
         if doc.is_dirty() {
             name.push_str(" *");
@@ -1720,17 +1724,15 @@ impl Panel for EditorView {
     }
 
     fn toolbar_buttons(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let split_right_shortcut = if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" };
+        let split_down_shortcut = if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-d" };
         Some(vec![
             Button::new("split-right")
                 .icon(crate::ui::icon::IconName::PanelRight)
                 .xsmall()
                 .ghost()
                 .tab_stop(false)
-                .tooltip(if cfg!(target_os = "macos") {
-                    "Split Right (cmd-\\)"
-                } else {
-                    "Split Right (ctrl-\\)"
-                })
+                .tooltip(rust_i18n::t!("pane.split_right_tooltip", shortcut = split_right_shortcut).into_owned())
                 .on_click(cx.listener(|_, _, window, cx| {
                     window.dispatch_action(Box::new(crate::actions::SplitRight), cx);
                 })),
@@ -1739,11 +1741,7 @@ impl Panel for EditorView {
                 .xsmall()
                 .ghost()
                 .tab_stop(false)
-                .tooltip(if cfg!(target_os = "macos") {
-                    "Split Down (cmd-shift-d)"
-                } else {
-                    "Split Down (ctrl-shift-d)"
-                })
+                .tooltip(rust_i18n::t!("pane.split_down_tooltip", shortcut = split_down_shortcut).into_owned())
                 .on_click(cx.listener(|_, _, window, cx| {
                     window.dispatch_action(Box::new(crate::actions::SplitDown), cx);
                 })),
@@ -1751,10 +1749,22 @@ impl Panel for EditorView {
     }
 
     fn dropdown_menu(&mut self, this: PopupMenu, _window: &mut Window, _cx: &mut Context<Self>) -> PopupMenu {
-        this.menu_with_icon("Split Right", IconName::PanelRight, Box::new(crate::actions::SplitRight))
-            .menu_with_icon("Split Down", IconName::PanelBottom, Box::new(crate::actions::SplitDown))
-            .separator()
-            .menu_with_icon("Close Tab", IconName::Close, Box::new(crate::actions::CloseActivePanel))
+        this.menu_with_icon(
+            rust_i18n::t!("menu.window.split_right").into_owned(),
+            IconName::PanelRight,
+            Box::new(crate::actions::SplitRight),
+        )
+        .menu_with_icon(
+            rust_i18n::t!("menu.window.split_down").into_owned(),
+            IconName::PanelBottom,
+            Box::new(crate::actions::SplitDown),
+        )
+        .separator()
+        .menu_with_icon(
+            rust_i18n::t!("menu.file.close_tab").into_owned(),
+            IconName::Close,
+            Box::new(crate::actions::CloseActivePanel),
+        )
     }
 }
 
@@ -1914,7 +1924,7 @@ impl crate::ui::pane::WorkspaceTab for Entity<EditorView> {
         let path = self.read(cx).path(cx);
         path.file_name()
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Untitled".to_string())
+            .unwrap_or_else(|| rust_i18n::t!("common.untitled").into_owned())
     }
 
     fn focus_handle(&self, cx: &App) -> FocusHandle {

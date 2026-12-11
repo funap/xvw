@@ -95,27 +95,50 @@ pub struct ParsedProtoFile {
     pub items: Vec<ProtoItem>,
 }
 
+/// Structured error code produced while lexing or parsing a `.proto` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtoParseErrorKind {
+    UnterminatedBlockComment,
+    UnterminatedStringLiteral,
+    UnterminatedEscape,
+    UnexpectedChar(char),
+    ExpectedSymbol(char),
+    ExpectedIdentifier,
+    ExpectedStringLiteral,
+    ExpectedIntegerLiteral,
+    InvalidI32(String),
+    ExpectedFieldNumber,
+    InvalidFieldNumber(String),
+    FieldNumberOutOfRange { value: u64, max: u32 },
+    ExpectedSemicolon,
+    UnterminatedBraceBlock,
+    UnterminatedFieldOptions,
+    UnexpectedTopLevelDeclaration,
+    UnterminatedMessageBlock,
+    UnterminatedOneofBlock,
+    UnterminatedExtendBlock,
+    ExpectedEnumValueOrOption,
+    UnterminatedEnumBlock,
+    UnterminatedGroupBlock,
+}
+
 /// Error produced while lexing or parsing a `.proto` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtoParseError {
     pub line: usize,
     pub column: usize,
-    pub message: String,
+    pub kind: ProtoParseErrorKind,
 }
 
 impl ProtoParseError {
-    fn new(line: usize, column: usize, message: impl Into<String>) -> Self {
-        Self {
-            line,
-            column,
-            message: message.into(),
-        }
+    fn new(line: usize, column: usize, kind: ProtoParseErrorKind) -> Self {
+        Self { line, column, kind }
     }
 }
 
 impl fmt::Display for ProtoParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}:{}: {}", self.line, self.column, self.message)
+        write!(f, "{:?}@{}:{}", self.kind, self.line, self.column)
     }
 }
 
@@ -195,7 +218,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, ProtoParseError> {
                 i += 1;
             }
             if !closed {
-                return Err(ProtoParseError::new(start_line, start_col, "Unterminated block comment"));
+                return Err(ProtoParseError::new(start_line, start_col, ProtoParseErrorKind::UnterminatedBlockComment));
             }
             continue;
         }
@@ -218,13 +241,13 @@ fn tokenize(source: &str) -> Result<Vec<Token>, ProtoParseError> {
                     break;
                 }
                 if c == '\n' {
-                    return Err(ProtoParseError::new(start_line, start_col, "Unterminated string literal"));
+                    return Err(ProtoParseError::new(start_line, start_col, ProtoParseErrorKind::UnterminatedStringLiteral));
                 }
                 if c == '\\' {
                     i += 1;
                     column += 1;
                     let Some(&(_, esc)) = chars.get(i) else {
-                        return Err(ProtoParseError::new(start_line, start_col, "Unterminated escape in string literal"));
+                        return Err(ProtoParseError::new(start_line, start_col, ProtoParseErrorKind::UnterminatedEscape));
                     };
                     match esc {
                         'n' => value.push('\n'),
@@ -324,7 +347,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, ProtoParseError> {
                 }
             }
             if !closed {
-                return Err(ProtoParseError::new(start_line, start_col, "Unterminated string literal"));
+                return Err(ProtoParseError::new(start_line, start_col, ProtoParseErrorKind::UnterminatedStringLiteral));
             }
             if let Some(Token {
                 kind: TokenKind::Str(prev), ..
@@ -405,7 +428,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, ProtoParseError> {
             continue;
         }
 
-        return Err(ProtoParseError::new(line, column, format!("Unexpected character '{ch}'")));
+        return Err(ProtoParseError::new(line, column, ProtoParseErrorKind::UnexpectedChar(ch)));
     }
 
     Ok(tokens)
@@ -437,19 +460,19 @@ impl Parser {
         tok
     }
 
-    fn eof_err(&self, msg: &str) -> ProtoParseError {
+    fn eof_err(&self, kind: ProtoParseErrorKind) -> ProtoParseError {
         if let Some(tok) = self.tokens.last() {
-            ProtoParseError::new(tok.line, tok.column, msg)
+            ProtoParseError::new(tok.line, tok.column, kind)
         } else {
-            ProtoParseError::new(1, 1, msg)
+            ProtoParseError::new(1, 1, kind)
         }
     }
 
-    fn err_here(&self, msg: impl Into<String>) -> ProtoParseError {
+    fn err_here(&self, kind: ProtoParseErrorKind) -> ProtoParseError {
         if let Some(tok) = self.peek() {
-            ProtoParseError::new(tok.line, tok.column, msg)
+            ProtoParseError::new(tok.line, tok.column, kind)
         } else {
-            self.eof_err(&msg.into())
+            self.eof_err(kind)
         }
     }
 
@@ -474,7 +497,7 @@ impl Parser {
         if self.eat_symbol(expected) {
             Ok(())
         } else {
-            Err(self.err_here(format!("Expected '{expected}'")))
+            Err(self.err_here(ProtoParseErrorKind::ExpectedSymbol(expected)))
         }
     }
 
@@ -483,16 +506,16 @@ impl Parser {
             Some(Token {
                 kind: TokenKind::Ident(id), ..
             }) => Ok(id),
-            Some(tok) => Err(ProtoParseError::new(tok.line, tok.column, "Expected identifier")),
-            None => Err(self.eof_err("Expected identifier")),
+            Some(tok) => Err(ProtoParseError::new(tok.line, tok.column, ProtoParseErrorKind::ExpectedIdentifier)),
+            None => Err(self.eof_err(ProtoParseErrorKind::ExpectedIdentifier)),
         }
     }
 
     fn expect_string(&mut self) -> Result<String, ProtoParseError> {
         match self.next() {
             Some(Token { kind: TokenKind::Str(s), .. }) => Ok(s),
-            Some(tok) => Err(ProtoParseError::new(tok.line, tok.column, "Expected string literal")),
-            None => Err(self.eof_err("Expected string literal")),
+            Some(tok) => Err(ProtoParseError::new(tok.line, tok.column, ProtoParseErrorKind::ExpectedStringLiteral)),
+            None => Err(self.eof_err(ProtoParseErrorKind::ExpectedStringLiteral)),
         }
     }
 
@@ -515,27 +538,30 @@ impl Parser {
             let _ = self.eat_symbol('+');
         }
         let Some(tok) = self.next() else {
-            return Err(self.eof_err("Expected integer literal"));
+            return Err(self.eof_err(ProtoParseErrorKind::ExpectedIntegerLiteral));
         };
         let TokenKind::Number(raw) = tok.kind else {
-            return Err(ProtoParseError::new(tok.line, tok.column, "Expected integer literal"));
+            return Err(ProtoParseError::new(tok.line, tok.column, ProtoParseErrorKind::ExpectedIntegerLiteral));
         };
-        parse_proto_i32(&raw, neg).ok_or_else(|| ProtoParseError::new(tok.line, tok.column, format!("Invalid 32-bit integer '{raw}'")))
+        parse_proto_i32(&raw, neg).ok_or_else(|| ProtoParseError::new(tok.line, tok.column, ProtoParseErrorKind::InvalidI32(raw)))
     }
 
     fn parse_u32_field_number(&mut self) -> Result<u32, ProtoParseError> {
         let Some(tok) = self.next() else {
-            return Err(self.eof_err("Expected field number"));
+            return Err(self.eof_err(ProtoParseErrorKind::ExpectedFieldNumber));
         };
         let TokenKind::Number(raw) = tok.kind else {
-            return Err(ProtoParseError::new(tok.line, tok.column, "Expected field number"));
+            return Err(ProtoParseError::new(tok.line, tok.column, ProtoParseErrorKind::ExpectedFieldNumber));
         };
-        let val = parse_proto_u64(&raw).ok_or_else(|| ProtoParseError::new(tok.line, tok.column, format!("Invalid field number '{raw}'")))?;
+        let val = parse_proto_u64(&raw).ok_or_else(|| ProtoParseError::new(tok.line, tok.column, ProtoParseErrorKind::InvalidFieldNumber(raw)))?;
         if val == 0 || val > super::wire::MAX_FIELD_NUMBER as u64 {
             return Err(ProtoParseError::new(
                 tok.line,
                 tok.column,
-                format!("Field number {val} out of range (1..={})", super::wire::MAX_FIELD_NUMBER),
+                ProtoParseErrorKind::FieldNumberOutOfRange {
+                    value: val,
+                    max: super::wire::MAX_FIELD_NUMBER,
+                },
             ));
         }
         Ok(val as u32)
@@ -559,7 +585,7 @@ impl Parser {
                 _ => {}
             }
         }
-        Err(self.eof_err("Expected ';'"))
+        Err(self.eof_err(ProtoParseErrorKind::ExpectedSemicolon))
     }
 
     fn skip_brace_block(&mut self) -> Result<(), ProtoParseError> {
@@ -577,7 +603,7 @@ impl Parser {
                 _ => {}
             }
         }
-        Err(self.eof_err("Unterminated '{ ... }' block"))
+        Err(self.eof_err(ProtoParseErrorKind::UnterminatedBraceBlock))
     }
 
     fn parse_field_options_for_packed(&mut self) -> Result<Option<bool>, ProtoParseError> {
@@ -619,7 +645,7 @@ impl Parser {
                 _ => {}
             }
         }
-        Err(self.eof_err("Unterminated '[' field options"))
+        Err(self.eof_err(ProtoParseErrorKind::UnterminatedFieldOptions))
     }
 
     fn parse_file(&mut self) -> Result<ParsedProtoFile, ProtoParseError> {
@@ -699,7 +725,7 @@ impl Parser {
                     items.push(ProtoItem::Extend(self.parse_extend()?));
                 }
                 _ => {
-                    return Err(self.err_here("Unexpected top-level declaration in .proto file"));
+                    return Err(self.err_here(ProtoParseErrorKind::UnexpectedTopLevelDeclaration));
                 }
             }
         }
@@ -757,7 +783,7 @@ impl Parser {
             }
         }
 
-        Err(self.eof_err("Unterminated message block"))
+        Err(self.eof_err(ProtoParseErrorKind::UnterminatedMessageBlock))
     }
 
     fn is_block_keyword_ahead(&self) -> bool {
@@ -840,7 +866,7 @@ impl Parser {
                 },
             }
         }
-        Err(self.eof_err("Unterminated oneof block"))
+        Err(self.eof_err(ProtoParseErrorKind::UnterminatedOneofBlock))
     }
 
     fn parse_extend(&mut self) -> Result<ProtoAstExtend, ProtoParseError> {
@@ -864,7 +890,7 @@ impl Parser {
                 },
             }
         }
-        Err(self.eof_err("Unterminated extend block"))
+        Err(self.eof_err(ProtoParseErrorKind::UnterminatedExtendBlock))
     }
 
     fn parse_enum(&mut self) -> Result<ProtoAstEnum, ProtoParseError> {
@@ -910,12 +936,12 @@ impl Parser {
                     values.push((val_name, number));
                 }
                 _ => {
-                    return Err(self.err_here("Expected enum value or option"));
+                    return Err(self.err_here(ProtoParseErrorKind::ExpectedEnumValueOrOption));
                 }
             }
         }
 
-        Err(self.eof_err("Unterminated enum block"))
+        Err(self.eof_err(ProtoParseErrorKind::UnterminatedEnumBlock))
     }
 
     fn parse_field_or_group(&mut self, allow_group: bool) -> Result<FieldOrGroup, ProtoParseError> {
@@ -1047,7 +1073,7 @@ impl Parser {
             }
         }
 
-        Err(self.eof_err("Unterminated group block"))
+        Err(self.eof_err(ProtoParseErrorKind::UnterminatedGroupBlock))
     }
 }
 

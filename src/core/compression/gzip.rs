@@ -560,7 +560,10 @@ pub fn decompress_gzip_at_cancellable(
             if actual_crc16 != expected_crc16 {
                 return Err(CompressionError::DecompressionFailed {
                     algorithm: CompressionAlgorithm::Gzip,
-                    message: format!("gzip header CRC-16 mismatch: expected 0x{expected_crc16:04X}, got 0x{actual_crc16:04X}"),
+                    detail: super::CompressionFailureDetail::GzipHeaderCrc16Mismatch {
+                        expected: expected_crc16,
+                        actual: actual_crc16,
+                    },
                 });
             }
             pos = hcrc_end;
@@ -593,7 +596,10 @@ pub fn decompress_gzip_at_cancellable(
         if actual_crc32 != expected_crc32 {
             return Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Gzip,
-                message: format!("gzip CRC-32 mismatch: expected 0x{expected_crc32:08X}, got 0x{actual_crc32:08X}"),
+                detail: super::CompressionFailureDetail::GzipCrc32Mismatch {
+                    expected: expected_crc32,
+                    actual: actual_crc32,
+                },
             });
         }
 
@@ -607,7 +613,10 @@ pub fn decompress_gzip_at_cancellable(
         if actual_isize != expected_isize {
             return Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Gzip,
-                message: format!("gzip ISIZE mismatch: expected {expected_isize}, got {actual_isize}"),
+                detail: super::CompressionFailureDetail::GzipIsizeMismatch {
+                    expected: expected_isize,
+                    actual: actual_isize,
+                },
             });
         }
 

@@ -41,7 +41,7 @@ pub(crate) fn decompress_raw_deflate_stream_into(
             .decompress(&slice[in_pos..], &mut scratch, FlushDecompress::None)
             .map_err(|err| CompressionError::DecompressionFailed {
                 algorithm,
-                message: err.to_string(),
+                detail: super::CompressionFailureDetail::Backend(err.to_string()),
             })?;
         let consumed = (decompress.total_in() - before_in) as usize;
         let produced = (decompress.total_out() - before_out) as usize;
@@ -63,7 +63,7 @@ pub(crate) fn decompress_raw_deflate_stream_into(
             Status::StreamEnd => {
                 let total_in = usize::try_from(decompress.total_in()).map_err(|_| CompressionError::DecompressionFailed {
                     algorithm,
-                    message: "compressed stream length overflow".to_string(),
+                    detail: super::CompressionFailureDetail::StreamLengthOverflow,
                 })?;
                 return Ok(total_in);
             }

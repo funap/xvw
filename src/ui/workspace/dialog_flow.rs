@@ -17,7 +17,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select a file".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_file").into_owned().into()),
         });
 
         let view = cx.entity();
@@ -112,9 +112,13 @@ impl Workspace {
                             .ok();
                     }
                     Err(e) => {
+                        let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                         eprintln!("Failed to open file: {:?}", e);
                         let _ = window.update(|window, cx| {
-                            window.push_notification(notification::error(format!("Failed to open file: {e}")), cx);
+                            window.push_notification(
+                                notification::error(rust_i18n::t!("workspace.notify_failed_open_file", detail = detail).into_owned()),
+                                cx,
+                            );
                         });
                     }
                 }
@@ -174,15 +178,23 @@ impl Workspace {
                         });
                     }
                     (Err(e), _) => {
+                        let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                         eprintln!("Failed to open left diff file: {:?}", e);
                         let _ = window.update(|window, cx| {
-                            window.push_notification(notification::error(format!("Failed to open diff file: {e}")), cx);
+                            window.push_notification(
+                                notification::error(rust_i18n::t!("workspace.notify_failed_open_diff", detail = detail).into_owned()),
+                                cx,
+                            );
                         });
                     }
                     (_, Err(e)) => {
+                        let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                         eprintln!("Failed to open right diff file: {:?}", e);
                         let _ = window.update(|window, cx| {
-                            window.push_notification(notification::error(format!("Failed to open diff file: {e}")), cx);
+                            window.push_notification(
+                                notification::error(rust_i18n::t!("workspace.notify_failed_open_diff", detail = detail).into_owned()),
+                                cx,
+                            );
                         });
                     }
                 }
@@ -256,7 +268,7 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Select second file to compare with".into()),
+                prompt: Some(rust_i18n::t!("workspace.prompt_select_second_compare").into_owned().into()),
             });
 
             let view = cx.entity();
@@ -341,11 +353,18 @@ impl Workspace {
                                 let doc_path = ed.document.read().ok().map(|d| d.path().to_path_buf());
                                 match crate::service::BookmarkService::export_to_file(&path, &items, doc_path.as_deref()) {
                                     Ok(()) => {
-                                        window.push_notification(notification::info(format!("Exported {} bookmark(s)", items.len())), cx);
+                                        window.push_notification(
+                                            notification::info(rust_i18n::t!("workspace.notify_exported_bookmarks", count = items.len()).into_owned()),
+                                            cx,
+                                        );
                                     }
                                     Err(e) => {
-                                        eprintln!("Failed to export bookmarks: {}", e);
-                                        window.push_notification(notification::error(format!("Failed to export bookmarks: {e}")), cx);
+                                        let detail = crate::ui::i18n::errors::format_bookmark_service_error(&e);
+                                        eprintln!("Failed to export bookmarks: {}", detail);
+                                        window.push_notification(
+                                            notification::error(rust_i18n::t!("workspace.notify_failed_export_bookmarks", detail = detail).into_owned()),
+                                            cx,
+                                        );
                                     }
                                 }
                             }
@@ -362,7 +381,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select bookmarks YAML file to import".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_bookmarks_import").into_owned().into()),
         });
 
         let view = cx.entity().clone();
@@ -380,11 +399,18 @@ impl Workspace {
                                             ed.bookmarks_mut().import_items(items);
                                             cx.notify();
                                         });
-                                        window.push_notification(notification::info(format!("Imported {count} bookmark(s)")), cx);
+                                        window.push_notification(
+                                            notification::info(rust_i18n::t!("workspace.notify_imported_bookmarks", count = count).into_owned()),
+                                            cx,
+                                        );
                                     }
                                     Err(e) => {
-                                        eprintln!("Failed to import bookmarks: {}", e);
-                                        window.push_notification(notification::error(format!("Failed to import bookmarks: {e}")), cx);
+                                        let detail = crate::ui::i18n::errors::format_bookmark_service_error(&e);
+                                        eprintln!("Failed to import bookmarks: {}", detail);
+                                        window.push_notification(
+                                            notification::error(rust_i18n::t!("workspace.notify_failed_import_bookmarks", detail = detail).into_owned()),
+                                            cx,
+                                        );
                                     }
                                 }
                                 if let Some(ref p) = doc_path {
@@ -425,19 +451,29 @@ impl Workspace {
                                     this.record_recent_file(canonical_path, Some(opened.detected_format), cx);
                                 }
                                 this.open_editor_view(opened.document, window, cx);
-                                let gap_msg = if opened.address_gaps_count > 0 {
-                                    format!(" ({} segments with address gaps)", opened.address_gaps_count)
+                                let format_label = crate::ui::i18n::labels::opened_document_format_label(opened.format);
+                                let message = if opened.address_gaps_count > 0 {
+                                    rust_i18n::t!(
+                                        "workspace.notify_imported_format_with_gaps",
+                                        format = format_label,
+                                        segments = opened.address_gaps_count
+                                    )
+                                    .into_owned()
                                 } else {
-                                    String::new()
+                                    rust_i18n::t!("workspace.notify_imported_format", format = format_label).into_owned()
                                 };
-                                window.push_notification(notification::info(format!("Imported {} successfully{gap_msg}", opened.format_label)), cx);
+                                window.push_notification(notification::info(message), cx);
                             });
                         })
                         .ok();
                 }
                 Err(e) => {
+                    let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to import file: {e}")), cx);
+                        window.push_notification(
+                            notification::error(rust_i18n::t!("workspace.notify_failed_import_file", detail = detail).into_owned()),
+                            cx,
+                        );
                     });
                 }
             }
@@ -450,7 +486,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select Motorola S-Record or Intel HEX file to import".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_hex_mot").into_owned().into()),
         });
 
         let view = cx.entity().clone();
@@ -473,7 +509,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select Base64 file to import".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_base64").into_owned().into()),
         });
 
         let view = cx.entity().clone();
@@ -493,7 +529,7 @@ impl Workspace {
 
     fn export_active_document_with_format(
         &mut self,
-        format_label: &'static str,
+        format_label: String,
         default_ext: &'static str,
         export_fn: fn(&[u8], &crate::core::address_map::AddressMap) -> Vec<u8>,
         window: &mut Window,
@@ -548,20 +584,18 @@ impl Workspace {
 
             match task.await {
                 Ok(()) => {
+                    let file_fallback = rust_i18n::t!("common.file").into_owned();
+                    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&file_fallback);
+                    let message = rust_i18n::t!("workspace.notify_exported_format", format = format_label, file = file_name).into_owned();
                     let _ = window.update(|window, cx| {
-                        window.push_notification(
-                            notification::info(format!(
-                                "Exported {} to {} successfully",
-                                format_label,
-                                path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-                            )),
-                            cx,
-                        );
+                        window.push_notification(notification::info(message), cx);
                     });
                 }
                 Err(e) => {
+                    let detail = crate::ui::i18n::errors::format_document_service_error(&e);
+                    let message = rust_i18n::t!("workspace.notify_failed_export_format", format = format_label, detail = detail).into_owned();
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to export {}: {}", format_label, e)), cx);
+                        window.push_notification(notification::error(message), cx);
                     });
                 }
             }
@@ -571,7 +605,7 @@ impl Workspace {
 
     pub(crate) fn on_action_export_base64(&mut self, _: &crate::actions::ExportBase64, window: &mut Window, cx: &mut Context<Self>) {
         self.export_active_document_with_format(
-            "Base64",
+            rust_i18n::t!("formats.base64").into_owned(),
             "b64",
             |data, map| crate::core::format::export_base64(data, map).into_bytes(),
             window,
@@ -581,7 +615,7 @@ impl Workspace {
 
     pub(crate) fn on_action_export_motorola_srec(&mut self, _: &crate::actions::ExportMotorolaSrec, window: &mut Window, cx: &mut Context<Self>) {
         self.export_active_document_with_format(
-            "Motorola S-Record",
+            rust_i18n::t!("formats.motorola_srec").into_owned(),
             "mot",
             |data, map| crate::core::format::export_motorola_srec(data, map).into_bytes(),
             window,
@@ -591,7 +625,7 @@ impl Workspace {
 
     pub(crate) fn on_action_export_intel_hex(&mut self, _: &crate::actions::ExportIntelHex, window: &mut Window, cx: &mut Context<Self>) {
         self.export_active_document_with_format(
-            "Intel HEX",
+            rust_i18n::t!("formats.intel_hex").into_owned(),
             "hex",
             |data, map| crate::core::format::export_intel_hex(data, map).into_bytes(),
             window,
@@ -601,7 +635,7 @@ impl Workspace {
 
     pub(crate) fn on_action_export_raw_binary(&mut self, _: &crate::actions::ExportRawBinary, window: &mut Window, cx: &mut Context<Self>) {
         self.export_active_document_with_format(
-            "Raw Binary",
+            rust_i18n::t!("formats.binary").into_owned(),
             "bin",
             |data, map| crate::core::format::export_raw_binary(data, map, 0x00),
             window,
@@ -661,12 +695,15 @@ impl Workspace {
                             let file_name = res.output_path.file_name().and_then(|n| n.to_str()).unwrap_or("report.html").to_string();
                             let rows_str = crate::core::format::format_with_commas(res.summary.exported_rows);
                             let msg = if res.summary.truncated {
-                                format!(
-                                    "Exported Diff HTML to {file_name} ({rows_str} rows; truncated at row cap, {} chunk(s) omitted)",
-                                    crate::core::format::format_with_commas(res.summary.omitted_diff_chunks)
+                                rust_i18n::t!(
+                                    "workspace.notify_exported_diff_html_truncated",
+                                    file = file_name,
+                                    rows = rows_str,
+                                    omitted = crate::core::format::format_with_commas(res.summary.omitted_diff_chunks)
                                 )
+                                .into_owned()
                             } else {
-                                format!("Exported Diff HTML to {file_name} ({rows_str} rows)")
+                                rust_i18n::t!("workspace.notify_exported_diff_html", file = file_name, rows = rows_str).into_owned()
                             };
 
                             if open_after {
@@ -678,8 +715,12 @@ impl Workspace {
                             });
                         }
                         Err(e) => {
+                            let detail = crate::ui::i18n::errors::format_diff_service_error(&e);
                             let _ = window.update(|window, cx| {
-                                window.push_notification(notification::error(format!("Failed to export Diff HTML: {e}")), cx);
+                                window.push_notification(
+                                    notification::error(rust_i18n::t!("workspace.notify_failed_export_diff_html", detail = detail).into_owned()),
+                                    cx,
+                                );
                             });
                         }
                     }
@@ -698,7 +739,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select a Kaitai Struct definition (.ksy, .yaml)".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_ksy").into_owned().into()),
         });
 
         let view = cx.entity().clone();
@@ -768,13 +809,19 @@ impl Workspace {
                 LoadKsyResult::ParseErr(e) => {
                     eprintln!("Failed to parse KSY definition: {}", e);
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to parse structure definition: {e}")), cx);
+                        window.push_notification(
+                            notification::error(rust_i18n::t!("workspace.notify_failed_parse_ksy", detail = e).into_owned()),
+                            cx,
+                        );
                     });
                 }
                 LoadKsyResult::ReadErr(failed_path, e) => {
                     eprintln!("Failed to read KSY file at {:?}: {}", failed_path, e);
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to read structure file: {e}")), cx);
+                        window.push_notification(
+                            notification::error(rust_i18n::t!("workspace.notify_failed_read_ksy", detail = e).into_owned()),
+                            cx,
+                        );
                     });
                 }
             }
@@ -814,7 +861,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select a Protocol Buffers definition (.proto)".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_proto").into_owned().into()),
         });
 
         let view = cx.entity().clone();
@@ -854,8 +901,12 @@ impl Workspace {
                         .ok();
                 }
                 Err(err) => {
+                    let detail = crate::ui::i18n::errors::format_proto_load_error(&err);
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::error(format!("Failed to load .proto schema: {err}")), cx);
+                        window.push_notification(
+                            notification::error(rust_i18n::t!("workspace.notify_failed_load_proto", detail = detail).into_owned()),
+                            cx,
+                        );
                     });
                 }
             }
@@ -887,7 +938,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Select a folder".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_folder").into_owned().into()),
         });
 
         let left_panel = self.left_panel.clone();
@@ -936,10 +987,7 @@ impl Workspace {
             )
         };
         if is_read_only {
-            window.push_notification(
-                notification::warning("Cannot save: document is in read-only mode. Toggle read-only mode or use Save As."),
-                cx,
-            );
+            window.push_notification(notification::warning(rust_i18n::t!("workspace.notify_cannot_save_read_only").into_owned()), cx);
             return;
         }
         if !path.exists() {
@@ -957,13 +1005,23 @@ impl Workspace {
                     match result {
                         Ok(()) => {
                             let _ = service.finalize_save_state(&document, state_id, cx);
-                            let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-                            window.push_notification(notification::info(format!("Saved {}", file_name)), cx);
+                            let file_name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| rust_i18n::t!("common.document").into_owned());
+                            window.push_notification(
+                                notification::info(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
+                                cx,
+                            );
                             editor.update(cx, |_, cx| cx.notify());
                         }
                         Err(error) => {
-                            eprintln!("Failed to save document: {error}");
-                            window.push_notification(notification::error(format!("Failed to save document: {error}")), cx);
+                            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+                            eprintln!("Failed to save document: {detail}");
+                            window.push_notification(
+                                notification::error(rust_i18n::t!("workspace.notify_failed_save_document", detail = detail).into_owned()),
+                                cx,
+                            );
                         }
                     }
                     cx.notify();
@@ -1000,7 +1058,7 @@ impl Workspace {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "document".to_string());
+                .unwrap_or_else(|| rust_i18n::t!("common.document").into_owned());
             (document.clone(), document_read.is_read_only(), document_read.is_dirty(), title)
         };
 
@@ -1014,11 +1072,15 @@ impl Workspace {
             return;
         }
 
+        let title_str = rust_i18n::t!("workspace.prompt_unsaved_title").into_owned();
+        let detail_str = rust_i18n::t!("workspace.prompt_save_before_read_only").into_owned();
+        let save_btn = rust_i18n::t!("workspace.prompt_save_and_read_only").into_owned();
+        let cancel_btn = rust_i18n::t!("common.cancel").into_owned();
         let prompt = window.prompt(
             PromptLevel::Warning,
-            "Unsaved Changes",
-            Some("Save changes before switching this file to read-only?"),
-            &["Save and Make Read-only", "Cancel"],
+            &title_str,
+            Some(&detail_str),
+            &[save_btn.as_str(), cancel_btn.as_str()],
             cx,
         );
         let workspace = cx.entity();
@@ -1124,16 +1186,26 @@ impl Workspace {
                     match result {
                         Ok(()) => {
                             service.finalize_save_as_state(&document, path.clone(), state_id, cx);
-                            let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-                            window.push_notification(notification::info(format!("Saved {file_name}")), cx);
+                            let file_name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| rust_i18n::t!("common.document").into_owned());
+                            window.push_notification(
+                                notification::info(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
+                                cx,
+                            );
                             for group in this.pane_tree.read(cx).all_groups() {
                                 group.update(cx, |_, cx| cx.notify());
                             }
                             editor.update(cx, |_, cx| cx.notify());
                         }
                         Err(error) => {
-                            eprintln!("Failed to save document as: {error}");
-                            window.push_notification(notification::error(format!("Failed to save document: {error}")), cx);
+                            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+                            eprintln!("Failed to save document as: {detail}");
+                            window.push_notification(
+                                notification::error(rust_i18n::t!("workspace.notify_failed_save_document", detail = detail).into_owned()),
+                                cx,
+                            );
                         }
                     }
                     cx.notify();
@@ -1201,8 +1273,10 @@ impl Workspace {
 
         let first_title = dirty_docs.first().map(|(_, title)| title.as_str());
         let (detail, buttons) = format_unsaved_changes_prompt(dirty_docs.len(), first_title);
+        let button_refs: Vec<&str> = buttons.iter().map(String::as_str).collect();
+        let title_str = rust_i18n::t!("workspace.prompt_unsaved_title").into_owned();
 
-        let prompt = window.prompt(PromptLevel::Warning, "Unsaved Changes", Some(&detail), buttons, cx);
+        let prompt = window.prompt(PromptLevel::Warning, &title_str, Some(&detail), &button_refs, cx);
 
         let workspace = cx.entity().clone();
         let service = AppState::global(cx).document_service.clone();
@@ -1245,7 +1319,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open Scratchpad".into()),
+            prompt: Some(rust_i18n::t!("workspace.prompt_open_scratchpad").into_owned().into()),
         });
 
         let view = cx.entity();
@@ -1286,13 +1360,19 @@ impl Workspace {
                 if let Err(e) = std::fs::write(&dest_path, &content) {
                     window
                         .update(|window, cx| {
-                            window.push_notification(notification::error(format!("Failed to export scratchpad: {e}")), cx);
+                            window.push_notification(
+                                notification::error(rust_i18n::t!("workspace.notify_failed_export_scratchpad", detail = e).into_owned()),
+                                cx,
+                            );
                         })
                         .ok();
                 } else {
                     window
                         .update(|window, cx| {
-                            window.push_notification(notification::info(format!("Exported scratchpad to {}", dest_path.display())), cx);
+                            window.push_notification(
+                                notification::info(rust_i18n::t!("workspace.notify_exported_scratchpad", path = dest_path.display()).into_owned()),
+                                cx,
+                            );
                         })
                         .ok();
                 }
@@ -1309,13 +1389,15 @@ impl Workspace {
         let file_path = scratchpad.read(cx).file_path().to_path_buf();
         let title = scratchpad.read(cx).title_str().to_string();
 
+        let prompt_title = rust_i18n::t!("workspace.prompt_delete_scratchpad_title").into_owned();
+        let prompt_detail = rust_i18n::t!("workspace.prompt_delete_scratchpad_detail", title = title).into_owned();
+        let delete_btn = rust_i18n::t!("common.delete").into_owned();
+        let cancel_btn = rust_i18n::t!("common.cancel").into_owned();
         let prompt = window.prompt(
             PromptLevel::Warning,
-            "Delete Scratchpad",
-            Some(&format!(
-                "Are you sure you want to delete \"{title}\"? This will permanently delete the file from disk."
-            )),
-            &["Delete", "Cancel"],
+            &prompt_title,
+            Some(&prompt_detail),
+            &[delete_btn.as_str(), cancel_btn.as_str()],
             cx,
         );
 
@@ -1330,9 +1412,13 @@ impl Workspace {
 
             // Perform deletion
             if let Err(error) = crate::service::ScratchService::delete_scratch(&file_path) {
-                eprintln!("Failed to delete scratchpad {}: {error}", file_path.display());
+                let detail = crate::ui::i18n::errors::format_scratch_service_error(&error);
+                eprintln!("Failed to delete scratchpad {}: {detail}", file_path.display());
                 let _ = window.update(|window, cx| {
-                    window.push_notification(notification::error(format!("Failed to delete scratchpad \"{title}\": {error}")), cx);
+                    window.push_notification(
+                        notification::error(rust_i18n::t!("workspace.notify_failed_delete_scratchpad", title = title, detail = detail).into_owned()),
+                        cx,
+                    );
                 });
                 return;
             }
@@ -1368,7 +1454,10 @@ impl Workspace {
                         }
                         this.sync_active_editor(window, cx);
                         crate::ui::menus::update_application_menus(cx);
-                        window.push_notification(notification::info(format!("Deleted scratchpad \"{title}\"")), cx);
+                        window.push_notification(
+                            notification::info(rust_i18n::t!("workspace.notify_deleted_scratchpad", title = title).into_owned()),
+                            cx,
+                        );
                         cx.notify();
                     });
                 })
@@ -1418,9 +1507,13 @@ async fn save_single_dirty_document(
             return Err(());
         };
         if let Err(error) = save_task.await {
-            eprintln!("Failed to save document before closing: {error}");
+            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+            eprintln!("Failed to save document before closing: {detail}");
             let _ = window.update(|window, cx| {
-                window.push_notification(notification::error(format!("Failed to save {title}: {error}")), cx);
+                window.push_notification(
+                    notification::error(rust_i18n::t!("workspace.notify_failed_save_named", title = title, detail = detail).into_owned()),
+                    cx,
+                );
             });
             return Err(());
         }
@@ -1433,9 +1526,13 @@ async fn save_single_dirty_document(
             return Err(());
         };
         if let Err(error) = save_task.await {
-            eprintln!("Failed to save document before closing: {error}");
+            let detail = crate::ui::i18n::errors::format_document_service_error(&error);
+            eprintln!("Failed to save document before closing: {detail}");
             let _ = window.update(|window, cx| {
-                window.push_notification(notification::error(format!("Failed to save {title}: {error}")), cx);
+                window.push_notification(
+                    notification::error(rust_i18n::t!("workspace.notify_failed_save_named", title = title, detail = detail).into_owned()),
+                    cx,
+                );
             });
             return Err(());
         }
@@ -1448,14 +1545,26 @@ async fn save_single_dirty_document(
     Ok(())
 }
 
-pub(crate) fn format_unsaved_changes_prompt(dirty_count: usize, first_title: Option<&str>) -> (String, &'static [&'static str]) {
+pub(crate) fn format_unsaved_changes_prompt(dirty_count: usize, first_title: Option<&str>) -> (String, Vec<String>) {
     if dirty_count <= 1 {
-        let title = first_title.unwrap_or("document");
-        (format!("Save changes to {title} before closing?"), &["Save", "Don't Save", "Cancel"])
+        let fallback = rust_i18n::t!("common.document").into_owned();
+        let title = first_title.unwrap_or(&fallback);
+        (
+            rust_i18n::t!("workspace.prompt_save_before_closing_one", title = title).into_owned(),
+            vec![
+                rust_i18n::t!("common.save").into_owned(),
+                rust_i18n::t!("common.dont_save").into_owned(),
+                rust_i18n::t!("common.cancel").into_owned(),
+            ],
+        )
     } else {
         (
-            format!("You have {dirty_count} files with unsaved changes. Save changes before closing?"),
-            &["Save All", "Don't Save", "Cancel"],
+            rust_i18n::t!("workspace.prompt_save_before_closing_many", count = dirty_count).into_owned(),
+            vec![
+                rust_i18n::t!("common.save_all").into_owned(),
+                rust_i18n::t!("common.dont_save").into_owned(),
+                rust_i18n::t!("common.cancel").into_owned(),
+            ],
         )
     }
 }

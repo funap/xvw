@@ -41,3 +41,4 @@ pub mod visual_map;
 // Visual theme & appearance
 pub mod appearance;
 pub mod color;
+pub mod language;

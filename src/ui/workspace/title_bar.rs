@@ -122,7 +122,7 @@ impl Render for AppTitleBar {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(Icon::new(IconName::PenOff).size(px(10.0)).text_color(theme.muted_foreground))
-                            .child("Read-only"),
+                            .child(rust_i18n::t!("common.read_only").into_owned()),
                     )
                 })
                 .into_any_element(),
@@ -151,13 +151,10 @@ impl Render for AppTitleBar {
                 .into_any_element()
         };
 
-        let left_panel_tooltip = if is_macos { "Toggle Left Panel (⌘B)" } else { "Toggle Left Panel (Ctrl+B)" };
-        let right_panel_tooltip = if is_macos {
-            "Toggle Scratchpad (⌥⌘B)"
-        } else {
-            "Toggle Scratchpad (Alt+Ctrl+B)"
-        };
-        let settings_tooltip = if is_macos { "Settings (⌘,)" } else { "Settings (Ctrl+,)" };
+        let left_panel_tooltip = rust_i18n::t!("title_bar.toggle_left_panel_tooltip", shortcut = if is_macos { "⌘B" } else { "Ctrl+B" }).into_owned();
+        let right_panel_tooltip = rust_i18n::t!("title_bar.toggle_scratchpad_tooltip", shortcut = if is_macos { "⌥⌘B" } else { "Alt+Ctrl+B" }).into_owned();
+        let settings_tooltip = rust_i18n::t!("title_bar.settings_tooltip", shortcut = if is_macos { "⌘," } else { "Ctrl+," }).into_owned();
+        let about_tooltip = rust_i18n::t!("title_bar.about_tooltip").into_owned();
 
         TitleBar::new().child(left_and_center).child(
             div()
@@ -222,7 +219,7 @@ impl Render for AppTitleBar {
                         .small()
                         .ghost()
                         .icon(IconName::Info)
-                        .tooltip("About XVW")
+                        .tooltip(about_tooltip)
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             // Stop propagation to avoid dragging the window.
                             window.prevent_default();
@@ -239,6 +236,7 @@ impl Render for AppTitleBar {
 pub struct AppMenuBar {
     menus: Vec<Entity<AppMenu>>,
     selected_ix: Option<usize>,
+    _language_subscription: Subscription,
 }
 
 impl AppMenuBar {
@@ -248,9 +246,23 @@ impl AppMenuBar {
             let menus = crate::ui::menus::application_menus()
                 .iter()
                 .enumerate()
-                .map(|(ix, menu_def)| AppMenu::new(ix, menu_def.name.into(), workspace.clone(), menu_bar.clone(), window, cx))
+                .map(|(ix, menu_def)| AppMenu::new(ix, menu_def.name.clone(), workspace.clone(), menu_bar.clone(), window, cx))
                 .collect();
-            Self { menus, selected_ix: None }
+            let _language_subscription = cx.observe_global::<crate::core::language::Language>(|this: &mut Self, cx| {
+                let updated_menus = crate::ui::menus::application_menus();
+                for (menu_entity, menu_def) in this.menus.iter().zip(updated_menus.iter()) {
+                    let name = menu_def.name.clone();
+                    menu_entity.update(cx, |menu, cx| {
+                        menu.set_name(name, cx);
+                    });
+                }
+                cx.notify();
+            });
+            Self {
+                menus,
+                selected_ix: None,
+                _language_subscription,
+            }
         })
     }
 
@@ -334,6 +346,13 @@ impl AppMenu {
             popup_menu: None,
             _subscription: None,
         })
+    }
+
+    fn set_name(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        self.name = name;
+        self._subscription.take();
+        self.popup_menu.take();
+        cx.notify();
     }
 
     fn query_editor_state(&self, cx: &mut Context<Self>) -> MenuEditorState {

@@ -456,10 +456,10 @@ impl KaitaiInterpreter {
     }
 
     fn record_eof_error(&self, stream: &KaitaiStream) {
-        self.errors.borrow_mut().push(ParseError {
-            message: "EndOfStreamError: unexpected end of stream".to_string(),
-            offset: stream.pos() as usize,
-        });
+        self.errors.borrow_mut().push(ParseError::new(
+            crate::core::structure::types::ParseErrorKind::EndOfStream,
+            stream.pos() as usize,
+        ));
     }
 
     fn update_endian_from_meta(
@@ -488,10 +488,10 @@ impl KaitaiInterpreter {
                 return true;
             }
             if report_undecided {
-                self.errors.borrow_mut().push(ParseError {
-                    message: "UndecidedEndiannessError: no matching case in endianness switch".to_string(),
-                    offset: stream.pos() as usize,
-                });
+                self.errors.borrow_mut().push(ParseError::new(
+                    crate::core::structure::types::ParseErrorKind::UndecidedEndianness,
+                    stream.pos() as usize,
+                ));
                 return false;
             }
         }
@@ -2585,8 +2585,11 @@ impl KaitaiInterpreter {
         if let Some(encoding_str) = attr.encoding.as_ref().or(self.global_encoding.as_ref()) {
             match crate::core::structure::expression::try_decode_bytes(buf, encoding_str) {
                 Ok(s) => s,
-                Err(message) => {
-                    self.errors.borrow_mut().push(ParseError { message, offset });
+                Err(unknown_encoding) => {
+                    self.errors.borrow_mut().push(ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::UnknownEncoding(unknown_encoding),
+                        offset,
+                    ));
                     String::from_utf8_lossy(buf).into_owned()
                 }
             }
@@ -2708,10 +2711,10 @@ impl KaitaiInterpreter {
             return None;
         }
         if self.recursion_depth >= MAX_RECURSION {
-            self.errors.borrow_mut().push(ParseError {
-                message: format!("Maximum recursion depth ({MAX_RECURSION}) exceeded"),
-                offset: stream.pos() as usize,
-            });
+            self.errors.borrow_mut().push(ParseError::new(
+                crate::core::structure::types::ParseErrorKind::MaxRecursionDepth(MAX_RECURSION),
+                stream.pos() as usize,
+            ));
             return None;
         }
 

@@ -21,15 +21,6 @@ impl SequentialWidth {
             Self::U64 => 8,
         }
     }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::U8 => "1 Byte",
-            Self::U16 => "2 Bytes",
-            Self::U32 => "4 Bytes",
-            Self::U64 => "8 Bytes",
-        }
-    }
 }
 
 /// Random generation mode.
@@ -38,15 +29,6 @@ pub enum RandomMode {
     #[default]
     Pseudo,
     Cryptographic,
-}
-
-impl RandomMode {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Pseudo => "Pseudo-random",
-            Self::Cryptographic => "Cryptographic",
-        }
-    }
 }
 
 /// A pattern specification for filling a byte range.
@@ -173,6 +155,33 @@ fn fill_pseudo_random(buf: &mut [u8]) {
     }
 }
 
+/// Structured error code returned when parsing fill pattern or sequential fill inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FillParseError {
+    EmptyHexPattern,
+    InvalidHexChar(char),
+    OddHexDigits(usize),
+    EmptyTextPattern,
+    InvalidHexEscape,
+    EmptyValue,
+    InvalidHexValue,
+    InvalidHexNumber,
+    InvalidBinaryValue,
+    InvalidBinaryNumber,
+    InvalidNumber,
+    EmptyStep,
+    InvalidNegativeHexStep,
+    InvalidNegativeStep,
+}
+
+impl std::fmt::Display for FillParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for FillParseError {}
+
 /// Parses a hex pattern string into a byte vector.
 ///
 /// Supports inputs such as:
@@ -180,10 +189,10 @@ fn fill_pseudo_random(buf: &mut [u8]) {
 /// - `"DEADBEEF"`
 /// - `"0xDE, 0xAD, 0xBE, 0xEF"`
 /// - `"de:ad:be:ef"`
-pub fn parse_pattern_hex(input: &str) -> Result<Vec<u8>, String> {
+pub fn parse_pattern_hex(input: &str) -> Result<Vec<u8>, FillParseError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Hex pattern cannot be empty".to_string());
+        return Err(FillParseError::EmptyHexPattern);
     }
 
     let mut chars = trimmed.chars().peekable();
@@ -200,16 +209,16 @@ pub fn parse_pattern_hex(input: &str) -> Result<Vec<u8>, String> {
         if c.is_ascii_hexdigit() {
             hex_chars.push(c);
         } else {
-            return Err(format!("Invalid hex character '{c}'"));
+            return Err(FillParseError::InvalidHexChar(c));
         }
     }
 
     if hex_chars.is_empty() {
-        return Err("Hex pattern cannot be empty".to_string());
+        return Err(FillParseError::EmptyHexPattern);
     }
 
     if hex_chars.len() % 2 != 0 {
-        return Err(format!("Hex pattern has an odd number of digits ({}); must be complete bytes", hex_chars.len()));
+        return Err(FillParseError::OddHexDigits(hex_chars.len()));
     }
 
     let mut bytes = Vec::with_capacity(hex_chars.len() / 2);
@@ -225,9 +234,9 @@ pub fn parse_pattern_hex(input: &str) -> Result<Vec<u8>, String> {
 /// Parses a text pattern string into a UTF-8 byte vector.
 ///
 /// Unescapes common escape sequences like `\0`, `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, and `\xNN`.
-pub fn parse_pattern_text(input: &str) -> Result<Vec<u8>, String> {
+pub fn parse_pattern_text(input: &str) -> Result<Vec<u8>, FillParseError> {
     if input.is_empty() {
-        return Err("Text pattern cannot be empty".to_string());
+        return Err(FillParseError::EmptyTextPattern);
     }
 
     let mut result = Vec::new();
@@ -244,14 +253,8 @@ pub fn parse_pattern_text(input: &str) -> Result<Vec<u8>, String> {
                 Some('"') => result.push(b'"'),
                 Some('\'') => result.push(b'\''),
                 Some('x') => {
-                    let hi = chars
-                        .next()
-                        .and_then(|c| c.to_digit(16))
-                        .ok_or_else(|| "Invalid \\x escape: expected 2 hex digits".to_string())?;
-                    let lo = chars
-                        .next()
-                        .and_then(|c| c.to_digit(16))
-                        .ok_or_else(|| "Invalid \\x escape: expected 2 hex digits".to_string())?;
+                    let hi = chars.next().and_then(|c| c.to_digit(16)).ok_or(FillParseError::InvalidHexEscape)?;
+                    let lo = chars.next().and_then(|c| c.to_digit(16)).ok_or(FillParseError::InvalidHexEscape)?;
                     result.push(((hi << 4) | lo) as u8);
                 }
                 Some(other) => {
@@ -271,10 +274,10 @@ pub fn parse_pattern_text(input: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Parses an unsigned 64-bit integer supporting decimal, hex (`0x...`), or binary (`0b...`).
-pub fn parse_u64_val(input: &str) -> Result<u64, String> {
+pub fn parse_u64_val(input: &str) -> Result<u64, FillParseError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Value cannot be empty".to_string());
+        return Err(FillParseError::EmptyValue);
     }
 
     let lower = trimmed.to_ascii_lowercase();
@@ -282,38 +285,36 @@ pub fn parse_u64_val(input: &str) -> Result<u64, String> {
     if let Some(hex_str) = lower.strip_prefix("0x") {
         let clean = hex_str.replace('_', "");
         if clean.is_empty() {
-            return Err("Invalid hex value".to_string());
+            return Err(FillParseError::InvalidHexValue);
         }
-        return u64::from_str_radix(&clean, 16).map_err(|_| "Invalid hex number".to_string());
+        return u64::from_str_radix(&clean, 16).map_err(|_| FillParseError::InvalidHexNumber);
     }
 
     if let Some(bin_str) = lower.strip_prefix("0b") {
         let clean = bin_str.replace('_', "");
         if clean.is_empty() {
-            return Err("Invalid binary value".to_string());
+            return Err(FillParseError::InvalidBinaryValue);
         }
-        return u64::from_str_radix(&clean, 2).map_err(|_| "Invalid binary number".to_string());
+        return u64::from_str_radix(&clean, 2).map_err(|_| FillParseError::InvalidBinaryNumber);
     }
 
     let clean = trimmed.replace('_', "");
-    clean
-        .parse::<u64>()
-        .map_err(|_| "Invalid number (decimal, hex 0x..., or bin 0b...)".to_string())
+    clean.parse::<u64>().map_err(|_| FillParseError::InvalidNumber)
 }
 
 /// Parses a step integer which may be positive or negative (e.g. `-1` maps to `u64::MAX`).
-pub fn parse_step_val(input: &str) -> Result<u64, String> {
+pub fn parse_step_val(input: &str) -> Result<u64, FillParseError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Step cannot be empty".to_string());
+        return Err(FillParseError::EmptyStep);
     }
 
     if let Some(stripped) = trimmed.strip_prefix('-') {
         let neg_clean = stripped.trim().replace('_', "");
         let val = if let Some(hex) = neg_clean.to_ascii_lowercase().strip_prefix("0x") {
-            i64::from_str_radix(hex, 16).map_err(|_| "Invalid negative hex step".to_string())?
+            i64::from_str_radix(hex, 16).map_err(|_| FillParseError::InvalidNegativeHexStep)?
         } else {
-            neg_clean.parse::<i64>().map_err(|_| "Invalid negative step".to_string())?
+            neg_clean.parse::<i64>().map_err(|_| FillParseError::InvalidNegativeStep)?
         };
         return Ok((-val) as u64);
     }
@@ -486,10 +487,10 @@ mod tests {
     }
 
     #[test]
-    fn test_sequential_width_label() {
-        assert_eq!(SequentialWidth::U8.label(), "1 Byte");
-        assert_eq!(SequentialWidth::U16.label(), "2 Bytes");
-        assert_eq!(SequentialWidth::U32.label(), "4 Bytes");
-        assert_eq!(SequentialWidth::U64.label(), "8 Bytes");
+    fn test_sequential_width_byte_size() {
+        assert_eq!(SequentialWidth::U8.byte_size(), 1);
+        assert_eq!(SequentialWidth::U16.byte_size(), 2);
+        assert_eq!(SequentialWidth::U32.byte_size(), 4);
+        assert_eq!(SequentialWidth::U64.byte_size(), 8);
     }
 }

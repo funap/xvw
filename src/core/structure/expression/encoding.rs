@@ -102,7 +102,7 @@ pub fn try_decode_bytes(bytes: &[u8], encoding: &str) -> Result<String, String> 
                     Ok(String::from_utf8_lossy(bytes).into_owned())
                 }
             } else {
-                Err(format!("Unknown encoding: {raw}"))
+                Err(raw.to_string())
             }
         }
     }

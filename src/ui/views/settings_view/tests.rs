@@ -9,8 +9,8 @@ use std::rc::Rc;
 #[test]
 fn test_hex_case_dropdown_options() {
     assert_eq!(HexCase::ALL.len(), 2);
-    assert_eq!(HexCase::Lower.label(), "Lowercase (a-f)");
-    assert_eq!(HexCase::Upper.label(), "Uppercase (A-F)");
+    assert!(!crate::ui::i18n::labels::hex_case_label(HexCase::Lower).is_empty());
+    assert!(!crate::ui::i18n::labels::hex_case_label(HexCase::Upper).is_empty());
     assert_eq!(HexCase::default(), HexCase::Lower);
 }
 

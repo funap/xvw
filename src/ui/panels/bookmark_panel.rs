@@ -2,7 +2,9 @@ use crate::core::appearance::Appearance;
 use crate::core::bookmark::{BookmarkColor, BookmarkItem};
 use crate::core::editor::Editor;
 use crate::core::format::{HexCase, format_size_friendly};
+use crate::core::language::Language;
 use crate::ui::color::BookmarkColorExt;
+use crate::ui::i18n::labels::bookmark_color_name;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState};
@@ -10,6 +12,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 
 actions!(
     bookmark_panel,
@@ -97,6 +100,7 @@ pub(crate) fn bookmark_matches_filter(item: &BookmarkItem, formatted_address: &s
     let query_lower = query.to_lowercase();
     item.comment.to_lowercase().contains(&query_lower)
         || item.color.name().to_lowercase().contains(&query_lower)
+        || bookmark_color_name(item.color).to_lowercase().contains(&query_lower)
         || formatted_address.to_lowercase().contains(&query_lower)
 }
 
@@ -120,8 +124,8 @@ impl EventEmitter<BookmarkPanelEvent> for BookmarkPanel {}
 impl BookmarkPanel {
     pub fn new(editor: Option<Entity<Editor>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a comment..."));
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter bookmarks..."));
+        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.bookmark.comment_placeholder").into_owned()));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.bookmark.filter_placeholder").into_owned()));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&comment_input, window, |this, _, event: &input::InputEvent, window, cx| {
@@ -135,6 +139,15 @@ impl BookmarkPanel {
             }
         }));
         subscriptions.push(cx.observe_global::<HexCase>(|_, cx| {
+            cx.notify();
+        }));
+        subscriptions.push(cx.observe_global_in::<Language>(window, |this, window, cx| {
+            this.comment_input.update(cx, |input, cx| {
+                input.set_placeholder(t!("panel.bookmark.comment_placeholder").into_owned(), window, cx);
+            });
+            this.filter_input.update(cx, |input, cx| {
+                input.set_placeholder(t!("panel.bookmark.filter_placeholder").into_owned(), window, cx);
+            });
             cx.notify();
         }));
 
@@ -381,17 +394,15 @@ impl BookmarkPanel {
             return;
         }
 
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            "Clear all bookmarks?",
-            Some(&format!(
-                "Are you sure you want to clear all {} bookmark{} and comments? This action cannot be undone.",
-                count,
-                if count == 1 { "" } else { "s" }
-            )),
-            &["Clear All", "Cancel"],
-            cx,
-        );
+        let title = t!("panel.bookmark.clear_all_title");
+        let detail = if count == 1 {
+            t!("panel.bookmark.clear_all_detail_one", count = count)
+        } else {
+            t!("panel.bookmark.clear_all_detail_other", count = count)
+        };
+        let clear_label = t!("panel.bookmark.clear_all_btn");
+        let cancel_label = t!("common.cancel");
+        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[clear_label.as_ref(), cancel_label.as_ref()], cx);
 
         let editor_entity = editor_entity.clone();
         let doc_path = editor_entity.read(cx).document.read().ok().map(|d| d.path().to_path_buf());
@@ -639,7 +650,7 @@ impl Render for BookmarkPanel {
                     .ghost()
                     .icon(IconName::BookmarkPlus)
                     .with_size(Size::XSmall)
-                    .tooltip("Add bookmark at current selection / cursor")
+                    .tooltip(t!("panel.bookmark.add_tooltip").into_owned())
                     .disabled(!has_editor)
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.add_bookmark_from_selection(cx);
@@ -650,7 +661,7 @@ impl Render for BookmarkPanel {
                     .ghost()
                     .icon(IconName::Import)
                     .with_size(Size::XSmall)
-                    .tooltip("Import bookmarks from YAML file")
+                    .tooltip(t!("panel.bookmark.import_tooltip").into_owned())
                     .disabled(!has_editor)
                     .on_click(cx.listener(|_, _, _window, cx| {
                         cx.emit(BookmarkPanelEvent::Import);
@@ -661,7 +672,7 @@ impl Render for BookmarkPanel {
                     .ghost()
                     .icon(IconName::HardDriveDownload)
                     .with_size(Size::XSmall)
-                    .tooltip("Export bookmarks to YAML file")
+                    .tooltip(t!("panel.bookmark.export_tooltip").into_owned())
                     .disabled(!has_editor || total_count == 0)
                     .on_click(cx.listener(|_, _, _window, cx| {
                         cx.emit(BookmarkPanelEvent::Export);
@@ -672,14 +683,20 @@ impl Render for BookmarkPanel {
                     .ghost()
                     .icon(IconName::Eraser)
                     .with_size(Size::XSmall)
-                    .tooltip("Clear all bookmarks")
+                    .tooltip(t!("panel.bookmark.clear_tooltip").into_owned())
                     .disabled(!has_editor || total_count == 0)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.clear_all_bookmarks(window, cx);
                     })),
             );
 
-        let header = crate::ui::panels::panel_header("BOOKMARKS", is_focused, &theme, badge, Some(actions.into_any_element()));
+        let header = crate::ui::panels::panel_header(
+            t!("panel.bookmark.header").into_owned(),
+            is_focused,
+            &theme,
+            badge,
+            Some(actions.into_any_element()),
+        );
 
         let filter_toolbar = if !has_editor || all_bookmarks.is_empty() {
             None
@@ -697,14 +714,15 @@ impl Render for BookmarkPanel {
                     .map(|ed| ed.read(cx).bookmarks().is_color_hidden(preset_color))
                     .unwrap_or(false);
                 let badge_hsla = preset_color.to_badge_hsla();
+                let color_label = bookmark_color_name(preset_color);
 
                 let chip = Button::new(SharedString::from(format!("filter-bm-{}", preset_color.name())))
                     .ghost()
                     .with_size(Size::XSmall)
                     .tooltip(if is_color_hidden {
-                        format!("Expand {} bookmarks (currently folded)", preset_color.name())
+                        t!("panel.bookmark.expand_color_tooltip", color = color_label).into_owned()
                     } else {
-                        format!("Fold {} bookmarks", preset_color.name())
+                        t!("panel.bookmark.fold_color_tooltip", color = color_label).into_owned()
                     })
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         if let Some(ed) = &this.editor {
@@ -750,9 +768,9 @@ impl Render for BookmarkPanel {
                         .icon(IconName::Bookmark)
                         .with_size(Size::XSmall)
                         .tooltip(if is_hide_unbookmarked {
-                            "Show all file data (currently showing bookmarks only)"
+                            t!("panel.bookmark.show_all_data_tooltip").into_owned()
                         } else {
-                            "Show only bookmarked regions (fold unbookmarked data)"
+                            t!("panel.bookmark.show_only_bookmarked_tooltip").into_owned()
                         })
                         .on_click(cx.listener(|this, _, _window, cx| {
                             if let Some(ed) = &this.editor {
@@ -771,7 +789,7 @@ impl Render for BookmarkPanel {
                         .ghost()
                         .icon(IconName::Eye)
                         .with_size(Size::XSmall)
-                        .tooltip("Expand all bookmarks")
+                        .tooltip(t!("panel.bookmark.expand_all_tooltip").into_owned())
                         .on_click(cx.listener(|this, _, _window, cx| {
                             if let Some(ed) = &this.editor {
                                 ed.update(cx, |editor, cx| {
@@ -788,7 +806,7 @@ impl Render for BookmarkPanel {
                         .ghost()
                         .icon(IconName::EyeOff)
                         .with_size(Size::XSmall)
-                        .tooltip("Fold all bookmarks")
+                        .tooltip(t!("panel.bookmark.fold_all_tooltip").into_owned())
                         .on_click(cx.listener(|this, _, _window, cx| {
                             if let Some(ed) = &this.editor {
                                 ed.update(cx, |editor, cx| {
@@ -828,8 +846,8 @@ impl Render for BookmarkPanel {
         let body = if !has_editor {
             crate::ui::panels::panel_empty_state(
                 IconName::Bookmark,
-                "No Active File",
-                Some("Open a binary file to view and manage bookmarks"),
+                t!("panel.common.no_active_file").into_owned(),
+                Some(t!("panel.bookmark.no_active_file_desc").into_owned()),
                 None,
                 &theme,
             )
@@ -837,8 +855,8 @@ impl Render for BookmarkPanel {
         } else if all_bookmarks.is_empty() {
             crate::ui::panels::panel_empty_state(
                 IconName::Bookmark,
-                "No Bookmarks",
-                Some("Select bytes in hex view and choose a color, or click the add icon above"),
+                t!("panel.bookmark.empty_title").into_owned(),
+                Some(t!("panel.bookmark.empty_desc").into_owned()),
                 None,
                 &theme,
             )
@@ -846,8 +864,8 @@ impl Render for BookmarkPanel {
         } else if visible_bookmarks.is_empty() {
             crate::ui::panels::panel_empty_state(
                 IconName::Search,
-                "No Matching Bookmarks",
-                Some("Try a different comment, color name, or hex address"),
+                t!("panel.bookmark.no_match_title").into_owned(),
+                Some(t!("panel.bookmark.no_match_desc").into_owned()),
                 None,
                 &theme,
             )
@@ -934,6 +952,7 @@ impl BookmarkPanel {
 
         // 1. Header row: Color Dot + Offset + Size + Action Buttons
         let font_family = cx.global::<Appearance>().font_family.clone();
+        let change_color_tooltip = t!("panel.bookmark.change_color_tooltip").into_owned();
         let header_row = h_flex()
             .w_full()
             .min_w_0()
@@ -955,7 +974,7 @@ impl BookmarkPanel {
                             .rounded_full()
                             .bg(badge_color)
                             .cursor_pointer()
-                            .tooltip(|_window, cx| cx.new(|_| Tooltip::new("Click to change color")).into())
+                            .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(change_color_tooltip.clone())).into())
                             .on_click(cx.listener({
                                 let item_id = item_id_color.clone();
                                 move |this, _, _window, cx| {
@@ -1016,7 +1035,7 @@ impl BookmarkPanel {
                                         .bg(theme.muted)
                                         .text_size(px(10.0))
                                         .text_color(theme.muted_foreground)
-                                        .child("Folded"),
+                                        .child(t!("panel.bookmark.folded_badge").into_owned()),
                                 )
                             }),
                     ),
@@ -1032,9 +1051,9 @@ impl BookmarkPanel {
                             .icon(if is_item_hidden { IconName::EyeOff } else { IconName::Eye })
                             .with_size(Size::XSmall)
                             .tooltip(if is_item_hidden {
-                                "Expand bookmark in hex view"
+                                t!("panel.bookmark.expand_item_tooltip").into_owned()
                             } else {
-                                "Fold bookmark in hex view"
+                                t!("panel.bookmark.fold_item_tooltip").into_owned()
                             })
                             .on_click(cx.listener({
                                 let item_id = item_id_vis.clone();
@@ -1055,7 +1074,7 @@ impl BookmarkPanel {
                             .ghost()
                             .icon(IconName::Binoculars)
                             .with_size(Size::XSmall)
-                            .tooltip("Go to address")
+                            .tooltip(t!("panel.bookmark.goto_address_tooltip").into_owned())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.focus_handle.focus(window, cx);
                                 this.selected_id = Some(item_id_nav.clone());
@@ -1067,7 +1086,7 @@ impl BookmarkPanel {
                             .ghost()
                             .icon(IconName::PenLine)
                             .with_size(Size::XSmall)
-                            .tooltip("Edit comment (F2)")
+                            .tooltip(t!("panel.bookmark.edit_comment_tooltip").into_owned())
                             .on_click(cx.listener({
                                 let item_id = item_id_edit.clone();
                                 move |this, _, window, cx| {
@@ -1080,7 +1099,7 @@ impl BookmarkPanel {
                             .ghost()
                             .icon(IconName::BookmarkX)
                             .with_size(Size::XSmall)
-                            .tooltip("Delete bookmark")
+                            .tooltip(t!("panel.bookmark.delete_tooltip").into_owned())
                             .on_click(cx.listener({
                                 let item_id = item_id_del.clone();
                                 move |this, _, _window, cx| {
@@ -1099,7 +1118,7 @@ impl BookmarkPanel {
                 let p_badge = preset.to_badge_hsla();
                 let item_id_for_preset = item_id.clone();
                 let is_current = item.color == preset;
-                let color_name = preset.name().to_string();
+                let color_name = bookmark_color_name(preset);
 
                 picker_row = picker_row.child(
                     div()
@@ -1146,7 +1165,7 @@ impl BookmarkPanel {
                             Button::new("cancel-edit")
                                 .ghost()
                                 .with_size(Size::XSmall)
-                                .label("Cancel")
+                                .label(t!("common.cancel").into_owned())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel_editing_comment(window, cx);
                                 })),
@@ -1155,7 +1174,7 @@ impl BookmarkPanel {
                             Button::new("save-edit")
                                 .primary()
                                 .with_size(Size::XSmall)
-                                .label("Save")
+                                .label(t!("common.save").into_owned())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.save_editing_comment(window, cx);
                                 })),
@@ -1178,7 +1197,7 @@ impl BookmarkPanel {
                     }
                 }))
                 .child(if is_empty_comment {
-                    SharedString::from("(No comment)")
+                    SharedString::from(t!("panel.bookmark.no_comment").into_owned())
                 } else {
                     SharedString::from(item.comment.clone())
                 });

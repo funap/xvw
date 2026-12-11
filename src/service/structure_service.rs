@@ -194,21 +194,54 @@ fn find_disk_import_file(base_dir: &std::path::Path, import_key: &str) -> Option
     }
 }
 
-fn resolve_ksy_disk_imports(ksy: &mut KsyDefinition, root_path: &std::path::Path) -> Result<(), String> {
+/// Errors returned while resolving `.ksy` disk imports.
+#[derive(Debug)]
+#[allow(dead_code)]
+pub enum KsyImportError {
+    ImportNotFound { import_key: String, base_dir: std::path::PathBuf },
+    Read { path: std::path::PathBuf, source: std::io::Error },
+    Parse { path: std::path::PathBuf, source: serde_yaml::Error },
+}
+
+impl std::fmt::Display for KsyImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for KsyImportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read { source, .. } => Some(source),
+            Self::Parse { source, .. } => Some(source),
+            Self::ImportNotFound { .. } => None,
+        }
+    }
+}
+
+fn resolve_ksy_disk_imports(ksy: &mut KsyDefinition, root_path: &std::path::Path) -> Result<(), KsyImportError> {
     let base_dir = root_path.parent().unwrap_or_else(|| std::path::Path::new("."));
     ksy.resolve_imports_with(|import_key| {
-        let target =
-            find_disk_import_file(base_dir, import_key).ok_or_else(|| format!("Imported KSY '{import_key}' not found relative to {}", base_dir.display()))?;
-        let text = std::fs::read_to_string(&target).map_err(|e| format!("Failed to read {}: {e}", target.display()))?;
-        serde_yaml::from_str::<KsyDefinition>(&text).map_err(|e| format!("Failed to parse {}: {e}", target.display()))
+        let target = find_disk_import_file(base_dir, import_key).ok_or_else(|| KsyImportError::ImportNotFound {
+            import_key: import_key.to_string(),
+            base_dir: base_dir.to_path_buf(),
+        })?;
+        let text = std::fs::read_to_string(&target).map_err(|source| KsyImportError::Read { path: target.clone(), source })?;
+        serde_yaml::from_str::<KsyDefinition>(&text).map_err(|source| KsyImportError::Parse { path: target, source })
     })
 }
 
 /// Loads a `.ksy` file from `path` and strictly resolves all declared `meta.imports`.
 #[allow(dead_code)]
-pub fn load_ksy_from_path_with_imports(path: &std::path::Path) -> Result<KsyDefinition, String> {
-    let contents = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let mut ksy = serde_yaml::from_str::<KsyDefinition>(&contents).map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
+pub fn load_ksy_from_path_with_imports(path: &std::path::Path) -> Result<KsyDefinition, KsyImportError> {
+    let contents = std::fs::read_to_string(path).map_err(|source| KsyImportError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut ksy = serde_yaml::from_str::<KsyDefinition>(&contents).map_err(|source| KsyImportError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
     resolve_ksy_disk_imports(&mut ksy, path)?;
     Ok(ksy)
 }
@@ -225,17 +258,16 @@ pub fn load_ksy_for_ui(path: &std::path::Path) -> Result<KsyDefinition, KsyLoadE
 #[derive(Debug)]
 pub enum ProtoLoadError {
     Read(std::io::Error),
-    Parse(String),
+    Schema(crate::core::structure::protobuf::schema::ProtoSchemaError),
 }
 
 impl std::fmt::Display for ProtoLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Read(err) => write!(f, "{err}"),
-            Self::Parse(msg) => write!(f, "{msg}"),
-        }
+        write!(f, "{self:?}")
     }
 }
+
+impl std::error::Error for ProtoLoadError {}
 
 fn find_proto_disk_import(base_dir: &std::path::Path, import_key: &str) -> Option<std::path::PathBuf> {
     let rel = import_key.trim_start_matches('/');
@@ -263,10 +295,13 @@ pub fn load_proto_for_ui(path: &std::path::Path) -> Result<ProtoSchema, ProtoLoa
         let Some(target) = find_proto_disk_import(base_dir, import_key) else {
             return Ok(None);
         };
-        let text = std::fs::read_to_string(&target).map_err(|e| format!("Failed to read {}: {e}", target.display()))?;
+        let text = std::fs::read_to_string(&target).map_err(|e| crate::core::structure::protobuf::schema::ProtoSchemaError::ImportReadFailed {
+            path: target.display().to_string(),
+            detail: e.to_string(),
+        })?;
         Ok(Some(text))
     })
-    .map_err(ProtoLoadError::Parse)
+    .map_err(ProtoLoadError::Schema)
 }
 
 /// Service managing asynchronous structure parsing, progress streaming,

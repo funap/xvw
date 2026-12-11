@@ -78,14 +78,26 @@ pub fn entropy_to_bgra(normalized: f32) -> [u8; 4] {
     [b, g, r, 255]
 }
 
-/// Returns a human-friendly label for a Shannon entropy value (in bits per byte).
-pub fn entropy_level_label(entropy_bits: f64) -> &'static str {
-    match entropy_bits {
-        h if h < 2.0 => "Uniform (Low)",
-        h if h < 4.5 => "Structured (Mid-Low)",
-        h if h < 6.5 => "Code/Text (Mid)",
-        h if h < 7.5 => "High Density",
-        _ => "Packed/Encrypted (High)",
+/// Semantic classification of a Shannon entropy value (in bits per byte).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntropyLevel {
+    Uniform,
+    Structured,
+    CodeText,
+    HighDensity,
+    PackedEncrypted,
+}
+
+impl EntropyLevel {
+    /// Classifies a Shannon entropy value (in bits per byte) into a semantic level.
+    pub fn from_bits(entropy_bits: f64) -> Self {
+        match entropy_bits {
+            h if h < 2.0 => Self::Uniform,
+            h if h < 4.5 => Self::Structured,
+            h if h < 6.5 => Self::CodeText,
+            h if h < 7.5 => Self::HighDensity,
+            _ => Self::PackedEncrypted,
+        }
     }
 }
 

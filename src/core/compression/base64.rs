@@ -90,7 +90,7 @@ fn decompress_base64_slice_with_limit(
             if padding_count > 2 {
                 return Err(CompressionError::DecompressionFailed {
                     algorithm: CompressionAlgorithm::Base64,
-                    message: "invalid base64 padding".to_string(),
+                    detail: super::CompressionFailureDetail::Base64InvalidPadding,
                 });
             }
             continue;
@@ -99,19 +99,14 @@ fn decompress_base64_slice_with_limit(
         if seen_padding {
             return Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Base64,
-                message: "unexpected character after base64 padding".to_string(),
+                detail: super::CompressionFailureDetail::Base64UnexpectedAfterPadding,
             });
         }
 
         let Some(val) = decode_base64_byte(byte) else {
-            let message = if byte.is_ascii_graphic() {
-                format!("invalid base64 byte '{}' (0x{byte:02X}) at byte {rel_idx}", byte as char)
-            } else {
-                format!("invalid base64 byte 0x{byte:02X} at byte {rel_idx}")
-            };
             return Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Base64,
-                message,
+                detail: super::CompressionFailureDetail::Base64InvalidByte { byte, offset: rel_idx },
             });
         };
 
@@ -135,14 +130,14 @@ fn decompress_base64_slice_with_limit(
     if total_data_symbols == 0 && padding_count == 0 {
         return Err(CompressionError::DecompressionFailed {
             algorithm: CompressionAlgorithm::Base64,
-            message: "empty base64 input".to_string(),
+            detail: super::CompressionFailureDetail::Base64EmptyInput,
         });
     }
 
     if padding_count > 0 && quantum_len + padding_count != 4 {
         return Err(CompressionError::DecompressionFailed {
             algorithm: CompressionAlgorithm::Base64,
-            message: "invalid base64 padding".to_string(),
+            detail: super::CompressionFailureDetail::Base64InvalidPadding,
         });
     }
 
@@ -151,7 +146,7 @@ fn decompress_base64_slice_with_limit(
         1 => {
             return Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Base64,
-                message: "invalid base64 length".to_string(),
+                detail: super::CompressionFailureDetail::Base64InvalidLength,
             });
         }
         2 => {
@@ -279,7 +274,7 @@ mod tests {
             decompress_base64_at(b"   \r\n\t  ", 0, None),
             Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Base64,
-                message: "empty base64 input".to_string(),
+                detail: super::super::CompressionFailureDetail::Base64EmptyInput,
             })
         );
 
@@ -287,7 +282,7 @@ mod tests {
             decompress_base64_at(b"Zm9v!", 0, None),
             Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Base64,
-                message: "invalid base64 byte '!' (0x21) at byte 4".to_string(),
+                detail: super::super::CompressionFailureDetail::Base64InvalidByte { byte: b'!', offset: 4 },
             })
         );
 
@@ -295,7 +290,7 @@ mod tests {
             decompress_base64_at(b"Zm\xFFv", 0, None),
             Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::Base64,
-                message: "invalid base64 byte 0xFF at byte 2".to_string(),
+                detail: super::super::CompressionFailureDetail::Base64InvalidByte { byte: 0xFF, offset: 2 },
             })
         );
 
@@ -304,7 +299,7 @@ mod tests {
                 decompress_base64_at(invalid_len, 0, None),
                 Err(CompressionError::DecompressionFailed {
                     algorithm: CompressionAlgorithm::Base64,
-                    message: "invalid base64 length".to_string(),
+                    detail: super::super::CompressionFailureDetail::Base64InvalidLength,
                 })
             );
         }
@@ -322,7 +317,7 @@ mod tests {
                 decompress_base64_at(invalid_pad, 0, None),
                 Err(CompressionError::DecompressionFailed {
                     algorithm: CompressionAlgorithm::Base64,
-                    message: "invalid base64 padding".to_string(),
+                    detail: super::super::CompressionFailureDetail::Base64InvalidPadding,
                 }),
                 "expected invalid padding error for {:?}",
                 String::from_utf8_lossy(invalid_pad)
@@ -334,7 +329,7 @@ mod tests {
                 decompress_base64_at(after_pad, 0, None),
                 Err(CompressionError::DecompressionFailed {
                     algorithm: CompressionAlgorithm::Base64,
-                    message: "unexpected character after base64 padding".to_string(),
+                    detail: super::super::CompressionFailureDetail::Base64UnexpectedAfterPadding,
                 })
             );
         }

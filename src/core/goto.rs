@@ -9,16 +9,6 @@ pub enum GotoRadix {
     Dec,
 }
 
-#[allow(dead_code)]
-impl GotoRadix {
-    pub fn label(&self) -> &'static str {
-        match self {
-            GotoRadix::Hex => "Hex",
-            GotoRadix::Dec => "Dec",
-        }
-    }
-}
-
 /// The jump origin / mode of the parsed offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GotoOrigin {
@@ -53,19 +43,33 @@ impl ParsedGotoOffset {
     }
 }
 
-/// Errors that can occur when parsing a goto offset expression.
+/// Numeric prefix that was missing digits in a Go to Address expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GotoPrefix {
+    Hex0x,
+    HexDollar,
+    Decimal,
+    Octal,
+    Binary,
+}
+
+/// Structured error code returned when parsing a goto offset expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GotoParseError {
     Empty,
-    InvalidFormat(String),
+    MissingDigitsAfterPrefix(GotoPrefix),
+    InvalidHexNumber(String),
+    InvalidDecimalNumber(String),
+    InvalidOctalNumber(String),
+    InvalidBinaryNumber(String),
+    MultipleRangeOperators,
+    InvalidPercentage(String),
+    NegativePercentage,
 }
 
 impl fmt::Display for GotoParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            GotoParseError::Empty => write!(f, "Please enter an address"),
-            GotoParseError::InvalidFormat(msg) => write!(f, "Invalid address: {}", msg),
-        }
+        write!(f, "{self:?}")
     }
 }
 
@@ -83,43 +87,41 @@ fn parse_number_with_base(s: &str, default_radix: GotoRadix) -> Result<usize, Go
     // 0x / 0X prefix
     if let Some(rest) = lower.strip_prefix("0x") {
         if rest.is_empty() {
-            return Err(GotoParseError::InvalidFormat("Missing digits after 0x".into()));
+            return Err(GotoParseError::MissingDigitsAfterPrefix(GotoPrefix::Hex0x));
         }
-        return usize::from_str_radix(rest, 16).map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid hex number", clean)));
+        return usize::from_str_radix(rest, 16).map_err(|_| GotoParseError::InvalidHexNumber(clean));
     }
 
     // $ prefix (hex)
     if let Some(rest) = lower.strip_prefix('$') {
         if rest.is_empty() {
-            return Err(GotoParseError::InvalidFormat("Missing digits after $".into()));
+            return Err(GotoParseError::MissingDigitsAfterPrefix(GotoPrefix::HexDollar));
         }
-        return usize::from_str_radix(rest, 16).map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid hex number", clean)));
+        return usize::from_str_radix(rest, 16).map_err(|_| GotoParseError::InvalidHexNumber(clean));
     }
 
     // 0d prefix or # prefix (decimal)
     if let Some(rest) = lower.strip_prefix("0d").or_else(|| lower.strip_prefix('#')) {
         if rest.is_empty() {
-            return Err(GotoParseError::InvalidFormat("Missing digits after decimal prefix".into()));
+            return Err(GotoParseError::MissingDigitsAfterPrefix(GotoPrefix::Decimal));
         }
-        return rest
-            .parse::<usize>()
-            .map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid decimal number", clean)));
+        return rest.parse::<usize>().map_err(|_| GotoParseError::InvalidDecimalNumber(clean));
     }
 
     // 0o prefix (octal)
     if let Some(rest) = lower.strip_prefix("0o") {
         if rest.is_empty() {
-            return Err(GotoParseError::InvalidFormat("Missing digits after 0o".into()));
+            return Err(GotoParseError::MissingDigitsAfterPrefix(GotoPrefix::Octal));
         }
-        return usize::from_str_radix(rest, 8).map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid octal number", clean)));
+        return usize::from_str_radix(rest, 8).map_err(|_| GotoParseError::InvalidOctalNumber(clean));
     }
 
     // 0b prefix (binary)
     if let Some(rest) = lower.strip_prefix("0b") {
         if rest.is_empty() {
-            return Err(GotoParseError::InvalidFormat("Missing digits after 0b".into()));
+            return Err(GotoParseError::MissingDigitsAfterPrefix(GotoPrefix::Binary));
         }
-        return usize::from_str_radix(rest, 2).map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid binary number", clean)));
+        return usize::from_str_radix(rest, 2).map_err(|_| GotoParseError::InvalidBinaryNumber(clean));
     }
 
     // h suffix (hex)
@@ -127,21 +129,19 @@ fn parse_number_with_base(s: &str, default_radix: GotoRadix) -> Result<usize, Go
         && !rest.is_empty()
         && rest.chars().all(|c| c.is_ascii_hexdigit())
     {
-        return usize::from_str_radix(rest, 16).map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid hex number", clean)));
+        return usize::from_str_radix(rest, 16).map_err(|_| GotoParseError::InvalidHexNumber(clean));
     }
 
     // Auto-detect hex if contains a-f
     let contains_hex_letter = clean.chars().any(|c| matches!(c, 'a'..='f' | 'A'..='F'));
     if contains_hex_letter {
-        return usize::from_str_radix(&clean, 16).map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid hex number", clean)));
+        return usize::from_str_radix(&clean, 16).map_err(|_| GotoParseError::InvalidHexNumber(clean));
     }
 
     // Fallback to default radix
     match default_radix {
-        GotoRadix::Hex => usize::from_str_radix(&clean, 16).map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid hex number", clean))),
-        GotoRadix::Dec => clean
-            .parse::<usize>()
-            .map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid decimal number", clean))),
+        GotoRadix::Hex => usize::from_str_radix(&clean, 16).map_err(|_| GotoParseError::InvalidHexNumber(clean)),
+        GotoRadix::Dec => clean.parse::<usize>().map_err(|_| GotoParseError::InvalidDecimalNumber(clean)),
     }
 }
 
@@ -215,7 +215,7 @@ pub fn parse_goto_offset_with_context(
         let right_trimmed = right_str.trim();
 
         if detect_range_split(left_trimmed).is_some() || detect_range_split(right_trimmed).is_some() {
-            return Err(GotoParseError::InvalidFormat("Multiple range operators in address".into()));
+            return Err(GotoParseError::MultipleRangeOperators);
         }
 
         let left_parsed = if left_trimmed.is_empty() {
@@ -317,11 +317,9 @@ pub fn parse_goto_offset_with_context(
     // Percentage: "50%", "75.5%"
     if let Some(pct_str) = trimmed.strip_suffix('%') {
         let pct_clean = pct_str.trim();
-        let pct: f64 = pct_clean
-            .parse()
-            .map_err(|_| GotoParseError::InvalidFormat(format!("'{}' is not a valid percentage", pct_clean)))?;
+        let pct: f64 = pct_clean.parse().map_err(|_| GotoParseError::InvalidPercentage(pct_clean.to_string()))?;
         if pct < 0.0 {
-            return Err(GotoParseError::InvalidFormat("Percentage cannot be negative".into()));
+            return Err(GotoParseError::NegativePercentage);
         }
         let raw = ((total_size as f64) * (pct / 100.0)).round() as usize;
         let clamped = if total_size == 0 { 0 } else { raw.min(total_size.saturating_sub(1)) };
@@ -644,11 +642,11 @@ mod tests {
         assert!(matches!(parse_goto_offset("   ", cursor, total, GotoRadix::Hex), Err(GotoParseError::Empty)));
         assert!(matches!(
             parse_goto_offset("0xZZZ", cursor, total, GotoRadix::Hex),
-            Err(GotoParseError::InvalidFormat(_))
+            Err(GotoParseError::InvalidHexNumber(_))
         ));
         assert!(matches!(
             parse_goto_offset("xyz", cursor, total, GotoRadix::Dec),
-            Err(GotoParseError::InvalidFormat(_))
+            Err(GotoParseError::InvalidDecimalNumber(_))
         ));
     }
 
@@ -788,15 +786,15 @@ mod tests {
 
         assert!(matches!(
             parse_goto_offset("0x10..0x20..0x30", cursor, total, GotoRadix::Hex),
-            Err(GotoParseError::InvalidFormat(_))
+            Err(GotoParseError::MultipleRangeOperators)
         ));
         assert!(matches!(
             parse_goto_offset("0xZZ..0x100", cursor, total, GotoRadix::Hex),
-            Err(GotoParseError::InvalidFormat(_))
+            Err(GotoParseError::InvalidHexNumber(_))
         ));
         assert!(matches!(
             parse_goto_offset("0x100..0xZZ", cursor, total, GotoRadix::Hex),
-            Err(GotoParseError::InvalidFormat(_))
+            Err(GotoParseError::InvalidHexNumber(_))
         ));
     }
 

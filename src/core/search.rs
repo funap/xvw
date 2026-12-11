@@ -16,23 +16,25 @@ pub struct TextSearchFlags {
     pub regex: bool,
 }
 
-/// Error returned when a search query or replacement byte string cannot be parsed.
+/// Structured detail for invalid hex search or replacement input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HexSearchError {
+    ExpectedHexDigitsOrWildcards,
+    InvalidChar(char),
+}
+
+/// Error code returned when a search query or replacement byte string cannot be parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchParseError {
     Empty,
-    InvalidHex(String),
+    InvalidHex(HexSearchError),
     EncodingError,
-    InvalidRegex(String),
+    InvalidRegex(Option<String>),
 }
 
 impl fmt::Display for SearchParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SearchParseError::Empty => write!(f, "Search query is empty"),
-            SearchParseError::InvalidHex(msg) => write!(f, "Invalid hex: {msg}"),
-            SearchParseError::EncodingError => write!(f, "Cannot encode query in current encoding"),
-            SearchParseError::InvalidRegex(msg) => write!(f, "Invalid regex: {msg}"),
-        }
+        write!(f, "{self:?}")
     }
 }
 
@@ -627,7 +629,7 @@ pub fn compile_search(
             }
             parse_hex_pattern(query)
                 .map(CompiledSearch::Pattern)
-                .ok_or_else(|| SearchParseError::InvalidHex("expected hex digits or ?/* wildcards".into()))
+                .ok_or(SearchParseError::InvalidHex(HexSearchError::ExpectedHexDigitsOrWildcards))
         }
         SearchMode::Text => {
             if flags.regex {
@@ -637,7 +639,7 @@ pub fn compile_search(
                     .size_limit(10 * 1024 * 1024)
                     .build()
                     .map_err(|e| {
-                        let first_line = e.to_string().lines().last().unwrap_or("invalid syntax").trim().to_string();
+                        let first_line = e.to_string().lines().last().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                         SearchParseError::InvalidRegex(first_line)
                     })?;
                 Ok(CompiledSearch::Regex(re))
@@ -668,7 +670,7 @@ pub fn compile_search(
                     .unicode(true)
                     .size_limit(10 * 1024 * 1024)
                     .build()
-                    .map_err(|e| SearchParseError::InvalidRegex(e.to_string()))?;
+                    .map_err(|e| SearchParseError::InvalidRegex(Some(e.to_string())))?;
                 Ok(CompiledSearch::Regex(re))
             }
         }
@@ -697,12 +699,12 @@ pub fn parse_replacement_bytes(input: &str, mode: SearchMode, encoding: crate::c
                 while i < bytes.len() {
                     let b1 = bytes[i];
                     if !b1.is_ascii_hexdigit() {
-                        return Err(SearchParseError::InvalidHex(format!("invalid character '{}'", b1 as char)));
+                        return Err(SearchParseError::InvalidHex(HexSearchError::InvalidChar(b1 as char)));
                     }
                     if i + 1 < bytes.len() {
                         let b2 = bytes[i + 1];
                         if !b2.is_ascii_hexdigit() {
-                            return Err(SearchParseError::InvalidHex(format!("invalid character '{}'", b2 as char)));
+                            return Err(SearchParseError::InvalidHex(HexSearchError::InvalidChar(b2 as char)));
                         }
                         let hi = (b1 as char).to_digit(16).expect("hex digit") as u8;
                         let lo = (b2 as char).to_digit(16).expect("hex digit") as u8;

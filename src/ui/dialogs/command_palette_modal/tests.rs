@@ -4,14 +4,14 @@ use crate::ui::menus::{MenuDef, MenuEditorState, MenuItemDef, PaletteCommand};
 fn make_test_commands() -> Vec<PaletteCommand> {
     let menus = vec![
         MenuDef {
-            name: "File",
+            name: "File".into(),
             items: vec![
                 MenuItemDef::action("New File...", crate::actions::NewFile),
                 MenuItemDef::action_with_condition("Save", crate::actions::Save, |s| s.has_doc && !s.is_read_only),
             ],
         },
         MenuDef {
-            name: "Edit",
+            name: "Edit".into(),
             items: vec![
                 MenuItemDef::action_with_condition("Undo", crate::actions::Undo, |s| s.can_undo),
                 MenuItemDef::submenu("Copy As", vec![MenuItemDef::action("as Hex Dump", crate::actions::CopyAsHexDump)]),
@@ -133,4 +133,28 @@ fn test_strip_category_prefix_splits_category_and_label_matches() {
     assert_eq!(fallback, "Custom Action");
     assert!(cat_empty.is_empty());
     assert_eq!(all_m, vec![0, 7]);
+}
+
+#[test]
+fn test_strip_category_prefix_multibyte_utf8_localized_matches() {
+    use super::strip_category_prefix;
+    use crate::core::fuzzy_matcher::FuzzyMatcher;
+
+    let category = "編集";
+    let label = "選択範囲を塗りつぶす...";
+    let title = format!("{category}: {label}");
+
+    let mut matcher = FuzzyMatcher::new("編選択");
+    let (_, positions) = matcher.score_match_with_positions(&title).expect("UTF-8 fuzzy match");
+
+    let (stripped, cat_matches, lbl_matches) = strip_category_prefix(&title, category, &positions);
+    assert_eq!(stripped, label);
+    assert_eq!(cat_matches, vec![0]);
+    assert_eq!(lbl_matches, vec![0, '選'.len_utf8()]);
+    for &pos in &cat_matches {
+        assert!(category.is_char_boundary(pos));
+    }
+    for &pos in &lbl_matches {
+        assert!(stripped.is_char_boundary(pos));
+    }
 }

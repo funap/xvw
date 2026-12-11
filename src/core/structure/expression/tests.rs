@@ -53,7 +53,12 @@ fn test_empty_expression_reports_error_and_evaluates_to_zero() {
     assert_eq!(ExprEvaluator::eval_i64("", &ctx), 0);
     assert_eq!(ExprEvaluator::eval_i64("   \t\n ", &ctx), 0);
     assert_eq!(errors.borrow().len(), 2);
-    assert!(errors.borrow().iter().all(|e| e.message == "Empty expression"));
+    assert!(
+        errors
+            .borrow()
+            .iter()
+            .all(|e| e.kind == crate::core::structure::types::ParseErrorKind::EmptyExpression)
+    );
 }
 
 #[test]
@@ -109,13 +114,14 @@ fn test_unresolved_extra_and_io_identifiers_report_errors() {
     assert_eq!(ExprEvaluator::eval_i64("missing._io.pos", &ctx), 0);
     assert_eq!(ExprEvaluator::eval_i64("_parent._parent._io.eof", &ctx), 0);
 
-    let msgs: Vec<String> = errors.borrow().iter().map(|e| e.message.clone()).collect();
-    assert_eq!(msgs.len(), 5, "Expected 5 errors, got: {msgs:?}");
-    assert!(msgs.iter().any(|m| m == "Unresolved identifier: hdr.extra"));
-    assert!(msgs.iter().any(|m| m == "Unresolved identifier: hdr.has_extra"));
-    assert!(msgs.iter().any(|m| m == "Unresolved identifier: hdr.sub.extra_field"));
-    assert!(msgs.iter().any(|m| m == "Unresolved identifier: hdr.missing._io.pos"));
-    assert!(msgs.iter().any(|m| m == "Unresolved identifier: _parent._parent._io.eof"));
+    use crate::core::structure::types::ParseErrorKind;
+    let kinds: Vec<ParseErrorKind> = errors.borrow().iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(kinds.len(), 5, "Expected 5 errors, got: {kinds:?}");
+    assert!(kinds.contains(&ParseErrorKind::UnresolvedIdentifier("hdr.extra".into())));
+    assert!(kinds.contains(&ParseErrorKind::UnresolvedIdentifier("hdr.has_extra".into())));
+    assert!(kinds.contains(&ParseErrorKind::UnresolvedIdentifier("hdr.sub.extra_field".into())));
+    assert!(kinds.contains(&ParseErrorKind::UnresolvedIdentifier("hdr.missing._io.pos".into())));
+    assert!(kinds.contains(&ParseErrorKind::UnresolvedIdentifier("_parent._parent._io.eof".into())));
 }
 
 #[test]
@@ -151,6 +157,5 @@ fn test_scoped_enum_path_lookup_and_error_reporting() {
     // Must NOT match bare `animal::horse` or wrong scope `other::inner::animal::horse`
     assert_eq!(ExprEvaluator::eval_i64("animal::horse", &ctx), 0);
     assert_eq!(ExprEvaluator::eval_i64("other::inner::animal::horse", &ctx), 0);
-    let msgs: Vec<String> = errors.borrow().iter().map(|e| e.message.clone()).collect();
-    assert_eq!(msgs.len(), 2, "Expected 2 unresolved enum errors, got: {msgs:?}");
+    assert_eq!(errors.borrow().len(), 2, "Expected 2 unresolved enum errors, got: {:?}", errors.borrow());
 }

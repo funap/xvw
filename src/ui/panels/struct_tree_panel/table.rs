@@ -1,6 +1,6 @@
 use super::model::{
     AUTOFIT_HORIZONTAL_PADDING, AUTOFIT_MAX_WIDTH, AUTOFIT_MIN_WIDTH, COLUMN_GAP, FlattenedField, StructColumn, StructValueStyle, TREE_INDENT_WIDTH,
-    TREE_INDICATOR_WIDTH, categorize_field_value, encode_field_number_path, estimated_text_width, resolve_field_at_path, value_text,
+    TREE_INDICATOR_WIDTH, categorize_field_value, encode_field_number_path, estimated_text_width, format_child_count, resolve_field_at_path, value_text,
 };
 use super::{CopyFieldName, CopyFieldOffset, CopyFieldValue, ResetProtobufFieldType, SetProtobufFieldType, StructTreePanel};
 use crate::core::appearance::Appearance;
@@ -9,6 +9,7 @@ use crate::core::radix::{DisplayRadix, HexCase};
 use crate::core::structure::protobuf::decoder::ProtobufFieldMeta;
 use crate::core::structure::protobuf::wire::{PackedElementType, ProtobufDecodeType, WireType};
 use crate::core::structure::{ParseResult, ParsedField};
+use crate::ui::i18n::labels::display_radix_label;
 use crate::ui::icon::IconName;
 use crate::ui::views::hex_view::paint::DescriptionPalette;
 use gpui_kit::component::ActiveTheme;
@@ -17,6 +18,7 @@ use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::{Sizable as _, StyledExt as _, button::Button, button::ButtonVariants as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::collections::HashMap;
 
 pub struct StructTreeTableDelegate {
@@ -70,25 +72,34 @@ fn build_decode_type_menu(
         let active = meta.active_decode_type;
         let path_for_sub = path_key.clone();
         let context_focus_sub = context_focus;
-        menu = menu.separator().submenu("Packed Repeated", window, cx, move |sub, _window, _cx| {
-            let mut sub = sub.action_context(context_focus_sub.clone());
-            for elem in PackedElementType::ALL {
-                let is_checked = active == ProtobufDecodeType::Packed(elem);
-                sub = sub.menu_with_check(
-                    elem.packed_label(),
-                    is_checked,
-                    Box::new(SetProtobufFieldType {
-                        field_number_path: path_for_sub.clone(),
-                        decode_type: elem.action_key().to_string(),
-                    }),
-                );
-            }
-            sub
-        });
+        menu = menu.separator().submenu(
+            t!("panel.struct_tree.menu_packed_repeated").into_owned(),
+            window,
+            cx,
+            move |sub, _window, _cx| {
+                let mut sub = sub.action_context(context_focus_sub.clone());
+                for elem in PackedElementType::ALL {
+                    let is_checked = active == ProtobufDecodeType::Packed(elem);
+                    sub = sub.menu_with_check(
+                        elem.packed_label(),
+                        is_checked,
+                        Box::new(SetProtobufFieldType {
+                            field_number_path: path_for_sub.clone(),
+                            decode_type: elem.action_key().to_string(),
+                        }),
+                    );
+                }
+                sub
+            },
+        );
     }
 
     if meta.is_overridden {
-        let reset_label = if meta.has_schema_type { "Reset to schema" } else { "Reset to default" };
+        let reset_label = if meta.has_schema_type {
+            t!("panel.struct_tree.menu_reset_schema").into_owned()
+        } else {
+            t!("panel.struct_tree.menu_reset_default").into_owned()
+        };
         menu = menu
             .separator()
             .menu(reset_label, Box::new(ResetProtobufFieldType { field_number_path: path_key }));
@@ -117,7 +128,8 @@ impl TableDelegate for StructTreeTableDelegate {
 
     fn fit_column(&mut self, col_ix: usize, _window: &mut Window, _cx: &mut Context<TableState<Self>>) -> Option<Pixels> {
         let col = self.visible_columns.get(col_ix)?;
-        let mut max_width = estimated_text_width(col.name());
+        let col_name = col.name();
+        let mut max_width = estimated_text_width(&col_name);
         if *col == StructColumn::Field {
             max_width += TREE_INDICATOR_WIDTH + COLUMN_GAP;
         }
@@ -177,22 +189,50 @@ impl TableDelegate for StructTreeTableDelegate {
 
         div().size_full().child(header_content).context_menu(move |menu, window, cx| {
             menu.action_context(context_focus.clone())
-                .label("Visible columns")
+                .label(t!("panel.struct_tree.menu_visible_columns").into_owned())
                 .separator()
-                .menu_with_check("Address", is_address_visible, Box::new(crate::actions::ToggleStructureAddressColumn))
-                .menu_with_check("Type", is_type_visible, Box::new(crate::actions::ToggleStructureTypeColumn))
-                .menu_with_check("Size", is_size_visible, Box::new(crate::actions::ToggleStructureSizeColumn))
-                .menu_with_check("Value", is_value_visible, Box::new(crate::actions::ToggleStructureValueColumn))
+                .menu_with_check(
+                    t!("panel.common.col_address").into_owned(),
+                    is_address_visible,
+                    Box::new(crate::actions::ToggleStructureAddressColumn),
+                )
+                .menu_with_check(
+                    t!("panel.common.col_type").into_owned(),
+                    is_type_visible,
+                    Box::new(crate::actions::ToggleStructureTypeColumn),
+                )
+                .menu_with_check(
+                    t!("panel.common.col_size").into_owned(),
+                    is_size_visible,
+                    Box::new(crate::actions::ToggleStructureSizeColumn),
+                )
+                .menu_with_check(
+                    t!("panel.common.col_value").into_owned(),
+                    is_value_visible,
+                    Box::new(crate::actions::ToggleStructureValueColumn),
+                )
                 .separator()
-                .submenu("Value format", window, cx, move |menu, _window, _cx| {
+                .submenu(t!("panel.struct_tree.menu_value_format").into_owned(), window, cx, move |menu, _window, _cx| {
                     menu.menu_with_check(
-                        "Hexadecimal (16)",
+                        display_radix_label(DisplayRadix::Hexadecimal),
                         value_radix == DisplayRadix::Hexadecimal,
                         Box::new(crate::actions::SetRadixHex),
                     )
-                    .menu_with_check("Decimal (10)", value_radix == DisplayRadix::Decimal, Box::new(crate::actions::SetRadixDec))
-                    .menu_with_check("Octal (8)", value_radix == DisplayRadix::Octal, Box::new(crate::actions::SetRadixOct))
-                    .menu_with_check("Binary (2)", value_radix == DisplayRadix::Binary, Box::new(crate::actions::SetRadixBin))
+                    .menu_with_check(
+                        display_radix_label(DisplayRadix::Decimal),
+                        value_radix == DisplayRadix::Decimal,
+                        Box::new(crate::actions::SetRadixDec),
+                    )
+                    .menu_with_check(
+                        display_radix_label(DisplayRadix::Octal),
+                        value_radix == DisplayRadix::Octal,
+                        Box::new(crate::actions::SetRadixOct),
+                    )
+                    .menu_with_check(
+                        display_radix_label(DisplayRadix::Binary),
+                        value_radix == DisplayRadix::Binary,
+                        Box::new(crate::actions::SetRadixBin),
+                    )
                 })
         })
     }
@@ -215,13 +255,25 @@ impl TableDelegate for StructTreeTableDelegate {
 
         let value_format_submenu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
             menu.menu_with_check(
-                "Hexadecimal (16)",
+                display_radix_label(DisplayRadix::Hexadecimal),
                 value_radix == DisplayRadix::Hexadecimal,
                 Box::new(crate::actions::SetRadixHex),
             )
-            .menu_with_check("Decimal (10)", value_radix == DisplayRadix::Decimal, Box::new(crate::actions::SetRadixDec))
-            .menu_with_check("Octal (8)", value_radix == DisplayRadix::Octal, Box::new(crate::actions::SetRadixOct))
-            .menu_with_check("Binary (2)", value_radix == DisplayRadix::Binary, Box::new(crate::actions::SetRadixBin))
+            .menu_with_check(
+                display_radix_label(DisplayRadix::Decimal),
+                value_radix == DisplayRadix::Decimal,
+                Box::new(crate::actions::SetRadixDec),
+            )
+            .menu_with_check(
+                display_radix_label(DisplayRadix::Octal),
+                value_radix == DisplayRadix::Octal,
+                Box::new(crate::actions::SetRadixOct),
+            )
+            .menu_with_check(
+                display_radix_label(DisplayRadix::Binary),
+                value_radix == DisplayRadix::Binary,
+                Box::new(crate::actions::SetRadixBin),
+            )
         });
 
         let can_expand_all = self.flattened_fields.iter().any(|f| f.has_children && f.is_collapsed);
@@ -231,7 +283,7 @@ impl TableDelegate for StructTreeTableDelegate {
         let mut popup = menu
             .action_context(context_focus.clone())
             .menu_with_icon(
-                format!("Go to Offset ({})", offset_hex),
+                t!("panel.struct_tree.menu_goto_offset", offset = &offset_hex).into_owned(),
                 IconName::ChevronRight,
                 Box::new(crate::actions::NavigateToOffset {
                     target: offset_hex.clone(),
@@ -240,48 +292,58 @@ impl TableDelegate for StructTreeTableDelegate {
             )
             .separator()
             .menu_with_icon_and_disabled(
-                format!("Copy Value ({})", field_value),
+                t!("panel.struct_tree.menu_copy_value", value = &field_value).into_owned(),
                 IconName::Copy,
                 Box::new(CopyFieldValue { value: field_value }),
                 copy_value_disabled,
             )
             .menu_with_icon(
-                format!("Copy Field Name ({})", field_id),
+                t!("panel.struct_tree.menu_copy_field_name", name = &field_id).into_owned(),
                 IconName::Copy,
                 Box::new(CopyFieldName { name: field_id }),
             )
             .menu_with_icon(
-                format!("Copy Offset ({})", offset_hex),
+                t!("panel.struct_tree.menu_copy_offset", offset = &offset_hex).into_owned(),
                 IconName::Hash,
                 Box::new(CopyFieldOffset { offset: offset_hex }),
             )
             .separator()
-            .item(gpui_kit::component::menu::PopupMenuItem::submenu("Value format", value_format_submenu));
+            .item(gpui_kit::component::menu::PopupMenuItem::submenu(
+                t!("panel.struct_tree.menu_value_format").into_owned(),
+                value_format_submenu,
+            ));
 
         if let Some(meta) = pb_meta {
             let decode_submenu = PopupMenu::build(window, cx, move |menu, window, cx| {
                 build_decode_type_menu(menu, &meta, context_focus.clone(), window, cx)
             });
-            popup = popup.item(gpui_kit::component::menu::PopupMenuItem::submenu("Decode as", decode_submenu));
+            popup = popup.item(gpui_kit::component::menu::PopupMenuItem::submenu(
+                t!("panel.struct_tree.menu_decode_as").into_owned(),
+                decode_submenu,
+            ));
         }
 
         popup
             .separator()
-            .menu_with_icon("Copy Structure Analysis", IconName::Copy, Box::new(crate::actions::CopyStructureResult))
             .menu_with_icon(
-                "Export Structure as YAML",
+                t!("panel.struct_tree.copy_analysis").into_owned(),
+                IconName::Copy,
+                Box::new(crate::actions::CopyStructureResult),
+            )
+            .menu_with_icon(
+                t!("panel.struct_tree.export_yaml").into_owned(),
                 IconName::HardDriveDownload,
                 Box::new(crate::actions::ExportStructureYaml),
             )
             .separator()
             .menu_with_icon_and_disabled(
-                "Expand All",
+                t!("panel.struct_tree.menu_expand_all").into_owned(),
                 IconName::ChevronDown,
                 Box::new(crate::actions::ExpandAllStructure),
                 !can_expand_all,
             )
             .menu_with_icon_and_disabled(
-                "Collapse All",
+                t!("panel.struct_tree.menu_collapse_all").into_owned(),
                 IconName::ChevronUp,
                 Box::new(crate::actions::CollapseAllStructure),
                 !can_collapse_all,
@@ -399,7 +461,7 @@ impl TableDelegate for StructTreeTableDelegate {
                                 .text_xs()
                                 .text_color(type_color)
                                 .label(format!("{type_name} ▾"))
-                                .tooltip("Click to choose decode type")
+                                .tooltip(t!("panel.struct_tree.choose_decode_type_tooltip").into_owned())
                                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
                                     build_decode_type_menu(menu, &meta, context_focus.clone(), window, cx)
                                 }),
@@ -427,7 +489,7 @@ impl TableDelegate for StructTreeTableDelegate {
                 .into_any_element(),
             StructColumn::Value => match categorize_field_value(parsed_field, self.value_radix, hex_case) {
                 StructValueStyle::StructSummary(count) => {
-                    let text = format!("{} child{}", count, if count == 1 { "" } else { "ren" });
+                    let text = format_child_count(count);
                     div()
                         .text_xs()
                         .font_family(font_family)

@@ -31,83 +31,92 @@ pub fn format_with_commas(n: usize) -> String {
     result
 }
 
-/// Formats text representation for bytes based on text encoding.
-pub fn format_text_repr(slice: &[u8], encoding: Encoding) -> String {
+/// Structured text representation of a byte slice under a given [`Encoding`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextRepr {
+    /// Printable character or string (already quoted, e.g. `'A'`, `"Test"`, `'\\n'`).
+    Printable(String),
+    /// Valid bytes in the encoding, but containing non-printable control characters.
+    NonPrintable(Encoding),
+    /// Invalid byte sequence for the encoding.
+    Invalid(Encoding),
+}
+
+/// Classifies a byte slice into a printable representation, non-printable status, or invalid encoding status.
+pub fn classify_text_repr(slice: &[u8], encoding: Encoding) -> TextRepr {
     match encoding {
         Encoding::Ascii => {
             if slice.len() == 1 {
                 let b = slice[0];
                 if (0x20..=0x7E).contains(&b) {
-                    format!("'{}'", b as char)
+                    TextRepr::Printable(format!("'{}'", b as char))
                 } else if b > 0x7F {
-                    "invalid ASCII".to_string()
+                    TextRepr::Invalid(Encoding::Ascii)
                 } else if b == 0 {
-                    "'\\0'".to_string()
+                    TextRepr::Printable("'\\0'".to_string())
                 } else if b == b'\n' {
-                    "'\\n'".to_string()
+                    TextRepr::Printable("'\\n'".to_string())
                 } else if b == b'\r' {
-                    "'\\r'".to_string()
+                    TextRepr::Printable("'\\r'".to_string())
                 } else if b == b'\t' {
-                    "'\\t'".to_string()
+                    TextRepr::Printable("'\\t'".to_string())
                 } else {
-                    "non-printable ASCII".to_string()
+                    TextRepr::NonPrintable(Encoding::Ascii)
                 }
             } else {
                 let all_ascii_printable = slice.iter().all(|&b| (0x20..=0x7E).contains(&b));
                 if all_ascii_printable {
                     let s: String = slice.iter().map(|&b| b as char).collect();
-                    format!("\"{}\"", s)
+                    TextRepr::Printable(format!("\"{}\"", s))
+                } else if slice.iter().any(|&b| b > 0x7F) {
+                    TextRepr::Invalid(Encoding::Ascii)
                 } else {
-                    let has_non_ascii = slice.iter().any(|&b| b > 0x7F);
-                    if has_non_ascii {
-                        "invalid ASCII".to_string()
-                    } else {
-                        "non-printable ASCII".to_string()
-                    }
+                    TextRepr::NonPrintable(Encoding::Ascii)
                 }
             }
         }
         Encoding::Utf8 => match std::str::from_utf8(slice) {
             Ok(s) => {
                 if s.chars().all(|c| !c.is_control() || c == '\n' || c == '\r' || c == '\t') {
-                    if slice.len() == 1 { format!("'{}'", s) } else { format!("\"{}\"", s) }
+                    let formatted = if slice.len() == 1 { format!("'{}'", s) } else { format!("\"{}\"", s) };
+                    TextRepr::Printable(formatted)
                 } else {
-                    "non-printable UTF-8".to_string()
+                    TextRepr::NonPrintable(Encoding::Utf8)
                 }
             }
-            Err(_) => "invalid UTF-8".to_string(),
+            Err(_) => TextRepr::Invalid(Encoding::Utf8),
         },
         Encoding::Utf16Le => {
             if !slice.len().is_multiple_of(2) {
-                "invalid UTF-16 LE".to_string()
+                TextRepr::Invalid(Encoding::Utf16Le)
             } else {
                 let u16s: Vec<u16> = slice.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
                 match String::from_utf16(&u16s) {
                     Ok(s) => {
                         if s.chars().all(|c| !c.is_control() || c == '\n' || c == '\r' || c == '\t') {
-                            format!("\"{}\"", s)
+                            TextRepr::Printable(format!("\"{}\"", s))
                         } else {
-                            "non-printable UTF-16 LE".to_string()
+                            TextRepr::NonPrintable(Encoding::Utf16Le)
                         }
                     }
-                    Err(_) => "invalid UTF-16 LE".to_string(),
+                    Err(_) => TextRepr::Invalid(Encoding::Utf16Le),
                 }
             }
         }
         Encoding::Utf16Be => {
             if !slice.len().is_multiple_of(2) {
-                "invalid UTF-16 BE".to_string()
+                TextRepr::Invalid(Encoding::Utf16Be)
             } else {
                 let u16s: Vec<u16> = slice.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
                 match String::from_utf16(&u16s) {
                     Ok(s) => {
                         if s.chars().all(|c| !c.is_control() || c == '\n' || c == '\r' || c == '\t') {
-                            format!("\"{}\"", s)
+                            TextRepr::Printable(format!("\"{}\"", s))
                         } else {
-                            "non-printable UTF-16 BE".to_string()
+                            TextRepr::NonPrintable(Encoding::Utf16Be)
                         }
                     }
-                    Err(_) => "invalid UTF-16 BE".to_string(),
+                    Err(_) => TextRepr::Invalid(Encoding::Utf16Be),
                 }
             }
         }
@@ -126,12 +135,13 @@ pub fn format_text_repr(slice: &[u8], encoding: Encoding) -> String {
             }
             if valid && !s.is_empty() {
                 if s.chars().all(|c| !c.is_control() || c == '\n' || c == '\r' || c == '\t') {
-                    if s.chars().count() == 1 { format!("'{}'", s) } else { format!("\"{}\"", s) }
+                    let formatted = if s.chars().count() == 1 { format!("'{}'", s) } else { format!("\"{}\"", s) };
+                    TextRepr::Printable(formatted)
                 } else {
-                    format!("non-printable {}", encoding.label())
+                    TextRepr::NonPrintable(encoding)
                 }
             } else {
-                format!("invalid {}", encoding.label())
+                TextRepr::Invalid(encoding)
             }
         }
     }
@@ -247,20 +257,20 @@ mod tests {
     }
 
     #[test]
-    fn test_format_text_repr_encodings() {
+    fn test_classify_text_repr_encodings() {
         // ASCII
-        assert_eq!(format_text_repr(b"A", Encoding::Ascii), "'A'");
-        assert_eq!(format_text_repr(b"Test", Encoding::Ascii), "\"Test\"");
-        assert_eq!(format_text_repr(&[0xFF], Encoding::Ascii), "invalid ASCII");
+        assert_eq!(classify_text_repr(b"A", Encoding::Ascii), TextRepr::Printable("'A'".into()));
+        assert_eq!(classify_text_repr(b"Test", Encoding::Ascii), TextRepr::Printable("\"Test\"".into()));
+        assert_eq!(classify_text_repr(&[0xFF], Encoding::Ascii), TextRepr::Invalid(Encoding::Ascii));
 
         // UTF-8
-        assert_eq!(format_text_repr("あ".as_bytes(), Encoding::Utf8), "\"あ\"");
-        assert_eq!(format_text_repr(&[0xFF, 0xFE], Encoding::Utf8), "invalid UTF-8");
+        assert_eq!(classify_text_repr("あ".as_bytes(), Encoding::Utf8), TextRepr::Printable("\"あ\"".into()));
+        assert_eq!(classify_text_repr(&[0xFF, 0xFE], Encoding::Utf8), TextRepr::Invalid(Encoding::Utf8));
 
         // UTF-16
         let utf16_le = [0x41, 0x00]; // 'A' in UTF-16 LE
-        assert_eq!(format_text_repr(&utf16_le, Encoding::Utf16Le), "\"A\"");
-        assert_eq!(format_text_repr(&[0x41], Encoding::Utf16Le), "invalid UTF-16 LE");
+        assert_eq!(classify_text_repr(&utf16_le, Encoding::Utf16Le), TextRepr::Printable("\"A\"".into()));
+        assert_eq!(classify_text_repr(&[0x41], Encoding::Utf16Le), TextRepr::Invalid(Encoding::Utf16Le));
     }
 
     #[test]

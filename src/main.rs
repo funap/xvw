@@ -15,6 +15,8 @@ mod settings;
 mod theme;
 mod ui;
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 use crate::assets::Assets;
 pub use crate::launch_args::{CliArgs, LaunchArgs};
 use ui::workspace::Workspace;
@@ -75,7 +77,7 @@ fn execute_headless_diff_html_export(
     let interactive = plan.config.settings.has_any_interactive_script();
 
     let res = service::diff_service::export_diff_html_from_paths(&plan.left_path, &plan.right_path, &plan.output_path, plan.config)
-        .map_err(|e| format!("failed to export diff HTML: {e}"))?;
+        .map_err(|e| format!("failed to export diff HTML: {}", ui::i18n::errors::format_diff_service_error(&e)))?;
 
     let rows_str = crate::core::format::format_with_commas(res.summary.exported_rows);
     let bytes_written_usize = usize::try_from(res.bytes_written).unwrap_or(usize::MAX);
@@ -121,6 +123,7 @@ fn init_panic_hook() {
 fn init_app(cx: &mut App) {
     let settings = settings::Settings::load();
 
+    ui::i18n::init(&settings);
     app_state::AppState::init_with_settings(cx, &settings);
     gpui_kit::init(cx);
     theme::init(cx);

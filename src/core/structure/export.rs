@@ -159,7 +159,7 @@ pub fn format_parse_result_as_text(result: &ParseResult) -> String {
         }
         output.push_str("[Parse errors]\n");
         for error in &result.errors {
-            let _ = writeln!(output, "    [Offset 0x{:X}: {}]", error.offset, error.message);
+            let _ = writeln!(output, "    [Offset 0x{:X}: {}]", error.offset, error.kind);
         }
     }
 
@@ -193,7 +193,7 @@ pub fn format_parse_result_as_yaml_with_options(result: &ParseResult, options: Y
             .errors
             .iter()
             .map(|error| YamlParseError {
-                message: error.message.clone(),
+                message: error.kind.to_string(),
                 offset: error.offset,
             })
             .collect(),
@@ -413,16 +413,16 @@ mod tests {
             "local_file".to_string(),
             vec![header],
             3,
-            vec![crate::core::structure::types::ParseError {
-                offset: 10,
-                message: "unexpected EOF".to_string(),
-            }],
+            vec![crate::core::structure::types::ParseError::new(
+                crate::core::structure::types::ParseErrorKind::Custom("unexpected EOF".to_string()),
+                10,
+            )],
         );
         let text = format_parse_result_as_text(&result);
 
         assert_eq!(
             text,
-            "header: local_file_header\n    [Local header]\n    magic: 4B50h (19280)\n    flags: 2h (2) (Don't fragment)\n    calculated_crc: 12345678h (305419896) [instance]\n\n[Parse errors]\n    [Offset 0xA: unexpected EOF]\n"
+            "header: local_file_header\n    [Local header]\n    magic: 4B50h (19280)\n    flags: 2h (2) (Don't fragment)\n    calculated_crc: 12345678h (305419896) [instance]\n\n[Parse errors]\n    [Offset 0xA: Custom(\"unexpected EOF\")]\n"
         );
     }
 

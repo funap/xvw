@@ -1999,7 +1999,7 @@ fn test_bookmark_visibility_hide_unbookmarked() {
     assert!(editor.is_folded(90));
 
     let summary0 = editor.fold_bookmark_summary_at(0).unwrap();
-    assert_eq!(summary0.comment, "Unbookmarked");
+    assert!(summary0.comment.is_empty());
     assert!(summary0.is_unbookmarked);
 
     // Check line_starts in hide_unbookmarked mode:

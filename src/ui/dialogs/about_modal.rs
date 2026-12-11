@@ -58,7 +58,7 @@ pub fn open_about_modal(window: &mut Window, cx: &mut App) {
                             .text_base()
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.foreground)
-                            .child(format!("About {APP_NAME}")),
+                            .child(rust_i18n::t!("dialog.about.title", name = APP_NAME).into_owned()),
                     ),
             )
             .content(move |content, _window, cx| {
@@ -103,15 +103,19 @@ pub fn open_about_modal(window: &mut Window, cx: &mut App) {
                                 .bg(theme.tab_bar)
                                 .p_3()
                                 .gap_2()
-                                .child(render_info_row("Version", APP_VERSION, theme))
-                                .child(render_info_row("Platform", &target_str, theme))
-                                .child(render_info_row("License", APP_LICENSE, theme))
+                                .child(render_info_row(rust_i18n::t!("dialog.about.version").into_owned(), APP_VERSION, theme))
+                                .child(render_info_row(rust_i18n::t!("dialog.about.platform").into_owned(), &target_str, theme))
+                                .child(render_info_row(rust_i18n::t!("dialog.about.license").into_owned(), APP_LICENSE, theme))
                                 .child(
                                     h_flex()
                                         .justify_between()
                                         .items_center()
                                         .text_xs()
-                                        .child(div().text_color(theme.muted_foreground).child("Repository"))
+                                        .child(
+                                            div()
+                                                .text_color(theme.muted_foreground)
+                                                .child(rust_i18n::t!("dialog.about.repository").into_owned()),
+                                        )
                                         .child(
                                             h_flex()
                                                 .id("about-repo-link")
@@ -121,8 +125,12 @@ pub fn open_about_modal(window: &mut Window, cx: &mut App) {
                                                 .text_color(theme.link)
                                                 .hover(|s| s.underline())
                                                 .tooltip(|_window, cx| {
-                                                    cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(format!("Open {APP_REPOSITORY} in browser")))
-                                                        .into()
+                                                    cx.new(|_| {
+                                                        gpui_kit::component::tooltip::Tooltip::new(
+                                                            rust_i18n::t!("dialog.about.open_repo_tooltip", url = APP_REPOSITORY).into_owned(),
+                                                        )
+                                                    })
+                                                    .into()
                                                 })
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.open_url(APP_REPOSITORY);
@@ -139,14 +147,19 @@ pub fn open_about_modal(window: &mut Window, cx: &mut App) {
                     .child(
                         Clipboard::new("copy-about-info")
                             .value(copy_text.clone())
-                            .tooltip("Copy version details to clipboard")
+                            .tooltip(rust_i18n::t!("dialog.about.copy_tooltip").into_owned())
                             .on_copied(move |_, window, cx| {
-                                window.push_notification(Notification::info("Version info copied to clipboard"), cx);
+                                window.push_notification(Notification::info(rust_i18n::t!("dialog.about.copied").into_owned()), cx);
                             }),
                     )
-                    .child(Button::new("about-ok").primary().label("OK").on_click(|_, window, cx| {
-                        window.close_dialog(cx);
-                    })),
+                    .child(
+                        Button::new("about-ok")
+                            .primary()
+                            .label(rust_i18n::t!("common.ok").into_owned())
+                            .on_click(|_, window, cx| {
+                                window.close_dialog(cx);
+                            }),
+                    ),
             )
             .on_ok(|_, _, _| true)
     });
@@ -176,12 +189,12 @@ fn render_app_icon(theme: &gpui_kit::component::Theme) -> impl IntoElement {
         })
 }
 
-fn render_info_row(label: &'static str, value: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement {
+fn render_info_row(label: impl Into<gpui_kit::SharedString>, value: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement {
     h_flex()
         .justify_between()
         .items_center()
         .text_xs()
-        .child(div().text_color(theme.muted_foreground).child(label))
+        .child(div().text_color(theme.muted_foreground).child(label.into()))
         .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(value.to_string()))
 }
 
