@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::core::address_map::AddressMap;
 use crate::core::format::HexCase;
 use crate::core::goto::{GotoParseError, GotoRadix, ParsedGotoOffset, parse_goto_offset_with_context};
+use crate::core::language::Language;
 use crate::ui::components::EventInterceptionExt;
 use crate::ui::icon::IconName;
 use gpui_kit::component::{
@@ -11,7 +12,8 @@ use gpui_kit::component::{
     input::{self, Input, InputState},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Window, actions, div, px};
+use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Subscription, Window, actions, div, px};
+use rust_i18n::t;
 
 use super::history::InputHistory;
 
@@ -36,6 +38,7 @@ pub struct GotoOffsetBar {
     parsed_result: Option<Result<ParsedGotoOffset, GotoParseError>>,
     history: InputHistory,
     suppress_history_reset: bool,
+    _language_subscription: Subscription,
 }
 
 impl EventEmitter<GotoBarEvent> for GotoOffsetBar {}
@@ -43,7 +46,7 @@ impl EventEmitter<GotoBarEvent> for GotoOffsetBar {}
 impl GotoOffsetBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to address or range..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("view.goto_bar.placeholder").into_owned()));
 
         // Subscribe to input changes
         cx.subscribe(&input, |this, input, event: &input::InputEvent, cx| {
@@ -57,6 +60,14 @@ impl GotoOffsetBar {
         })
         .detach();
 
+        let _language_subscription = cx.observe_global_in::<Language>(window, |this, window, cx| {
+            let ph = t!("view.goto_bar.placeholder").into_owned();
+            this.input.update(cx, |input, cx| {
+                input.set_placeholder(ph, window, cx);
+            });
+            cx.notify();
+        });
+
         Self {
             focus_handle,
             input,
@@ -68,6 +79,7 @@ impl GotoOffsetBar {
             parsed_result: None,
             history: InputHistory::new(MAX_GOTO_HISTORY_ENTRIES),
             suppress_history_reset: false,
+            _language_subscription,
         }
     }
 
@@ -163,41 +175,42 @@ impl Render for GotoOffsetBar {
 
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let hint_text = match self.radix {
-            GotoRadix::Hex => "Hex default — e.g. 100, 100..1FF, +20, 50%, L10",
-            GotoRadix::Dec => "Dec default — e.g. 256, 0x100..0x1FF, +32, 50%, L10",
+            GotoRadix::Hex => t!("view.goto_bar.hint_hex").into_owned(),
+            GotoRadix::Dec => t!("view.goto_bar.hint_dec").into_owned(),
         };
         let bottom_info = match &self.parsed_result {
             None => div().px_1().text_xs().text_color(theme.muted_foreground).child(hint_text),
             Some(Ok(parsed)) => {
                 let text = if let Some(range) = &parsed.selection_range {
                     let len = range.len();
-                    let byte_word = if len == 1 { "byte" } else { "bytes" };
                     if len == 0 {
-                        format!(
-                            "Range: {}..{} (0 bytes)",
-                            hex_case.format_prefixed(parsed.target_offset),
-                            hex_case.format_prefixed(parsed.target_offset)
+                        t!(
+                            "view.goto_bar.range_empty",
+                            start = hex_case.format_prefixed(parsed.target_offset),
+                            end = hex_case.format_prefixed(parsed.target_offset)
                         )
+                        .into_owned()
                     } else {
                         let start_addr = self.address_map.offset_to_address(range.start);
                         let end_addr = self.address_map.offset_to_address(range.end.saturating_sub(1));
-                        format!(
-                            "Range: {}..{} ({} | {} {})",
-                            hex_case.format_prefixed(start_addr),
-                            hex_case.format_prefixed(end_addr),
-                            hex_case.format_prefixed(len),
-                            len,
-                            byte_word
+                        let key = if len == 1 { "view.goto_bar.range_one" } else { "view.goto_bar.range_other" };
+                        t!(
+                            key,
+                            start = hex_case.format_prefixed(start_addr),
+                            end = hex_case.format_prefixed(end_addr),
+                            hex_len = hex_case.format_prefixed(len),
+                            len = len
                         )
+                        .into_owned()
                     }
                 } else {
                     let target_addr = self.address_map.offset_to_address(parsed.target_offset);
-                    format!("Target: {} ({} dec)", hex_case.format_prefixed(target_addr), target_addr)
+                    t!("view.goto_bar.target", addr = hex_case.format_prefixed(target_addr), dec = target_addr).into_owned()
                 };
                 let max_offset = self.total_size.saturating_sub(1);
                 let max_addr = self.address_map.offset_to_address(max_offset);
                 let display_text = if parsed.is_out_of_bounds {
-                    format!("{text} ⚠ (max {})", hex_case.format_prefixed(max_addr))
+                    t!("view.goto_bar.out_of_bounds", text = text, max = hex_case.format_prefixed(max_addr)).into_owned()
                 } else {
                     text
                 };
@@ -240,35 +253,47 @@ impl Render for GotoOffsetBar {
                             .border_color(theme.border)
                             .child(
                                 if self.radix == GotoRadix::Hex {
-                                    Button::new("goto_radix_hex").label("Hex").primary().with_size(Size::XSmall)
+                                    Button::new("goto_radix_hex")
+                                        .label(t!("view.goto_bar.radix_hex").into_owned())
+                                        .primary()
+                                        .with_size(Size::XSmall)
                                 } else {
-                                    Button::new("goto_radix_hex").label("Hex").ghost().with_size(Size::XSmall)
+                                    Button::new("goto_radix_hex")
+                                        .label(t!("view.goto_bar.radix_hex").into_owned())
+                                        .ghost()
+                                        .with_size(Size::XSmall)
                                 }
-                                .tooltip("Interpret bare numbers as hexadecimal")
+                                .tooltip(t!("view.goto_bar.radix_hex_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.set_radix(GotoRadix::Hex, cx);
                                 })),
                             )
                             .child(
                                 if self.radix == GotoRadix::Dec {
-                                    Button::new("goto_radix_dec").label("Dec").primary().with_size(Size::XSmall)
+                                    Button::new("goto_radix_dec")
+                                        .label(t!("view.goto_bar.radix_dec").into_owned())
+                                        .primary()
+                                        .with_size(Size::XSmall)
                                 } else {
-                                    Button::new("goto_radix_dec").label("Dec").ghost().with_size(Size::XSmall)
+                                    Button::new("goto_radix_dec")
+                                        .label(t!("view.goto_bar.radix_dec").into_owned())
+                                        .ghost()
+                                        .with_size(Size::XSmall)
                                 }
-                                .tooltip("Interpret bare numbers as decimal")
+                                .tooltip(t!("view.goto_bar.radix_dec_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.set_radix(GotoRadix::Dec, cx);
                                 })),
                             ),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Go to Address")),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(t!("view.goto_bar.title").into_owned())),
             )
             .child(
                 Button::new("close")
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
-                    .tooltip("Close (Esc)")
+                    .tooltip(t!("view.goto_bar.close_tooltip").into_owned())
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(GotoBarEvent::Dismiss);
                     })),
@@ -324,19 +349,16 @@ impl Render for GotoOffsetBar {
                                 ),
                             )
                             .child(
-                                div()
-                                    .w(px(56.0))
-                                    .flex_shrink_0()
-                                    .child(
-                                        Button::new("go_jump")
-                                            .w_full()
-                                            .label("Go")
-                                            .primary()
-                                            .small()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.execute_jump(false, cx);
-                                            })),
-                                    ),
+                                div().w(px(56.0)).flex_shrink_0().child(
+                                    Button::new("go_jump")
+                                        .w_full()
+                                        .label(t!("view.goto_bar.go_btn").into_owned())
+                                        .primary()
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.execute_jump(false, cx);
+                                        })),
+                                ),
                             ),
                     )
                     .child(bottom_info),

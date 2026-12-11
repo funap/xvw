@@ -24,20 +24,23 @@ use crate::core::document::Document;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::{HexCase, format_size_friendly};
+use crate::core::language::Language;
 use crate::core::radix::{ByteGroupSize, ByteOrder, DisplayRadix};
 use crate::core::search::{SearchMode, TextSearchFlags, compile_search, parse_replacement_bytes};
 use crate::service::DocumentService;
 use crate::service::diff_service::{DiffExportRequest, DiffExportSideSnapshot};
 use crate::service::search_service::LimitedSearchQuery;
 use crate::ui::dialogs::diff_html_export_modal::DiffHtmlExportDialogContext;
+use crate::ui::i18n::labels::encoding_category_label;
 use crate::ui::icon::IconName;
 use crate::ui::notification;
 use crate::ui::views::editor_view::{
-    GotoBarEvent, GotoOffsetBar, SearchBar, SearchBarEvent, SearchMatchStatus, find_index_containing_offset, format_selection_for_find,
+    GotoBarEvent, GotoOffsetBar, SearchBar, SearchBarEvent, SearchMatchStatus, SearchWrappedNotice, find_index_containing_offset, format_selection_for_find,
 };
 use crate::ui::views::hex_view::{
     HexView, HexViewEvent, HorizontalScrollTarget, ScrollColumn, ScrollbarSearchMarksInput, SearchHighlightColors, blend_opaque, ensure_contrast,
 };
+use rust_i18n::t;
 
 const CONTEXT: &str = "DiffView";
 const LIVE_DIFF_DEBOUNCE_MS: u64 = 60;
@@ -260,10 +263,10 @@ pub(crate) fn collect_side_diff_highlights(
 /// Formats total differing bytes as a concise human-readable label.
 pub(crate) fn format_diff_bytes_summary(total_differences: usize) -> String {
     match total_differences {
-        0 => "Identical".to_string(),
-        1 => "1 byte differs".to_string(),
-        n if n < 1024 => format!("{n} bytes differ"),
-        n => format!("{} differ", format_size_friendly(n)),
+        0 => t!("view.diff.identical").into_owned(),
+        1 => t!("view.diff.one_byte_differs").into_owned(),
+        n if n < 1024 => t!("view.diff.bytes_differ", count = n).into_owned(),
+        n => t!("view.diff.size_differ", size = format_size_friendly(n)).into_owned(),
     }
 }
 
@@ -640,6 +643,10 @@ impl DiffView {
             cx.notify();
         }));
 
+        subscriptions.push(cx.observe_global::<Language>(|_, cx| {
+            cx.notify();
+        }));
+
         subscriptions.push(cx.observe_global::<Theme>(|this, cx| {
             this.update_highlights(cx);
             cx.notify();
@@ -815,9 +822,11 @@ impl DiffView {
 
     /// Returns the formatted tab/panel title (`Diff: <left> ↔ <right>`).
     pub fn display_title(&self) -> String {
-        let left_name = file_display_name(&self.left_document, "Left");
-        let right_name = file_display_name(&self.right_document, "Right");
-        format!("Diff: {left_name} ↔ {right_name}")
+        let left_fallback = t!("view.diff.left");
+        let right_fallback = t!("view.diff.right");
+        let left_name = file_display_name(&self.left_document, left_fallback.as_ref());
+        let right_name = file_display_name(&self.right_document, right_fallback.as_ref());
+        t!("view.diff.title", left = left_name, right = right_name).into_owned()
     }
 
     /// Returns `true` when the latest diff result contains at least one differing chunk.
@@ -934,7 +943,7 @@ impl DiffView {
             let doc = self.left_document.read().expect("left document read lock");
             DiffExportSideSnapshot {
                 path: doc.path().to_path_buf(),
-                fallback_name: None,
+                fallback_name: Some(t!("view.diff.left").into_owned()),
                 buffer: doc.buffer.clone(),
                 address_map: doc.address_map.clone(),
                 is_dirty: doc.is_dirty(),
@@ -945,7 +954,7 @@ impl DiffView {
             let doc = self.right_document.read().expect("right document read lock");
             DiffExportSideSnapshot {
                 path: doc.path().to_path_buf(),
-                fallback_name: None,
+                fallback_name: Some(t!("view.diff.right").into_owned()),
                 buffer: doc.buffer.clone(),
                 address_map: doc.address_map.clone(),
                 is_dirty: doc.is_dirty(),
@@ -1006,10 +1015,7 @@ impl DiffView {
         };
 
         if is_read_only {
-            window.push_notification(
-                notification::warning("Cannot save: document is in read-only mode. Toggle read-only mode or use Save As."),
-                cx,
-            );
+            window.push_notification(notification::warning(t!("workspace.notify_cannot_save_read_only").into_owned()), cx);
             return;
         }
 
@@ -1046,8 +1052,8 @@ impl DiffView {
                         let file_name = new_path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "document".into());
-                        window.push_notification(notification::info(format!("Saved {file_name}")), cx);
+                            .unwrap_or_else(|| t!("common.document").into_owned());
+                        window.push_notification(notification::info(t!("workspace.notify_saved_file", file = file_name).into_owned()), cx);
                         editor.update(cx, |_, cx| cx.notify());
                         if let Some(view) = diff_view.upgrade() {
                             view.update(cx, |_, cx| cx.notify());
@@ -1056,7 +1062,10 @@ impl DiffView {
                     Err(error) => {
                         let detail = crate::ui::i18n::errors::format_document_service_error(&error);
                         eprintln!("Failed to save diff document: {detail}");
-                        window.push_notification(notification::error(format!("Failed to save document: {detail}")), cx);
+                        window.push_notification(
+                            notification::error(t!("workspace.notify_failed_save_document", detail = detail).into_owned()),
+                            cx,
+                        );
                     }
                 });
             })
@@ -1070,8 +1079,11 @@ impl DiffView {
             let _ = window.update(|window, cx| match result {
                 Ok(()) => {
                     let _ = service.finalize_save_state(&document, state_id, cx);
-                    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-                    window.push_notification(notification::info(format!("Saved {file_name}")), cx);
+                    let file_name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| t!("common.document").into_owned());
+                    window.push_notification(notification::info(t!("workspace.notify_saved_file", file = file_name).into_owned()), cx);
                     editor.update(cx, |_, cx| cx.notify());
                     if let Some(view) = diff_view.upgrade() {
                         view.update(cx, |_, cx| cx.notify());
@@ -1080,7 +1092,10 @@ impl DiffView {
                 Err(error) => {
                     let detail = crate::ui::i18n::errors::format_document_service_error(&error);
                     eprintln!("Failed to save diff document: {detail}");
-                    window.push_notification(notification::error(format!("Failed to save document: {detail}")), cx);
+                    window.push_notification(
+                        notification::error(t!("workspace.notify_failed_save_document", detail = detail).into_owned()),
+                        cx,
+                    );
                 }
             });
         })
@@ -1615,7 +1630,7 @@ impl DiffView {
         if is_search_visible {
             self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
-                bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
+                bar.set_wrapped_notice(wrapped.then_some(SearchWrappedNotice::Top), cx);
             });
             self.refresh_find_match_status(cx);
         }
@@ -1659,7 +1674,7 @@ impl DiffView {
         if is_search_visible {
             self.last_find_match_range = target_range.clone();
             self.search_bar.update(cx, |bar, cx| {
-                bar.set_wrapped_notice(wrapped.then_some("Wrapped to bottom"), cx);
+                bar.set_wrapped_notice(wrapped.then_some(SearchWrappedNotice::Bottom), cx);
             });
             self.refresh_find_match_status(cx);
         }
@@ -1686,7 +1701,7 @@ impl DiffView {
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_read_only(true, cx);
             });
-            window.push_notification(notification::warning("File is read-only. Disable read-only mode to replace bytes."), cx);
+            window.push_notification(notification::warning(t!("view.editor.read_only_replace_warning").into_owned()), cx);
             return;
         }
         let replacement_bytes = match parse_replacement_bytes(replacement, mode, encoding) {
@@ -1698,7 +1713,7 @@ impl DiffView {
             }
             Err(err) => {
                 self.search_bar.update(cx, |bar, cx| {
-                    bar.set_replace_error(Some(err.to_string()), cx);
+                    bar.set_replace_error(Some(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
                 });
                 return;
             }
@@ -1719,7 +1734,7 @@ impl DiffView {
                     service.notify_document_changed(&path, cx);
                 }
                 self.search_bar.update(cx, |bar, cx| {
-                    bar.set_wrapped_notice(wrapped.then_some("Wrapped to top"), cx);
+                    bar.set_wrapped_notice(wrapped.then_some(SearchWrappedNotice::Top), cx);
                 });
                 if let Some(range) = next_range.as_ref() {
                     let hex_view = self.active_side_hex_view();
@@ -1753,7 +1768,7 @@ impl DiffView {
             self.search_bar.update(cx, |bar, cx| {
                 bar.set_read_only(true, cx);
             });
-            window.push_notification(notification::warning("File is read-only. Disable read-only mode to replace bytes."), cx);
+            window.push_notification(notification::warning(t!("view.editor.read_only_replace_warning").into_owned()), cx);
             return;
         }
         let replacement_bytes = match parse_replacement_bytes(replacement, mode, encoding) {
@@ -1765,7 +1780,7 @@ impl DiffView {
             }
             Err(err) => {
                 self.search_bar.update(cx, |bar, cx| {
-                    bar.set_replace_error(Some(err.to_string()), cx);
+                    bar.set_replace_error(Some(crate::ui::i18n::errors::format_search_parse_error(&err)), cx);
                 });
                 return;
             }
@@ -1789,10 +1804,14 @@ impl DiffView {
             hex_view.update(cx, |view, cx| {
                 view.scroll_to_byte_if_needed(cursor_offset, cx);
             });
-            let word = if replaced_count == 1 { "occurrence" } else { "occurrences" };
-            window.push_notification(notification::info(format!("Replaced {replaced_count} {word}")), cx);
+            let msg = if replaced_count == 1 {
+                t!("view.editor.replaced_one", count = replaced_count).into_owned()
+            } else {
+                t!("view.editor.replaced_other", count = replaced_count).into_owned()
+            };
+            window.push_notification(notification::info(msg), cx);
         } else {
-            window.push_notification(notification::info("No matches replaced"), cx);
+            window.push_notification(notification::info(t!("view.editor.no_matches_replaced").into_owned()), cx);
         }
 
         self.last_find_match_range = None;
@@ -2107,6 +2126,13 @@ impl DiffView {
         let is_active = self.is_left_focused() == is_left;
         let doc = if is_left { &self.left_document } else { &self.right_document };
 
+        let side_fallback = || {
+            if is_left {
+                t!("view.diff.left").into_owned()
+            } else {
+                t!("view.diff.right").into_owned()
+            }
+        };
         let (file_name, full_path, is_dirty, is_read_only) = doc
             .read()
             .map(|d| {
@@ -2116,11 +2142,11 @@ impl DiffView {
                     .and_then(|n| n.to_str())
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| if is_left { "Left".to_string() } else { "Right".to_string() });
+                    .unwrap_or_else(side_fallback);
                 (name, path.display().to_string(), d.is_dirty(), d.is_read_only())
             })
             .unwrap_or_else(|_| {
-                let fallback = if is_left { "Left" } else { "Right" }.to_string();
+                let fallback = side_fallback();
                 (fallback.clone(), fallback, false, false)
             });
 
@@ -2135,7 +2161,7 @@ impl DiffView {
         } else {
             theme.tab_bar.opacity(0.65)
         };
-        let save_tooltip = format!("Save {file_name} ({SAVE_SHORTCUT_HINT})");
+        let save_tooltip = t!("view.diff.save_file_tooltip", file = file_name, shortcut = SAVE_SHORTCUT_HINT).into_owned();
         let full_path_for_tooltip = full_path.clone();
 
         div()
@@ -2204,7 +2230,7 @@ impl DiffView {
                     .when(is_dirty && !is_read_only, |el| {
                         el.child(
                             Button::new(save_id)
-                                .label("Save")
+                                .label(t!("common.save").into_owned())
                                 .primary()
                                 .with_size(Size::XSmall)
                                 .tooltip(save_tooltip)
@@ -2304,9 +2330,9 @@ impl Render for DiffView {
         let is_computing = self.is_computing || self.diff_result.is_none();
 
         let sync_tooltip = if sync_scroll {
-            format!("Synchronized scrolling ON ({SYNC_SHORTCUT_HINT})")
+            t!("view.diff.sync_on_tooltip", shortcut = SYNC_SHORTCUT_HINT).into_owned()
         } else {
-            format!("Synchronized scrolling OFF ({SYNC_SHORTCUT_HINT})")
+            t!("view.diff.sync_off_tooltip", shortcut = SYNC_SHORTCUT_HINT).into_owned()
         };
 
         let left_header = self.render_pane_header(true, left_len, right_len, cx);
@@ -2339,9 +2365,17 @@ impl Render for DiffView {
                     .border_color(theme.border)
                     .child(
                         if sync_scroll {
-                            Button::new("sync-scroll").icon(IconName::Check).primary().small().label("Sync")
+                            Button::new("sync-scroll")
+                                .icon(IconName::Check)
+                                .primary()
+                                .small()
+                                .label(t!("view.diff.sync_btn").into_owned())
                         } else {
-                            Button::new("sync-scroll").icon(IconName::Minus).ghost().small().label("Sync")
+                            Button::new("sync-scroll")
+                                .icon(IconName::Minus)
+                                .ghost()
+                                .small()
+                                .label(t!("view.diff.sync_btn").into_owned())
                         }
                         .tooltip(sync_tooltip)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2353,8 +2387,8 @@ impl Render for DiffView {
                             .icon(IconName::GitCompare)
                             .ghost()
                             .small()
-                            .label("Swap")
-                            .tooltip("Swap Left and Right panes")
+                            .label(t!("view.diff.swap_btn").into_owned())
+                            .tooltip(t!("view.diff.swap_tooltip").into_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.swap_documents(window, cx);
                             })),
@@ -2364,8 +2398,8 @@ impl Render for DiffView {
                             .icon(IconName::Redo)
                             .ghost()
                             .small()
-                            .label("Refresh")
-                            .tooltip("Recompute differences")
+                            .label(t!("view.diff.refresh_btn").into_owned())
+                            .tooltip(t!("view.diff.refresh_tooltip").into_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.refresh_diff(window, cx);
                             })),
@@ -2377,7 +2411,7 @@ impl Render for DiffView {
                             .small()
                             .label(current_encoding.label())
                             .dropdown_caret(true)
-                            .tooltip("Change text encoding for both panes")
+                            .tooltip(t!("view.diff.encoding_tooltip").into_owned())
                             .dropdown_menu(move |menu, window, cx| {
                                 let menu = Encoding::primary_encodings().iter().copied().fold(menu, |menu, encoding| {
                                     let view = diff_view_weak.clone();
@@ -2397,7 +2431,7 @@ impl Render for DiffView {
                                 let menu = menu.separator();
                                 Encoding::secondary_categories().iter().fold(menu, |menu, (cat, encs)| {
                                     let view = diff_view_weak.clone();
-                                    menu.submenu(cat.label(), window, cx, move |menu, _window, _cx| {
+                                    menu.submenu(encoding_category_label(*cat), window, cx, move |menu, _window, _cx| {
                                         encs.iter().copied().fold(menu, |menu, encoding| {
                                             let view = view.clone();
                                             menu.item(PopupMenuItem::new(encoding.label()).checked(encoding == current_encoding).on_click(
@@ -2418,11 +2452,19 @@ impl Render for DiffView {
                     .child(div().w_px().h_4().bg(theme.border))
                     .child(
                         if self.is_search_visible {
-                            Button::new("diff-find").icon(IconName::Search).primary().small().label("Find")
+                            Button::new("diff-find")
+                                .icon(IconName::Search)
+                                .primary()
+                                .small()
+                                .label(t!("view.diff.find_btn").into_owned())
                         } else {
-                            Button::new("diff-find").icon(IconName::Search).ghost().small().label("Find")
+                            Button::new("diff-find")
+                                .icon(IconName::Search)
+                                .ghost()
+                                .small()
+                                .label(t!("view.diff.find_btn").into_owned())
                         }
-                        .tooltip(format!("Find in active pane ({FIND_SHORTCUT_HINT})"))
+                        .tooltip(t!("view.diff.find_tooltip", shortcut = FIND_SHORTCUT_HINT).into_owned())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_search(&ToggleSearch, window, cx);
                         })),
@@ -2433,8 +2475,8 @@ impl Render for DiffView {
                             .icon(IconName::FileCode)
                             .ghost()
                             .small()
-                            .label("Export HTML")
-                            .tooltip("Export Diff Report as HTML...")
+                            .label(t!("view.diff.export_html_btn").into_owned())
+                            .tooltip(t!("view.diff.export_html_tooltip").into_owned())
                             .on_click(cx.listener(|_, _, window, cx| {
                                 window.dispatch_action(Box::new(ExportDiffHtml), cx);
                             })),
@@ -2452,7 +2494,7 @@ impl Render for DiffView {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(Icon::new(IconName::LoaderCircle).size_3())
-                            .child("Comparing...")
+                            .child(t!("view.diff.comparing").into_owned())
                             .into_any_element()
                     } else if diff_count == 0 {
                         div()
@@ -2467,7 +2509,7 @@ impl Render for DiffView {
                             .font_medium()
                             .text_color(theme.success)
                             .child(Icon::new(IconName::Check).size_3())
-                            .child("Identical")
+                            .child(t!("view.diff.identical").into_owned())
                             .into_any_element()
                     } else {
                         div()
@@ -2496,7 +2538,7 @@ impl Render for DiffView {
                                         .text_color(theme.foreground)
                                         .cursor_pointer()
                                         .hover(|s| s.bg(theme.secondary))
-                                        .tooltip(|_window, cx| cx.new(|_| Tooltip::new("Click to scroll to current difference")).into())
+                                        .tooltip(|_window, cx| cx.new(|_| Tooltip::new(t!("view.diff.scroll_to_diff_tooltip").into_owned())).into())
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _window, cx| {
@@ -2511,7 +2553,7 @@ impl Render for DiffView {
                                     .text_xs()
                                     .font_medium()
                                     .text_color(theme.foreground)
-                                    .child(format!("Diff {current_index}/{diff_count}")),
+                                    .child(t!("view.diff.diff_counter", current = current_index, total = diff_count).into_owned()),
                             )
                             .into_any_element()
                     })
@@ -2521,7 +2563,7 @@ impl Render for DiffView {
                             .ghost()
                             .small()
                             .disabled(diff_count == 0)
-                            .tooltip("Previous Difference (Shift+F3)")
+                            .tooltip(t!("view.diff.prev_diff_tooltip").into_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.prev_difference(&PrevDifference, window, cx);
                             })),
@@ -2532,7 +2574,7 @@ impl Render for DiffView {
                             .ghost()
                             .small()
                             .disabled(diff_count == 0)
-                            .tooltip("Next Difference (F3)")
+                            .tooltip(t!("view.diff.next_diff_tooltip").into_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.next_difference(&NextDifference, window, cx);
                             })),
@@ -2635,9 +2677,11 @@ impl crate::ui::pane::WorkspaceTab for Entity<DiffView> {
 
     fn documents(&self, cx: &App) -> Vec<(Arc<RwLock<Document>>, String)> {
         let dp = self.read(cx);
+        let left_fallback = t!("view.diff.left");
+        let right_fallback = t!("view.diff.right");
         vec![
-            (dp.left_document.clone(), file_display_name(&dp.left_document, "Left")),
-            (dp.right_document.clone(), file_display_name(&dp.right_document, "Right")),
+            (dp.left_document.clone(), file_display_name(&dp.left_document, left_fallback.as_ref())),
+            (dp.right_document.clone(), file_display_name(&dp.right_document, right_fallback.as_ref())),
         ]
     }
 

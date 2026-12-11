@@ -1,5 +1,6 @@
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
+use crate::core::language::Language;
 use crate::core::search::{SearchMode, TextSearchFlags};
 use crate::ui::components::EventInterceptionExt;
 use crate::ui::icon::IconName;
@@ -10,7 +11,8 @@ use gpui_kit::component::{
     input::{self, Input, InputState},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Task, Window, actions, div, px};
+use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Subscription, Task, Window, actions, div, px};
+use rust_i18n::t;
 
 use super::history::InputHistory;
 
@@ -21,6 +23,21 @@ actions!(
     search_bar,
     [SearchBarEnter, SearchBarShiftEnter, SearchDismiss, SearchHistoryPrev, SearchHistoryNext]
 );
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchWrappedNotice {
+    Top,
+    Bottom,
+}
+
+impl SearchWrappedNotice {
+    fn label(self) -> String {
+        match self {
+            Self::Top => t!("view.search_bar.wrapped_to_top").into_owned(),
+            Self::Bottom => t!("view.search_bar.wrapped_to_bottom").into_owned(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SearchMatchStatus {
@@ -105,7 +122,7 @@ pub(super) fn format_match_status_label(status: &SearchMatchStatus) -> Option<St
     match status {
         SearchMatchStatus::None | SearchMatchStatus::Error(_) => None,
         SearchMatchStatus::Scanning => Some("...".to_string()),
-        SearchMatchStatus::Count { total: 0, .. } => Some("No results".to_string()),
+        SearchMatchStatus::Count { total: 0, .. } => Some(t!("view.search_bar.no_results").into_owned()),
         SearchMatchStatus::Count {
             current: Some(idx),
             total,
@@ -120,7 +137,7 @@ pub(super) fn format_match_status_label(status: &SearchMatchStatus) -> Option<St
             current: None,
             total,
             truncated: false,
-        } => Some(format!("{total} found")),
+        } => Some(t!("view.search_bar.found_count", total = total).into_owned()),
         SearchMatchStatus::Count {
             current: None,
             total,
@@ -129,10 +146,10 @@ pub(super) fn format_match_status_label(status: &SearchMatchStatus) -> Option<St
     }
 }
 
-fn replace_placeholder(mode: SearchMode) -> &'static str {
+fn replace_placeholder(mode: SearchMode) -> String {
     match mode {
-        SearchMode::Hex => "Replace with hex (e.g. 90 90)...",
-        SearchMode::Text => "Replace with text...",
+        SearchMode::Hex => t!("view.search_bar.replace_placeholder_hex").into_owned(),
+        SearchMode::Text => t!("view.search_bar.replace_placeholder_text").into_owned(),
     }
 }
 
@@ -145,13 +162,14 @@ pub struct SearchBar {
     replace_visible: bool,
     is_read_only: bool,
     match_status: SearchMatchStatus,
-    wrapped_notice: Option<&'static str>,
+    wrapped_notice: Option<SearchWrappedNotice>,
     replace_error: Option<String>,
     find_history: InputHistory,
     replace_history: InputHistory,
     suppress_find_history_reset: bool,
     suppress_replace_history_reset: bool,
     debounce_task: Option<Task<()>>,
+    _language_subscription: Subscription,
 }
 
 impl EventEmitter<SearchBarEvent> for SearchBar {}
@@ -212,6 +230,18 @@ impl SearchBar {
         })
         .detach();
 
+        let _language_subscription = cx.observe_global_in::<Language>(window, |this, window, cx| {
+            let find_ph = this.mode.placeholder();
+            let replace_ph = replace_placeholder(this.mode);
+            this.input.update(cx, |input, cx| {
+                input.set_placeholder(find_ph, window, cx);
+            });
+            this.replace_input.update(cx, |input, cx| {
+                input.set_placeholder(replace_ph, window, cx);
+            });
+            cx.notify();
+        });
+
         Self {
             focus_handle,
             input,
@@ -228,6 +258,7 @@ impl SearchBar {
             suppress_find_history_reset: false,
             suppress_replace_history_reset: false,
             debounce_task: None,
+            _language_subscription,
         }
     }
 
@@ -315,7 +346,7 @@ impl SearchBar {
         }
     }
 
-    pub fn set_wrapped_notice(&mut self, notice: Option<&'static str>, cx: &mut Context<Self>) {
+    pub fn set_wrapped_notice(&mut self, notice: Option<SearchWrappedNotice>, cx: &mut Context<Self>) {
         if self.wrapped_notice != notice {
             self.wrapped_notice = notice;
             cx.notify();
@@ -491,11 +522,8 @@ impl Render for SearchBar {
             _ => None,
         };
         let replace_disabled = self.is_read_only || is_query_empty || query_error.is_some();
-        let replace_toggle_tooltip = if cfg!(target_os = "macos") {
-            "Toggle Replace (Option+Cmd+F)"
-        } else {
-            "Toggle Replace (Ctrl+H)"
-        };
+        let replace_shortcut = if cfg!(target_os = "macos") { "Option+Cmd+F" } else { "Ctrl+H" };
+        let replace_toggle_tooltip = t!("view.search_bar.toggle_replace_tooltip", shortcut = replace_shortcut).into_owned();
 
         let header_strip = div()
             .flex()
@@ -523,9 +551,15 @@ impl Render for SearchBar {
                             .border_color(theme.border)
                             .child(
                                 if self.mode == SearchMode::Hex {
-                                    Button::new("hex_mode").label("Hex").primary().with_size(Size::XSmall)
+                                    Button::new("hex_mode")
+                                        .label(t!("panel.search.mode_hex").into_owned())
+                                        .primary()
+                                        .with_size(Size::XSmall)
                                 } else {
-                                    Button::new("hex_mode").label("Hex").ghost().with_size(Size::XSmall)
+                                    Button::new("hex_mode")
+                                        .label(t!("panel.search.mode_hex").into_owned())
+                                        .ghost()
+                                        .with_size(Size::XSmall)
                                 }
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_mode_change(SearchMode::Hex, window, cx);
@@ -533,9 +567,15 @@ impl Render for SearchBar {
                             )
                             .child(
                                 if self.mode == SearchMode::Text {
-                                    Button::new("text_mode").label("Text").primary().with_size(Size::XSmall)
+                                    Button::new("text_mode")
+                                        .label(t!("panel.search.mode_text").into_owned())
+                                        .primary()
+                                        .with_size(Size::XSmall)
                                 } else {
-                                    Button::new("text_mode").label("Text").ghost().with_size(Size::XSmall)
+                                    Button::new("text_mode")
+                                        .label(t!("panel.search.mode_text").into_owned())
+                                        .ghost()
+                                        .with_size(Size::XSmall)
                                 }
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_mode_change(SearchMode::Text, window, cx);
@@ -553,9 +593,9 @@ impl Render for SearchBar {
                                     Button::new("match_case").label("Aa").ghost().with_size(Size::XSmall)
                                 }
                                 .tooltip(if match_case {
-                                    "Match Case: On (click for case-insensitive)"
+                                    t!("panel.search.match_case_on").into_owned()
                                 } else {
-                                    "Match Case: Off (click for case-sensitive)"
+                                    t!("panel.search.match_case_off").into_owned()
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_case_insensitive(cx);
@@ -567,7 +607,7 @@ impl Render for SearchBar {
                                 } else {
                                     Button::new("regex_mode").label(".*").ghost().with_size(Size::XSmall)
                                 }
-                                .tooltip("Use Regular Expression (bytes)")
+                                .tooltip(t!("panel.search.regex_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_regex(cx);
                                 })),
@@ -589,7 +629,7 @@ impl Render for SearchBar {
                                 .text_xs()
                                 .whitespace_nowrap()
                                 .text_color(theme.muted_foreground)
-                                .child(notice),
+                                .child(notice.label()),
                         )
                     })
                     .when_some(match_label, |el, label| {
@@ -610,7 +650,7 @@ impl Render for SearchBar {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Close)
-                            .tooltip("Close search (Esc)")
+                            .tooltip(t!("view.search_bar.close_tooltip").into_owned())
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(SearchBarEvent::Dismiss);
                             })),
@@ -664,7 +704,7 @@ impl Render for SearchBar {
                                 .w_full()
                                 .small()
                                 .icon(IconName::ChevronUp)
-                                .tooltip("Previous match (Shift+Enter)")
+                                .tooltip(t!("view.search_bar.prev_match_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_prev(cx);
                                 })),
@@ -676,7 +716,7 @@ impl Render for SearchBar {
                                 .w_full()
                                 .small()
                                 .icon(IconName::ChevronDown)
-                                .tooltip("Next match (Enter)")
+                                .tooltip(t!("view.search_bar.next_match_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_next(cx);
                                 })),
@@ -709,13 +749,13 @@ impl Render for SearchBar {
                             div().flex_1().child(
                                 Button::new("replace_one")
                                     .w_full()
-                                    .label("Replace")
+                                    .label(t!("view.search_bar.replace_btn").into_owned())
                                     .small()
                                     .disabled(replace_disabled)
                                     .tooltip(if self.is_read_only {
-                                        "File is read-only"
+                                        t!("view.search_bar.file_read_only").into_owned()
                                     } else {
-                                        "Replace current match (Enter in replace field)"
+                                        t!("view.search_bar.replace_one_tooltip").into_owned()
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.emit_replace(cx);
@@ -726,13 +766,13 @@ impl Render for SearchBar {
                             div().w(px(REPLACE_ALL_WIDTH)).flex_shrink_0().child(
                                 Button::new("replace_all")
                                     .w_full()
-                                    .label("All")
+                                    .label(t!("view.search_bar.replace_all_btn").into_owned())
                                     .small()
                                     .disabled(replace_disabled)
                                     .tooltip(if self.is_read_only {
-                                        "File is read-only"
+                                        t!("view.search_bar.file_read_only").into_owned()
                                     } else {
-                                        "Replace all matches (single Undo step)"
+                                        t!("view.search_bar.replace_all_tooltip").into_owned()
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.emit_replace_all(cx);
@@ -764,7 +804,7 @@ impl Render for SearchBar {
                     .text_xs()
                     .text_color(theme.warning)
                     .child(Icon::new(IconName::TriangleAlert).size_3().text_color(theme.warning))
-                    .child("Read-only mode is enabled — unlock read-only to replace bytes"),
+                    .child(t!("view.search_bar.read_only_banner").into_owned()),
             )
         } else {
             None

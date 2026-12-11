@@ -271,7 +271,7 @@ impl Render for HexView {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .when(can_scroll_left, |el| el.pl(px(16.0)))
-                            .child("Comment")
+                            .child(rust_i18n::t!("view.hex.col_comment").into_owned())
                             .when(can_scroll_left, |el| el.child(header_clip_indicator(true, theme)))
                             .when(can_scroll_right, |el| el.child(header_clip_indicator(false, theme)))
                             .on_mouse_down(
@@ -335,7 +335,7 @@ impl Render for HexView {
                                 .overflow_hidden()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Address")
+                                .child(rust_i18n::t!("view.hex.col_address").into_owned())
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, event: &MouseDownEvent, _window, cx| {
@@ -516,7 +516,7 @@ impl Render for HexView {
                                                 .overflow_hidden()
                                                 .relative()
                                                 .when(is_desc_clipped_left, |el| el.pl(px(16.0)))
-                                                .child("Description")
+                                                .child(rust_i18n::t!("view.hex.col_description").into_owned())
                                                 .when(is_desc_clipped_left, |el| el.child(header_clip_indicator(true, theme)))
                                                 .when(is_desc_clipped_right, |el| el.child(header_clip_indicator(false, theme)))
                                                 .on_mouse_down(
@@ -1692,147 +1692,227 @@ impl Render for HexView {
                             has_custom_layout: !ed.custom_layout().is_empty(),
                         }
                     };
+                    use crate::core::bookmark::BookmarkColor;
+                    use crate::ui::i18n::labels::bookmark_color_name;
+                    use rust_i18n::t;
+
                     menu.action_context(focus_handle.clone())
-                        .menu_with_disabled("Undo", Box::new(Undo), state.undo_disabled())
-                        .menu_with_disabled("Redo", Box::new(Redo), state.redo_disabled())
-                        .menu_with_disabled("Cut", Box::new(Cut), state.cut_disabled())
-                        .menu_with_disabled("Copy", Box::new(Copy), state.copy_disabled())
-                        .submenu("Copy As", window, cx, move |menu, _window, _cx| {
+                        .menu_with_disabled(t!("menu.edit.undo").into_owned(), Box::new(Undo), state.undo_disabled())
+                        .menu_with_disabled(t!("menu.edit.redo").into_owned(), Box::new(Redo), state.redo_disabled())
+                        .menu_with_disabled(t!("menu.edit.cut").into_owned(), Box::new(Cut), state.cut_disabled())
+                        .menu_with_disabled(t!("menu.edit.copy").into_owned(), Box::new(Copy), state.copy_disabled())
+                        .submenu(t!("menu.edit.copy_as").into_owned(), window, cx, move |menu, _window, _cx| {
                             let disabled = state.copy_disabled();
-                            menu.menu_with_disabled("Hex Dump", Box::new(CopyAsHexDump), disabled)
-                                .menu_with_disabled("C++ Array", Box::new(CopyAsCppArray), disabled)
-                                .menu_with_disabled("Hex Stream", Box::new(CopyAsHexStream), disabled)
-                                .menu_with_disabled("Hex with Spaces", Box::new(CopyAsHexSpaces), disabled)
-                                .menu_with_disabled("Printable Text", Box::new(CopyAsPrintableText), disabled)
-                                .menu_with_disabled("Base64", Box::new(CopyAsBase64), disabled)
-                                .menu_with_disabled("Escaped String", Box::new(CopyAsEscapedString), disabled)
-                                .menu_with_disabled("Binary", Box::new(CopyAsBinary), disabled)
-                                .menu_with_disabled("Rust Array", Box::new(CopyAsRustArray), disabled)
-                                .menu_with_disabled("JSON Array", Box::new(CopyAsJsonArray), disabled)
+                            menu.menu_with_disabled(t!("view.hex.menu_hex_dump").into_owned(), Box::new(CopyAsHexDump), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_cpp_array").into_owned(), Box::new(CopyAsCppArray), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_hex_stream").into_owned(), Box::new(CopyAsHexStream), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_hex_spaces").into_owned(), Box::new(CopyAsHexSpaces), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_printable_text").into_owned(), Box::new(CopyAsPrintableText), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_base64").into_owned(), Box::new(CopyAsBase64), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_escaped_string").into_owned(), Box::new(CopyAsEscapedString), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_binary").into_owned(), Box::new(CopyAsBinary), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_rust_array").into_owned(), Box::new(CopyAsRustArray), disabled)
+                                .menu_with_disabled(t!("view.hex.menu_json_array").into_owned(), Box::new(CopyAsJsonArray), disabled)
                         })
-                        .menu_with_disabled("Paste", Box::new(Paste), state.paste_disabled())
-                        .menu_with_disabled("Fill Selection...", Box::new(FillSelection), state.fill_selection_disabled())
+                        .menu_with_disabled(t!("menu.edit.paste").into_owned(), Box::new(Paste), state.paste_disabled())
+                        .menu_with_disabled(
+                            t!("menu.edit.fill_selection").into_owned(),
+                            Box::new(FillSelection),
+                            state.fill_selection_disabled(),
+                        )
                         .separator()
-                        .submenu("Decompress Selection", window, cx, move |menu, _window, _cx| {
+                        .submenu(t!("menu.analysis.decompress_selection").into_owned(), window, cx, move |menu, _window, _cx| {
                             let disabled = state.decompress_selection_disabled();
                             CompressionAlgorithm::ALL.into_iter().fold(menu, |menu, algorithm| {
                                 menu.menu_with_disabled(algorithm.label(), Box::new(DecompressSelection { algorithm }), disabled)
                             })
                         })
                         .separator()
-                        .submenu("Send to Scratchpad", window, cx, move |menu, _window, _cx| {
+                        .submenu(t!("view.hex.menu_send_to_scratchpad").into_owned(), window, cx, move |menu, _window, _cx| {
                             menu.menu_with_icon_and_disabled(
-                                "Offset",
+                                t!("view.hex.menu_offset").into_owned(),
                                 IconName::Hash,
                                 Box::new(crate::actions::InsertActiveOffsetOnly),
                                 state.send_offset_to_scratchpad_disabled(),
                             )
                             .menu_with_icon_and_disabled(
-                                "Hex Bytes",
+                                t!("view.hex.menu_hex_bytes").into_owned(),
                                 IconName::Binary,
                                 Box::new(crate::actions::InsertActiveHexBytes),
                                 state.send_bytes_to_scratchpad_disabled(),
                             )
                             .menu_with_icon_and_disabled(
-                                "Text / String",
+                                t!("view.hex.menu_text_string").into_owned(),
                                 IconName::FileText,
                                 Box::new(crate::actions::InsertActiveText),
                                 state.send_bytes_to_scratchpad_disabled(),
                             )
                         })
                         .separator()
-                        .submenu("Bookmark", window, cx, move |menu, _window, _cx| {
+                        .submenu(t!("menu.edit.bookmark").into_owned(), window, cx, move |menu, _window, _cx| {
                             let add_disabled = state.add_bookmark_disabled();
                             let clear_disabled = state.clear_bookmark_disabled();
-                            menu.menu_with_disabled("Red", Box::new(BookmarkRed), add_disabled)
-                                .menu_with_disabled("Orange", Box::new(BookmarkOrange), add_disabled)
-                                .menu_with_disabled("Yellow", Box::new(BookmarkYellow), add_disabled)
-                                .menu_with_disabled("Green", Box::new(BookmarkGreen), add_disabled)
-                                .menu_with_disabled("Cyan", Box::new(BookmarkCyan), add_disabled)
-                                .menu_with_disabled("Blue", Box::new(BookmarkBlue), add_disabled)
-                                .menu_with_disabled("Purple", Box::new(BookmarkPurple), add_disabled)
-                                .menu_with_disabled("Pink", Box::new(BookmarkPink), add_disabled)
+                            menu.menu_with_disabled(bookmark_color_name(BookmarkColor::Red), Box::new(BookmarkRed), add_disabled)
+                                .menu_with_disabled(bookmark_color_name(BookmarkColor::Orange), Box::new(BookmarkOrange), add_disabled)
+                                .menu_with_disabled(bookmark_color_name(BookmarkColor::Yellow), Box::new(BookmarkYellow), add_disabled)
+                                .menu_with_disabled(bookmark_color_name(BookmarkColor::Green), Box::new(BookmarkGreen), add_disabled)
+                                .menu_with_disabled(bookmark_color_name(BookmarkColor::Cyan), Box::new(BookmarkCyan), add_disabled)
+                                .menu_with_disabled(bookmark_color_name(BookmarkColor::Blue), Box::new(BookmarkBlue), add_disabled)
+                                .menu_with_disabled(bookmark_color_name(BookmarkColor::Purple), Box::new(BookmarkPurple), add_disabled)
+                                .menu_with_disabled(bookmark_color_name(BookmarkColor::Pink), Box::new(BookmarkPink), add_disabled)
                                 .separator()
-                                .menu_with_disabled("Clear Bookmark", Box::new(ClearBookmark), clear_disabled)
-                                .menu_with_disabled("Clear All Bookmarks", Box::new(ClearAllBookmarks), clear_disabled)
+                                .menu_with_disabled(t!("menu.edit.clear_bookmark").into_owned(), Box::new(ClearBookmark), clear_disabled)
+                                .menu_with_disabled(t!("menu.edit.clear_all_bookmarks").into_owned(), Box::new(ClearAllBookmarks), clear_disabled)
                                 .separator()
-                                .menu("Show Bookmarks Panel", Box::new(ShowBookmarksTab))
-                                .menu_with_disabled("Export Bookmarks...", Box::new(ExportBookmarks), state.export_bookmarks_disabled())
-                                .menu_with_disabled("Import Bookmarks...", Box::new(ImportBookmarks), state.import_bookmarks_disabled())
-                        })
-                        .submenu("Bookmark Visibility", window, cx, move |menu, window, cx| {
-                            let color_filter_disabled = state.bookmark_color_filter_disabled();
-                            menu.menu_with_disabled("Show All Bookmarks", Box::new(ShowAllBookmarks), state.show_all_bookmarks_disabled())
-                                .menu_with_disabled("Hide All Bookmarks", Box::new(HideAllBookmarks), state.hide_all_bookmarks_disabled())
-                                .separator()
-                                .menu_with_check_and_disabled(
-                                    "Show Only Bookmarked Regions",
-                                    state.hide_unbookmarked,
-                                    Box::new(ToggleHideUnbookmarked),
-                                    state.toggle_hide_unbookmarked_disabled(),
+                                .menu(t!("view.hex.menu_show_bookmarks_panel").into_owned(), Box::new(ShowBookmarksTab))
+                                .menu_with_disabled(
+                                    t!("menu.edit.export_bookmarks").into_owned(),
+                                    Box::new(ExportBookmarks),
+                                    state.export_bookmarks_disabled(),
                                 )
-                                .separator()
-                                .menu_with_disabled("Unfold at Cursor", Box::new(UnfoldBookmarkAtCursor), state.unfold_at_cursor_disabled())
-                                .separator()
-                                .submenu("Toggle by Color", window, cx, move |m, _window, _cx| {
-                                    m.menu_with_disabled("Red", Box::new(ToggleBookmarkRed), color_filter_disabled)
-                                        .menu_with_disabled("Orange", Box::new(ToggleBookmarkOrange), color_filter_disabled)
-                                        .menu_with_disabled("Yellow", Box::new(ToggleBookmarkYellow), color_filter_disabled)
-                                        .menu_with_disabled("Green", Box::new(ToggleBookmarkGreen), color_filter_disabled)
-                                        .menu_with_disabled("Cyan", Box::new(ToggleBookmarkCyan), color_filter_disabled)
-                                        .menu_with_disabled("Blue", Box::new(ToggleBookmarkBlue), color_filter_disabled)
-                                        .menu_with_disabled("Purple", Box::new(ToggleBookmarkPurple), color_filter_disabled)
-                                        .menu_with_disabled("Pink", Box::new(ToggleBookmarkPink), color_filter_disabled)
-                                })
-                                .submenu("Show Only Color", window, cx, move |m, _window, _cx| {
-                                    m.menu_with_disabled("Only Red", Box::new(ShowOnlyBookmarkRed), color_filter_disabled)
-                                        .menu_with_disabled("Only Orange", Box::new(ShowOnlyBookmarkOrange), color_filter_disabled)
-                                        .menu_with_disabled("Only Yellow", Box::new(ShowOnlyBookmarkYellow), color_filter_disabled)
-                                        .menu_with_disabled("Only Green", Box::new(ShowOnlyBookmarkGreen), color_filter_disabled)
-                                        .menu_with_disabled("Only Cyan", Box::new(ShowOnlyBookmarkCyan), color_filter_disabled)
-                                        .menu_with_disabled("Only Blue", Box::new(ShowOnlyBookmarkBlue), color_filter_disabled)
-                                        .menu_with_disabled("Only Purple", Box::new(ShowOnlyBookmarkPurple), color_filter_disabled)
-                                        .menu_with_disabled("Only Pink", Box::new(ShowOnlyBookmarkPink), color_filter_disabled)
-                                })
+                                .menu_with_disabled(
+                                    t!("menu.edit.import_bookmarks").into_owned(),
+                                    Box::new(ImportBookmarks),
+                                    state.import_bookmarks_disabled(),
+                                )
                         })
-                        .submenu("Structure", window, cx, move |menu, _window, _cx| {
+                        .submenu(t!("menu.edit.bookmark_visibility").into_owned(), window, cx, move |menu, window, cx| {
+                            let color_filter_disabled = state.bookmark_color_filter_disabled();
+                            menu.menu_with_disabled(
+                                t!("menu.edit.show_all_bookmarks").into_owned(),
+                                Box::new(ShowAllBookmarks),
+                                state.show_all_bookmarks_disabled(),
+                            )
+                            .menu_with_disabled(
+                                t!("menu.edit.hide_all_bookmarks").into_owned(),
+                                Box::new(HideAllBookmarks),
+                                state.hide_all_bookmarks_disabled(),
+                            )
+                            .separator()
+                            .menu_with_check_and_disabled(
+                                t!("menu.edit.show_only_bookmarked").into_owned(),
+                                state.hide_unbookmarked,
+                                Box::new(ToggleHideUnbookmarked),
+                                state.toggle_hide_unbookmarked_disabled(),
+                            )
+                            .separator()
+                            .menu_with_disabled(
+                                t!("menu.edit.unfold_at_cursor").into_owned(),
+                                Box::new(UnfoldBookmarkAtCursor),
+                                state.unfold_at_cursor_disabled(),
+                            )
+                            .separator()
+                            .submenu(t!("menu.edit.toggle_by_color").into_owned(), window, cx, move |m, _window, _cx| {
+                                m.menu_with_disabled(bookmark_color_name(BookmarkColor::Red), Box::new(ToggleBookmarkRed), color_filter_disabled)
+                                    .menu_with_disabled(
+                                        bookmark_color_name(BookmarkColor::Orange),
+                                        Box::new(ToggleBookmarkOrange),
+                                        color_filter_disabled,
+                                    )
+                                    .menu_with_disabled(
+                                        bookmark_color_name(BookmarkColor::Yellow),
+                                        Box::new(ToggleBookmarkYellow),
+                                        color_filter_disabled,
+                                    )
+                                    .menu_with_disabled(bookmark_color_name(BookmarkColor::Green), Box::new(ToggleBookmarkGreen), color_filter_disabled)
+                                    .menu_with_disabled(bookmark_color_name(BookmarkColor::Cyan), Box::new(ToggleBookmarkCyan), color_filter_disabled)
+                                    .menu_with_disabled(bookmark_color_name(BookmarkColor::Blue), Box::new(ToggleBookmarkBlue), color_filter_disabled)
+                                    .menu_with_disabled(
+                                        bookmark_color_name(BookmarkColor::Purple),
+                                        Box::new(ToggleBookmarkPurple),
+                                        color_filter_disabled,
+                                    )
+                                    .menu_with_disabled(bookmark_color_name(BookmarkColor::Pink), Box::new(ToggleBookmarkPink), color_filter_disabled)
+                            })
+                            .submenu(t!("menu.edit.show_only_color").into_owned(), window, cx, move |m, _window, _cx| {
+                                m.menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Red)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkRed),
+                                    color_filter_disabled,
+                                )
+                                .menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Orange)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkOrange),
+                                    color_filter_disabled,
+                                )
+                                .menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Yellow)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkYellow),
+                                    color_filter_disabled,
+                                )
+                                .menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Green)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkGreen),
+                                    color_filter_disabled,
+                                )
+                                .menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Cyan)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkCyan),
+                                    color_filter_disabled,
+                                )
+                                .menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Blue)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkBlue),
+                                    color_filter_disabled,
+                                )
+                                .menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Purple)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkPurple),
+                                    color_filter_disabled,
+                                )
+                                .menu_with_disabled(
+                                    t!("menu.edit.only_color", color = bookmark_color_name(BookmarkColor::Pink)).into_owned(),
+                                    Box::new(ShowOnlyBookmarkPink),
+                                    color_filter_disabled,
+                                )
+                            })
+                        })
+                        .submenu(t!("menu.analysis.structure").into_owned(), window, cx, move |menu, _window, _cx| {
                             menu.menu_with_check_and_disabled(
-                                "Toggle Inline Structure View",
+                                t!("menu.analysis.toggle_inline_structure").into_owned(),
                                 state.inline_structure_checked(),
                                 Box::new(ToggleInlineStructureView),
                                 state.structure_action_disabled(),
                             )
                             .menu_with_disabled(
-                                "Load Structure Definition...",
+                                t!("view.hex.menu_load_structure_definition").into_owned(),
                                 Box::new(LoadStructureDefinition),
                                 state.structure_action_disabled(),
                             )
                             .menu_with_disabled(
-                                "Clear Structure Definition",
+                                t!("view.hex.menu_clear_structure_definition").into_owned(),
                                 Box::new(ClearStructureDefinition),
                                 state.clear_structure_disabled(),
                             )
                             .separator()
-                            .menu("Show Structure Panel", Box::new(ShowStructureTab))
+                            .menu(t!("view.hex.menu_show_structure_panel").into_owned(), Box::new(ShowStructureTab))
                         })
                         .separator()
-                        .menu("Find / Replace...", Box::new(ToggleSearch))
-                        .menu("Go to Address...", Box::new(crate::actions::ToggleGoToAddress))
+                        .menu(t!("view.hex.menu_find_replace").into_owned(), Box::new(ToggleSearch))
+                        .menu(t!("menu.go.go_to_address").into_owned(), Box::new(crate::actions::ToggleGoToAddress))
                         .menu_with_disabled(
-                            "Switch Hex / ASCII Column",
+                            t!("menu.go.switch_hex_ascii").into_owned(),
                             Box::new(crate::actions::ToggleEditColumn),
                             state.switch_column_disabled(),
                         )
-                        .menu_with_disabled("Select All", Box::new(SelectAll), state.select_all_disabled())
+                        .menu_with_disabled(t!("menu.edit.select_all").into_owned(), Box::new(SelectAll), state.select_all_disabled())
                         .separator()
-                        .menu_with_disabled("Break Line", Box::new(AddCustomBreak), state.add_break_or_join_disabled())
-                        .menu_with_disabled("Join Lines", Box::new(JoinLine), state.add_break_or_join_disabled())
                         .menu_with_disabled(
-                            "Reset Breaks in Selection",
+                            t!("menu.view.break_line").into_owned(),
+                            Box::new(AddCustomBreak),
+                            state.add_break_or_join_disabled(),
+                        )
+                        .menu_with_disabled(t!("menu.view.join_lines").into_owned(), Box::new(JoinLine), state.add_break_or_join_disabled())
+                        .menu_with_disabled(
+                            t!("menu.view.reset_breaks_in_selection").into_owned(),
                             Box::new(RemoveCustomBreaksInRange),
                             state.reset_breaks_in_selection_disabled(),
                         )
-                        .menu_with_disabled("Reset Layout", Box::new(ClearAllCustomBreaks), state.reset_layout_disabled())
+                        .menu_with_disabled(
+                            t!("view.hex.menu_reset_layout").into_owned(),
+                            Box::new(ClearAllCustomBreaks),
+                            state.reset_layout_disabled(),
+                        )
                 }
             })
     }
