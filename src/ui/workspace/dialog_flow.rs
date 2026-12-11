@@ -495,7 +495,7 @@ impl Workspace {
                 window
                     .update(|window, cx| {
                         view.update(cx, |this, cx| {
-                            this.import_file_from_path(path, None, true, window, cx);
+                            this.import_file_from_path(path, Some(crate::core::format::FileFormat::HexOrMot), true, window, cx);
                         });
                     })
                     .ok();
