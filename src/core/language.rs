@@ -95,6 +95,17 @@ pub fn match_supported_locale(tag: &str) -> &'static str {
     }
 }
 
+/// Returns `true` when the Command Palette should also index and display English command aliases
+/// for the given locale tag.
+///
+/// Mirrors VS Code's `!Language.isDefaultVariant()` behavior: enabled for every supported
+/// non-English locale (including both IME languages such as Japanese / Simplified Chinese and
+/// non-IME languages such as Spanish / French) so users can always search by English command
+/// names from docs or without switching input methods.
+pub fn supports_english_command_alias(locale: &str) -> bool {
+    match_supported_locale(locale) != LOCALE_EN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +129,23 @@ mod tests {
         assert_eq!(match_supported_locale("de-DE"), LOCALE_EN);
         assert_eq!(match_supported_locale("C"), LOCALE_EN);
         assert_eq!(match_supported_locale(""), LOCALE_EN);
+    }
+
+    #[test]
+    fn supports_english_command_alias_covers_all_supported_non_english_locales() {
+        assert!(!supports_english_command_alias(LOCALE_EN));
+        assert!(!supports_english_command_alias("en-US"));
+        assert!(!supports_english_command_alias(""));
+        assert!(!supports_english_command_alias("de-DE")); // falls back to English UI
+
+        assert!(supports_english_command_alias(LOCALE_JA));
+        assert!(supports_english_command_alias("ja-JP"));
+        assert!(supports_english_command_alias(LOCALE_ZH_CN));
+        assert!(supports_english_command_alias("zh_CN.UTF-8"));
+        assert!(supports_english_command_alias(LOCALE_ES));
+        assert!(supports_english_command_alias("es-MX"));
+        assert!(supports_english_command_alias(LOCALE_FR));
+        assert!(supports_english_command_alias("fr-FR"));
     }
 
     #[test]

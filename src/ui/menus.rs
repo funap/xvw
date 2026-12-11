@@ -262,6 +262,10 @@ pub struct PaletteCommand {
     pub category: SharedString,
     pub label: SharedString,
     pub title: SharedString,
+    /// Optional English label used as a secondary search target when the UI locale is non-English.
+    pub english_label: Option<SharedString>,
+    /// Optional English full title (`"{Category}: {Path}"`) used for cross-language search and subtitle display.
+    pub english_title: Option<SharedString>,
     pub action: Arc<dyn Fn() -> Box<dyn Action> + Send + Sync>,
     pub is_enabled: Option<fn(&MenuEditorState) -> bool>,
     pub shortcut: Option<SharedString>,
@@ -362,6 +366,22 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
     None
 }
 
+fn format_palette_title(category: &str, prefix_path: &str, label: &str) -> String {
+    if prefix_path.is_empty() {
+        format!("{category}: {label}")
+    } else {
+        format!("{category}: {prefix_path} > {label}")
+    }
+}
+
+fn format_submenu_prefix(prefix_path: &str, label: &str) -> String {
+    if prefix_path.is_empty() {
+        label.to_string()
+    } else {
+        format!("{prefix_path} > {label}")
+    }
+}
+
 fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], out: &mut Vec<PaletteCommand>) {
     for item in items {
         match item {
@@ -372,28 +392,83 @@ fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], 
                 is_enabled,
                 ..
             } => {
-                let full_title = if prefix_path.is_empty() {
-                    format!("{category}: {label}")
-                } else {
-                    format!("{category}: {prefix_path} > {label}")
-                };
+                let full_title = format_palette_title(category, prefix_path, label.as_ref());
                 let shortcut = shortcut_for_action_type(*action_type).map(SharedString::from);
                 out.push(PaletteCommand {
                     category: SharedString::from(category.to_string()),
                     label: label.clone(),
                     title: SharedString::from(full_title),
+                    english_label: None,
+                    english_title: None,
                     action: Arc::clone(action),
                     is_enabled: *is_enabled,
                     shortcut,
                 });
             }
             MenuItemDef::Submenu { label, items } => {
-                let next_prefix = if prefix_path.is_empty() {
-                    label.to_string()
-                } else {
-                    format!("{prefix_path} > {label}")
-                };
+                let next_prefix = format_submenu_prefix(prefix_path, label.as_ref());
                 collect_items_into(category, &next_prefix, items, out);
+            }
+            MenuItemDef::Placeholder { .. } | MenuItemDef::Separator => {}
+        }
+    }
+}
+
+fn collect_items_into_with_aliases(
+    category: &str,
+    prefix_path: &str,
+    items: &[MenuItemDef],
+    alias_category: &str,
+    alias_prefix_path: &str,
+    alias_items: &[MenuItemDef],
+    out: &mut Vec<PaletteCommand>,
+) {
+    for (idx, item) in items.iter().enumerate() {
+        let alias_item = alias_items.get(idx);
+        match item {
+            MenuItemDef::Action {
+                label,
+                action,
+                action_type,
+                is_enabled,
+                ..
+            } => {
+                let full_title = format_palette_title(category, prefix_path, label.as_ref());
+                let (english_label, english_title) = match alias_item {
+                    Some(MenuItemDef::Action { label: alias_label, .. }) => {
+                        let alias_full_title = format_palette_title(alias_category, alias_prefix_path, alias_label.as_ref());
+                        if alias_full_title != full_title {
+                            (Some(alias_label.clone()), Some(SharedString::from(alias_full_title)))
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    _ => (None, None),
+                };
+                let shortcut = shortcut_for_action_type(*action_type).map(SharedString::from);
+                out.push(PaletteCommand {
+                    category: SharedString::from(category.to_string()),
+                    label: label.clone(),
+                    title: SharedString::from(full_title),
+                    english_label,
+                    english_title,
+                    action: Arc::clone(action),
+                    is_enabled: *is_enabled,
+                    shortcut,
+                });
+            }
+            MenuItemDef::Submenu { label, items } => {
+                let next_prefix = format_submenu_prefix(prefix_path, label.as_ref());
+                if let Some(MenuItemDef::Submenu {
+                    label: alias_label,
+                    items: sub_alias_items,
+                }) = alias_item
+                {
+                    let next_alias_prefix = format_submenu_prefix(alias_prefix_path, alias_label.as_ref());
+                    collect_items_into_with_aliases(category, &next_prefix, items, alias_category, &next_alias_prefix, sub_alias_items, out);
+                } else {
+                    collect_items_into(category, &next_prefix, items, out);
+                }
             }
             MenuItemDef::Placeholder { .. } | MenuItemDef::Separator => {}
         }
@@ -407,6 +482,49 @@ pub fn collect_palette_commands(menus: &[MenuDef]) -> Vec<PaletteCommand> {
         collect_items_into(menu.name.as_ref(), "", &menu.items, &mut commands);
     }
     commands
+}
+
+/// Recursively flattens localized menu hierarchies alongside structurally matching English menus,
+/// attaching English command aliases whenever an English title differs from the localized title.
+pub fn collect_palette_commands_with_aliases(menus: &[MenuDef], alias_menus: &[MenuDef]) -> Vec<PaletteCommand> {
+    let mut commands = Vec::new();
+    for (idx, menu) in menus.iter().enumerate() {
+        if let Some(alias_menu) = alias_menus.get(idx) {
+            collect_items_into_with_aliases(
+                menu.name.as_ref(),
+                "",
+                &menu.items,
+                alias_menu.name.as_ref(),
+                "",
+                &alias_menu.items,
+                &mut commands,
+            );
+        } else {
+            collect_items_into(menu.name.as_ref(), "", &menu.items, &mut commands);
+        }
+    }
+    commands
+}
+
+/// Builds Command Palette entries for the active UI locale, attaching English aliases when
+/// the active locale is non-English.
+pub fn application_palette_commands() -> Vec<PaletteCommand> {
+    let locale = rust_i18n::locale();
+    let recent_scratches = crate::service::ScratchService::list_scratches();
+    application_palette_commands_for_locale_with_scratches(&locale, &recent_scratches)
+}
+
+pub(crate) fn application_palette_commands_for_locale_with_scratches(
+    locale: &str,
+    recent_scratches: &[crate::service::scratch_service::ScratchEntry],
+) -> Vec<PaletteCommand> {
+    let menus = application_menus_for_locale_with_scratches(locale, recent_scratches);
+    if crate::core::language::supports_english_command_alias(locale) {
+        let english_menus = application_menus_for_locale_with_scratches(crate::core::language::LOCALE_EN, recent_scratches);
+        collect_palette_commands_with_aliases(&menus, &english_menus)
+    } else {
+        collect_palette_commands(&menus)
+    }
 }
 
 pub fn application_menus() -> Vec<MenuDef> {
@@ -2700,6 +2818,60 @@ mod tests {
             assert_eq!(menus.len(), en_menus.len(), "menu count mismatch for {locale}");
             assert_eq!(menus[0].name.as_ref(), expected_file_menu);
             assert_eq!(super::collect_palette_commands(&menus).len(), en_count, "command count mismatch for {locale}");
+        }
+    }
+
+    #[test]
+    fn test_collect_palette_commands_with_aliases_omits_identical_and_preserves_distinct() {
+        let localized = vec![super::MenuDef {
+            name: "ファイル".into(),
+            items: vec![
+                MenuItemDef::action("保存", crate::actions::Save),
+                MenuItemDef::submenu("インポート", vec![MenuItemDef::action("Base64...", crate::actions::ImportBase64)]),
+            ],
+        }];
+        let english = vec![super::MenuDef {
+            name: "File".into(),
+            items: vec![
+                MenuItemDef::action("Save", crate::actions::Save),
+                MenuItemDef::submenu("Import", vec![MenuItemDef::action("Base64...", crate::actions::ImportBase64)]),
+            ],
+        }];
+
+        let commands = super::collect_palette_commands_with_aliases(&localized, &english);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].title, "ファイル: 保存");
+        assert_eq!(commands[0].english_label.as_deref(), Some("Save"));
+        assert_eq!(commands[0].english_title.as_deref(), Some("File: Save"));
+        assert_eq!(commands[1].title, "ファイル: インポート > Base64...");
+        assert_eq!(commands[1].english_label.as_deref(), Some("Base64..."));
+        assert_eq!(commands[1].english_title.as_deref(), Some("File: Import > Base64..."));
+
+        // Identical titles do not attach redundant English aliases
+        let same = super::collect_palette_commands_with_aliases(&english, &english);
+        assert!(same.iter().all(|c| c.english_title.is_none() && c.english_label.is_none()));
+    }
+
+    #[test]
+    fn test_application_palette_commands_for_locale_attaches_aliases_for_all_non_english_locales() {
+        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_JA, LOCALE_ZH_CN};
+
+        let en_commands = super::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
+        assert!(!en_commands.is_empty());
+        assert!(en_commands.iter().all(|c| c.english_title.is_none()));
+
+        for locale in [LOCALE_JA, LOCALE_ZH_CN, LOCALE_ES, LOCALE_FR] {
+            let commands = super::application_palette_commands_for_locale_with_scratches(locale, &[]);
+            assert_eq!(commands.len(), en_commands.len(), "command count mismatch for {locale}");
+            for (loc_cmd, en_cmd) in commands.iter().zip(en_commands.iter()) {
+                assert_eq!(
+                    loc_cmd.english_title.as_deref(),
+                    Some(en_cmd.title.as_ref()),
+                    "missing or mismatched English alias for '{}' in locale '{locale}'",
+                    loc_cmd.title
+                );
+                assert_eq!(loc_cmd.english_label.as_deref(), Some(en_cmd.label.as_ref()));
+            }
         }
     }
 }

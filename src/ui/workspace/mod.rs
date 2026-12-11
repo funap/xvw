@@ -1629,8 +1629,7 @@ impl Workspace {
         use crate::ui::dialogs::command_palette_modal::{CommandPaletteEvent, CommandPaletteModal};
 
         let editor_state = self.menu_editor_state(cx);
-        let menus = crate::ui::menus::application_menus();
-        let commands = crate::ui::menus::collect_palette_commands(&menus);
+        let commands = crate::ui::menus::application_palette_commands();
 
         let modal = cx.new(|cx| CommandPaletteModal::new(commands, editor_state, window, cx));
 

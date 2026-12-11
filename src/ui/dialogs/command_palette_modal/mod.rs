@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -21,10 +21,12 @@ pub struct CommandPaletteItem {
     pub category: String,
     pub label: String,
     pub title: String,
+    pub english_title: Option<String>,
     pub shortcut: Option<String>,
     pub is_executable: bool,
     pub score: i32,
     pub title_matches: Vec<usize>,
+    pub english_title_matches: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -33,7 +35,8 @@ pub enum CommandPaletteEvent {
     Cancel,
 }
 
-/// Pure helper that filters and ranks commands by query using fuzzy matching.
+/// Pure helper that filters and ranks commands by query using fuzzy matching
+/// against both the localized command title/label and any attached English alias.
 pub fn filter_commands(commands: &[PaletteCommand], query: &str, state: &MenuEditorState) -> Vec<CommandPaletteItem> {
     let trimmed = query.trim();
 
@@ -48,17 +51,19 @@ pub fn filter_commands(commands: &[PaletteCommand], query: &str, state: &MenuEdi
                     category: cmd.category.to_string(),
                     label: cmd.label.to_string(),
                     title: cmd.title.to_string(),
+                    english_title: cmd.english_title.as_ref().map(|s| s.to_string()),
                     shortcut: cmd.shortcut.as_ref().map(|s| s.to_string()),
                     is_executable,
                     score: if is_executable { 1 } else { 0 },
                     title_matches: Vec::new(),
+                    english_title_matches: Vec::new(),
                 }
             })
             .collect();
     }
 
     let mut matcher = FuzzyMatcher::new(trimmed);
-    let mut scored: Vec<(i32, usize, CommandPaletteItem)> = Vec::with_capacity(commands.len());
+    let mut scored: Vec<(i32, bool, usize, CommandPaletteItem)> = Vec::with_capacity(commands.len());
 
     for (idx, cmd) in commands.iter().enumerate() {
         let is_executable = cmd.is_executable(state);
@@ -68,33 +73,65 @@ pub fn filter_commands(commands: &[PaletteCommand], query: &str, state: &MenuEdi
         let title_match = matcher.score_match_with_positions(title_str);
         let label_match = matcher.score_match_with_positions(label_str);
 
-        if let Some((score, title_matches)) = title_match {
-            let bonus = if is_executable { 10 } else { -20 };
-            // Extra bonus if the command label itself matched directly
-            let label_bonus = if label_match.is_some() { 5 } else { 0 };
-            let final_score = score + bonus + label_bonus;
+        let (primary_score, title_matches) = match title_match {
+            Some((score, positions)) => {
+                // Extra bonus if the command label itself matched directly
+                let label_bonus = if label_match.is_some() { 5 } else { 0 };
+                (Some(score + label_bonus), positions)
+            }
+            None => (None, Vec::new()),
+        };
 
-            scored.push((
-                final_score,
-                idx,
-                CommandPaletteItem {
-                    command_index: idx,
-                    category: cmd.category.to_string(),
-                    label: cmd.label.to_string(),
-                    title: cmd.title.to_string(),
-                    shortcut: cmd.shortcut.as_ref().map(|s| s.to_string()),
-                    is_executable,
-                    score: final_score,
-                    title_matches,
-                },
-            ));
-        }
+        let (alias_score, english_title_matches) = if let Some(en_title) = cmd.english_title.as_deref() {
+            let en_title_match = matcher.score_match_with_positions(en_title);
+            let en_label_match = cmd.english_label.as_deref().and_then(|lbl| matcher.score_match_with_positions(lbl));
+            match en_title_match {
+                Some((score, positions)) => {
+                    let label_bonus = if en_label_match.is_some() { 5 } else { 0 };
+                    (Some(score + label_bonus), positions)
+                }
+                None => (None, Vec::new()),
+            }
+        } else {
+            (None, Vec::new())
+        };
+
+        let Some(base_score) = (match (primary_score, alias_score) {
+            (Some(primary), Some(alias)) => Some(primary.max(alias)),
+            (Some(primary), None) => Some(primary),
+            (None, Some(alias)) => Some(alias),
+            (None, None) => None,
+        }) else {
+            continue;
+        };
+
+        let bonus = if is_executable { 10 } else { -20 };
+        let final_score = base_score + bonus;
+        let matched_primary = primary_score.is_some();
+
+        scored.push((
+            final_score,
+            matched_primary,
+            idx,
+            CommandPaletteItem {
+                command_index: idx,
+                category: cmd.category.to_string(),
+                label: cmd.label.to_string(),
+                title: cmd.title.to_string(),
+                english_title: cmd.english_title.as_ref().map(|s| s.to_string()),
+                shortcut: cmd.shortcut.as_ref().map(|s| s.to_string()),
+                is_executable,
+                score: final_score,
+                title_matches,
+                english_title_matches,
+            },
+        ));
     }
 
-    // Sort descending by score; on tie, preserve command declaration order
-    scored.sort_by(|(s_a, idx_a, _), (s_b, idx_b, _)| s_b.cmp(s_a).then_with(|| idx_a.cmp(idx_b)));
+    // Sort descending by score; prefer localized match on exact tie, then preserve declaration order
+    scored.sort_by(|(s_a, p_a, idx_a, _), (s_b, p_b, idx_b, _)| s_b.cmp(s_a).then_with(|| p_b.cmp(p_a)).then_with(|| idx_a.cmp(idx_b)));
 
-    scored.into_iter().map(|(_, _, item)| item).collect()
+    scored.into_iter().map(|(_, _, _, item)| item).collect()
 }
 
 pub struct CommandPaletteModal {
@@ -183,6 +220,8 @@ impl Render for CommandPaletteModal {
                 let is_executable = item.is_executable;
                 let title = item.title.clone();
                 let title_matches = item.title_matches.clone();
+                let english_title = item.english_title.clone();
+                let english_title_matches = item.english_title_matches.clone();
                 let category = item.category.clone();
                 let shortcut = item.shortcut.clone();
                 let theme_clone = theme.clone();
@@ -206,46 +245,55 @@ impl Render for CommandPaletteModal {
                             false,
                         );
                         let title_element = render_highlighted_text(display_label, &label_matches, title_color, highlight_color, true);
+                        let alias_element = english_title
+                            .as_deref()
+                            .map(|en_title| render_highlighted_text(en_title, &english_title_matches, theme_clone.muted_foreground, highlight_color, false));
 
-                        h_flex()
+                        let primary_row = h_flex()
+                            .min_w_0()
                             .items_center()
-                            .justify_between()
                             .gap_2()
-                            .w_full()
+                            .overflow_hidden()
                             .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .bg(theme_clone.secondary)
-                                            .child(cat_element),
-                                    )
-                                    .child(div().min_w_0().overflow_hidden().text_sm().child(title_element)),
-                            )
-                            .child(
-                                h_flex()
+                                div()
                                     .flex_shrink_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .when_some(shortcut.as_ref(), |el, sc| el.child(render_shortcut_badge(sc)))
-                                    .when(!is_executable, |el| {
-                                        el.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme_clone.muted_foreground)
-                                                .child(rust_i18n::t!("dialog.command_palette.unavailable").into_owned()),
-                                        )
-                                    }),
+                                    .text_xs()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(theme_clone.secondary)
+                                    .child(cat_element),
                             )
+                            .child(div().min_w_0().overflow_hidden().text_sm().child(title_element));
+
+                        let left_content = if let Some(alias_el) = alias_element {
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .overflow_hidden()
+                                .child(primary_row)
+                                .child(div().min_w_0().overflow_hidden().text_xs().child(alias_el))
+                                .into_any_element()
+                        } else {
+                            primary_row.flex_1().into_any_element()
+                        };
+
+                        h_flex().items_center().justify_between().gap_2().w_full().child(left_content).child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_2()
+                                .when_some(shortcut.as_ref(), |el, sc| el.child(render_shortcut_badge(sc)))
+                                .when(!is_executable, |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme_clone.muted_foreground)
+                                            .child(rust_i18n::t!("dialog.command_palette.unavailable").into_owned()),
+                                    )
+                                }),
+                        )
                     })
             })
             .collect();
