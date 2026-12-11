@@ -41,11 +41,16 @@ pub fn file_format_label(format: FileFormat) -> String {
 
 /// Returns the localized display title for a [`ScratchEntry`].
 pub fn scratch_entry_title(entry: &ScratchEntry) -> String {
+    scratch_entry_title_for_locale(entry, &rust_i18n::locale())
+}
+
+/// Returns the display title for a [`ScratchEntry`] in the specified locale.
+pub fn scratch_entry_title_for_locale(entry: &ScratchEntry, locale: &str) -> String {
     if let Some(title) = &entry.title {
         return title.clone();
     }
     if let Some(id) = entry.id {
-        t!("scratchpad.default_title", id = id).into_owned()
+        t!("scratchpad.default_title", locale = locale, id = id).into_owned()
     } else {
         entry
             .path
@@ -58,7 +63,12 @@ pub fn scratch_entry_title(entry: &ScratchEntry) -> String {
 
 /// Formats a [`ScratchEntry`] label for menus and dropdown lists.
 pub fn scratch_entry_menu_label(entry: &ScratchEntry) -> String {
-    let title = scratch_entry_title(entry);
+    scratch_entry_menu_label_for_locale(entry, &rust_i18n::locale())
+}
+
+/// Formats a [`ScratchEntry`] label for menus and dropdown lists in the specified locale.
+pub fn scratch_entry_menu_label_for_locale(entry: &ScratchEntry, locale: &str) -> String {
+    let title = scratch_entry_title_for_locale(entry, locale);
     if title != entry.filename {
         format!("{title} ({})", entry.filename)
     } else {
@@ -68,62 +78,87 @@ pub fn scratch_entry_menu_label(entry: &ScratchEntry) -> String {
 
 /// Returns the localized label for a [`DisplayRadix`].
 pub fn display_radix_label(radix: DisplayRadix) -> String {
+    display_radix_label_for_locale(radix, &rust_i18n::locale())
+}
+
+/// Returns the label for a [`DisplayRadix`] in the specified locale.
+pub fn display_radix_label_for_locale(radix: DisplayRadix, locale: &str) -> String {
     match radix {
-        DisplayRadix::Hexadecimal => t!("labels.radix.hex").into_owned(),
-        DisplayRadix::Decimal => t!("labels.radix.dec").into_owned(),
-        DisplayRadix::Octal => t!("labels.radix.oct").into_owned(),
-        DisplayRadix::Binary => t!("labels.radix.bin").into_owned(),
+        DisplayRadix::Hexadecimal => t!("labels.radix.hex", locale = locale).into_owned(),
+        DisplayRadix::Decimal => t!("labels.radix.dec", locale = locale).into_owned(),
+        DisplayRadix::Octal => t!("labels.radix.oct", locale = locale).into_owned(),
+        DisplayRadix::Binary => t!("labels.radix.bin", locale = locale).into_owned(),
     }
 }
 
 /// Returns the localized label for a [`ByteGroupSize`].
 pub fn byte_group_size_label(size: ByteGroupSize) -> String {
+    byte_group_size_label_for_locale(size, &rust_i18n::locale())
+}
+
+/// Returns the label for a [`ByteGroupSize`] in the specified locale.
+pub fn byte_group_size_label_for_locale(size: ByteGroupSize, locale: &str) -> String {
     match size {
-        ByteGroupSize::One => t!("labels.grouping.b1").into_owned(),
-        ByteGroupSize::Two => t!("labels.grouping.b2").into_owned(),
-        ByteGroupSize::Four => t!("labels.grouping.b4").into_owned(),
-        ByteGroupSize::Eight => t!("labels.grouping.b8").into_owned(),
+        ByteGroupSize::One => t!("labels.grouping.b1", locale = locale).into_owned(),
+        ByteGroupSize::Two => t!("labels.grouping.b2", locale = locale).into_owned(),
+        ByteGroupSize::Four => t!("labels.grouping.b4", locale = locale).into_owned(),
+        ByteGroupSize::Eight => t!("labels.grouping.b8", locale = locale).into_owned(),
     }
 }
 
 /// Returns the localized label for a [`ByteOrder`].
 pub fn byte_order_label(order: ByteOrder) -> String {
+    byte_order_label_for_locale(order, &rust_i18n::locale())
+}
+
+/// Returns the label for a [`ByteOrder`] in the specified locale.
+pub fn byte_order_label_for_locale(order: ByteOrder, locale: &str) -> String {
     match order {
-        ByteOrder::LittleEndian => t!("labels.byte_order.little").into_owned(),
-        ByteOrder::BigEndian => t!("labels.byte_order.big").into_owned(),
+        ByteOrder::LittleEndian => t!("labels.byte_order.little", locale = locale).into_owned(),
+        ByteOrder::BigEndian => t!("labels.byte_order.big", locale = locale).into_owned(),
     }
 }
 
 /// Returns the localized label for an [`EncodingCategory`].
 pub fn encoding_category_label(category: EncodingCategory) -> String {
+    encoding_category_label_for_locale(category, &rust_i18n::locale())
+}
+
+/// Returns the label for an [`EncodingCategory`] in the specified locale.
+pub fn encoding_category_label_for_locale(category: EncodingCategory, locale: &str) -> String {
     match category {
-        EncodingCategory::Unicode => t!("labels.encoding_category.unicode").into_owned(),
-        EncodingCategory::Japanese => t!("labels.encoding_category.japanese").into_owned(),
-        EncodingCategory::ChineseKorean => t!("labels.encoding_category.chinese_korean").into_owned(),
-        EncodingCategory::Iso8859 => t!("labels.encoding_category.iso8859").into_owned(),
-        EncodingCategory::Windows => t!("labels.encoding_category.windows").into_owned(),
-        EncodingCategory::Legacy => t!("labels.encoding_category.legacy").into_owned(),
+        EncodingCategory::Unicode => t!("labels.encoding_category.unicode", locale = locale).into_owned(),
+        EncodingCategory::Japanese => t!("labels.encoding_category.japanese", locale = locale).into_owned(),
+        EncodingCategory::ChineseKorean => t!("labels.encoding_category.chinese_korean", locale = locale).into_owned(),
+        EncodingCategory::Iso8859 => t!("labels.encoding_category.iso8859", locale = locale).into_owned(),
+        EncodingCategory::Windows => t!("labels.encoding_category.windows", locale = locale).into_owned(),
+        EncodingCategory::Legacy => t!("labels.encoding_category.legacy", locale = locale).into_owned(),
     }
 }
 
 /// Returns the localized name for a [`BookmarkColor`].
 pub fn bookmark_color_name(color: BookmarkColor) -> String {
+    bookmark_color_name_for_locale(color, &rust_i18n::locale())
+}
+
+/// Returns the name for a [`BookmarkColor`] in the specified locale.
+pub fn bookmark_color_name_for_locale(color: BookmarkColor, locale: &str) -> String {
     match color {
-        BookmarkColor::Red => t!("labels.bookmark_color.red").into_owned(),
-        BookmarkColor::Orange => t!("labels.bookmark_color.orange").into_owned(),
-        BookmarkColor::Yellow => t!("labels.bookmark_color.yellow").into_owned(),
-        BookmarkColor::Green => t!("labels.bookmark_color.green").into_owned(),
-        BookmarkColor::Cyan => t!("labels.bookmark_color.cyan").into_owned(),
-        BookmarkColor::Blue => t!("labels.bookmark_color.blue").into_owned(),
-        BookmarkColor::Purple => t!("labels.bookmark_color.purple").into_owned(),
-        BookmarkColor::Pink => t!("labels.bookmark_color.pink").into_owned(),
-        BookmarkColor::Custom { .. } => t!("labels.bookmark_color.custom").into_owned(),
+        BookmarkColor::Red => t!("labels.bookmark_color.red", locale = locale).into_owned(),
+        BookmarkColor::Orange => t!("labels.bookmark_color.orange", locale = locale).into_owned(),
+        BookmarkColor::Yellow => t!("labels.bookmark_color.yellow", locale = locale).into_owned(),
+        BookmarkColor::Green => t!("labels.bookmark_color.green", locale = locale).into_owned(),
+        BookmarkColor::Cyan => t!("labels.bookmark_color.cyan", locale = locale).into_owned(),
+        BookmarkColor::Blue => t!("labels.bookmark_color.blue", locale = locale).into_owned(),
+        BookmarkColor::Purple => t!("labels.bookmark_color.purple", locale = locale).into_owned(),
+        BookmarkColor::Pink => t!("labels.bookmark_color.pink", locale = locale).into_owned(),
+        BookmarkColor::Custom { .. } => t!("labels.bookmark_color.custom", locale = locale).into_owned(),
     }
 }
 
-/// Returns the localized label for "Only <Color>" bookmark visibility filter items.
-pub fn bookmark_color_only_label(color: BookmarkColor) -> String {
-    t!("menu.edit.only_color", color = bookmark_color_name(color)).into_owned()
+/// Returns the label for "Only <Color>" bookmark visibility filter items in the specified locale.
+pub fn bookmark_color_only_label_for_locale(color: BookmarkColor, locale: &str) -> String {
+    t!("menu.edit.only_color", locale = locale, color = bookmark_color_name_for_locale(color, locale)).into_owned()
 }
 
 /// Returns the localized label for a [`RandomMode`].

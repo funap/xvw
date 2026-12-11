@@ -262,6 +262,10 @@ pub struct PaletteCommand {
     pub category: SharedString,
     pub label: SharedString,
     pub title: SharedString,
+    /// Optional English label used as a secondary search target when the UI locale is non-English.
+    pub english_label: Option<SharedString>,
+    /// Optional English full title (`"{Category}: {Path}"`) used for cross-language search and subtitle display.
+    pub english_title: Option<SharedString>,
     pub action: Arc<dyn Fn() -> Box<dyn Action> + Send + Sync>,
     pub is_enabled: Option<fn(&MenuEditorState) -> bool>,
     pub shortcut: Option<SharedString>,
@@ -362,6 +366,22 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
     None
 }
 
+fn format_palette_title(category: &str, prefix_path: &str, label: &str) -> String {
+    if prefix_path.is_empty() {
+        format!("{category}: {label}")
+    } else {
+        format!("{category}: {prefix_path} > {label}")
+    }
+}
+
+fn format_submenu_prefix(prefix_path: &str, label: &str) -> String {
+    if prefix_path.is_empty() {
+        label.to_string()
+    } else {
+        format!("{prefix_path} > {label}")
+    }
+}
+
 fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], out: &mut Vec<PaletteCommand>) {
     for item in items {
         match item {
@@ -372,28 +392,83 @@ fn collect_items_into(category: &str, prefix_path: &str, items: &[MenuItemDef], 
                 is_enabled,
                 ..
             } => {
-                let full_title = if prefix_path.is_empty() {
-                    format!("{category}: {label}")
-                } else {
-                    format!("{category}: {prefix_path} > {label}")
-                };
+                let full_title = format_palette_title(category, prefix_path, label.as_ref());
                 let shortcut = shortcut_for_action_type(*action_type).map(SharedString::from);
                 out.push(PaletteCommand {
                     category: SharedString::from(category.to_string()),
                     label: label.clone(),
                     title: SharedString::from(full_title),
+                    english_label: None,
+                    english_title: None,
                     action: Arc::clone(action),
                     is_enabled: *is_enabled,
                     shortcut,
                 });
             }
             MenuItemDef::Submenu { label, items } => {
-                let next_prefix = if prefix_path.is_empty() {
-                    label.to_string()
-                } else {
-                    format!("{prefix_path} > {label}")
-                };
+                let next_prefix = format_submenu_prefix(prefix_path, label.as_ref());
                 collect_items_into(category, &next_prefix, items, out);
+            }
+            MenuItemDef::Placeholder { .. } | MenuItemDef::Separator => {}
+        }
+    }
+}
+
+fn collect_items_into_with_aliases(
+    category: &str,
+    prefix_path: &str,
+    items: &[MenuItemDef],
+    alias_category: &str,
+    alias_prefix_path: &str,
+    alias_items: &[MenuItemDef],
+    out: &mut Vec<PaletteCommand>,
+) {
+    for (idx, item) in items.iter().enumerate() {
+        let alias_item = alias_items.get(idx);
+        match item {
+            MenuItemDef::Action {
+                label,
+                action,
+                action_type,
+                is_enabled,
+                ..
+            } => {
+                let full_title = format_palette_title(category, prefix_path, label.as_ref());
+                let (english_label, english_title) = match alias_item {
+                    Some(MenuItemDef::Action { label: alias_label, .. }) => {
+                        let alias_full_title = format_palette_title(alias_category, alias_prefix_path, alias_label.as_ref());
+                        if alias_full_title != full_title {
+                            (Some(alias_label.clone()), Some(SharedString::from(alias_full_title)))
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    _ => (None, None),
+                };
+                let shortcut = shortcut_for_action_type(*action_type).map(SharedString::from);
+                out.push(PaletteCommand {
+                    category: SharedString::from(category.to_string()),
+                    label: label.clone(),
+                    title: SharedString::from(full_title),
+                    english_label,
+                    english_title,
+                    action: Arc::clone(action),
+                    is_enabled: *is_enabled,
+                    shortcut,
+                });
+            }
+            MenuItemDef::Submenu { label, items } => {
+                let next_prefix = format_submenu_prefix(prefix_path, label.as_ref());
+                if let Some(MenuItemDef::Submenu {
+                    label: alias_label,
+                    items: sub_alias_items,
+                }) = alias_item
+                {
+                    let next_alias_prefix = format_submenu_prefix(alias_prefix_path, alias_label.as_ref());
+                    collect_items_into_with_aliases(category, &next_prefix, items, alias_category, &next_alias_prefix, sub_alias_items, out);
+                } else {
+                    collect_items_into(category, &next_prefix, items, out);
+                }
             }
             MenuItemDef::Placeholder { .. } | MenuItemDef::Separator => {}
         }
@@ -409,38 +484,93 @@ pub fn collect_palette_commands(menus: &[MenuDef]) -> Vec<PaletteCommand> {
     commands
 }
 
+/// Recursively flattens localized menu hierarchies alongside structurally matching English menus,
+/// attaching English command aliases whenever an English title differs from the localized title.
+pub fn collect_palette_commands_with_aliases(menus: &[MenuDef], alias_menus: &[MenuDef]) -> Vec<PaletteCommand> {
+    let mut commands = Vec::new();
+    for (idx, menu) in menus.iter().enumerate() {
+        if let Some(alias_menu) = alias_menus.get(idx) {
+            collect_items_into_with_aliases(
+                menu.name.as_ref(),
+                "",
+                &menu.items,
+                alias_menu.name.as_ref(),
+                "",
+                &alias_menu.items,
+                &mut commands,
+            );
+        } else {
+            collect_items_into(menu.name.as_ref(), "", &menu.items, &mut commands);
+        }
+    }
+    commands
+}
+
+/// Builds Command Palette entries for the active UI locale, attaching English aliases when
+/// the active locale is non-English.
+pub fn application_palette_commands() -> Vec<PaletteCommand> {
+    let locale = rust_i18n::locale();
+    let recent_scratches = crate::service::ScratchService::list_scratches();
+    application_palette_commands_for_locale_with_scratches(&locale, &recent_scratches)
+}
+
+pub(crate) fn application_palette_commands_for_locale_with_scratches(
+    locale: &str,
+    recent_scratches: &[crate::service::scratch_service::ScratchEntry],
+) -> Vec<PaletteCommand> {
+    let menus = application_menus_for_locale_with_scratches(locale, recent_scratches);
+    if crate::core::language::supports_english_command_alias(locale) {
+        let english_menus = application_menus_for_locale_with_scratches(crate::core::language::LOCALE_EN, recent_scratches);
+        collect_palette_commands_with_aliases(&menus, &english_menus)
+    } else {
+        collect_palette_commands(&menus)
+    }
+}
+
 pub fn application_menus() -> Vec<MenuDef> {
+    let locale = rust_i18n::locale();
+    application_menus_for_locale(&locale)
+}
+
+/// Builds the full application menu tree in the specified `rust-i18n` locale.
+pub fn application_menus_for_locale(locale: &str) -> Vec<MenuDef> {
+    let recent_scratches = crate::service::ScratchService::list_scratches();
+    application_menus_for_locale_with_scratches(locale, &recent_scratches)
+}
+
+fn application_menus_for_locale_with_scratches(locale: &str, recent_scratches: &[crate::service::scratch_service::ScratchEntry]) -> Vec<MenuDef> {
     vec![
-        build_file_menu(),
-        build_edit_menu(),
-        build_view_menu(),
-        build_go_menu(),
-        build_analysis_menu(),
-        build_scratch_menu(),
-        build_window_menu(),
-        build_help_menu(),
+        build_file_menu(locale),
+        build_edit_menu(locale),
+        build_view_menu(locale),
+        build_go_menu(locale),
+        build_analysis_menu(locale),
+        build_scratch_menu(locale, recent_scratches),
+        build_window_menu(locale),
+        build_help_menu(locale),
     ]
 }
 
-fn build_macos_app_menu() -> MenuDef {
+fn build_macos_app_menu(locale: &str) -> MenuDef {
     MenuDef {
         name: "xvw".into(),
         items: vec![
-            MenuItemDef::action(rust_i18n::t!("menu.app.about").into_owned(), crate::actions::OpenAbout),
+            MenuItemDef::action(rust_i18n::t!("menu.app.about", locale = locale).into_owned(), crate::actions::OpenAbout),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.app.settings").into_owned(), crate::actions::OpenSettings),
+            MenuItemDef::action(rust_i18n::t!("menu.app.settings", locale = locale).into_owned(), crate::actions::OpenSettings),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.app.quit").into_owned(), crate::actions::Quit),
+            MenuItemDef::action(rust_i18n::t!("menu.app.quit", locale = locale).into_owned(), crate::actions::Quit),
         ],
     }
 }
 
 pub(crate) fn build_native_menus(state: &MenuEditorState, include_macos_app_menu: bool) -> Vec<Menu> {
+    let locale = rust_i18n::locale();
     let mut menus = Vec::new();
     if include_macos_app_menu {
-        menus.push(build_macos_app_menu().to_gpui_menu(state));
+        menus.push(build_macos_app_menu(&locale).to_gpui_menu(state));
     }
-    menus.extend(application_menus().iter().map(|menu| menu.to_gpui_menu(state)));
+    menus.extend(application_menus_for_locale(&locale).iter().map(|menu| menu.to_gpui_menu(state)));
     menus
 }
 
@@ -468,340 +598,447 @@ pub fn update_application_menus(cx: &gpui_kit::App) {
     cx.set_menus(build_native_menus(&state, cfg!(target_os = "macos")));
 }
 
-fn build_file_menu() -> MenuDef {
+fn build_file_menu(locale: &str) -> MenuDef {
     MenuDef {
-        name: rust_i18n::t!("menu.file.title").into_owned().into(),
+        name: rust_i18n::t!("menu.file.title", locale = locale).into_owned().into(),
         items: vec![
-            MenuItemDef::action(rust_i18n::t!("menu.file.new_file").into_owned(), crate::actions::NewFile),
-            MenuItemDef::action(rust_i18n::t!("menu.file.open_file").into_owned(), crate::actions::OpenFileDialog),
-            MenuItemDef::action(rust_i18n::t!("menu.file.quick_open").into_owned(), crate::actions::QuickOpen),
-            MenuItemDef::action(rust_i18n::t!("menu.file.open_folder").into_owned(), crate::actions::OpenFolder),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.close_folder").into_owned(), crate::actions::CloseFolder, |s| {
-                s.has_open_folder
-            }),
+            MenuItemDef::action(rust_i18n::t!("menu.file.new_file", locale = locale).into_owned(), crate::actions::NewFile),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.file.open_file", locale = locale).into_owned(),
+                crate::actions::OpenFileDialog,
+            ),
+            MenuItemDef::action(rust_i18n::t!("menu.file.quick_open", locale = locale).into_owned(), crate::actions::QuickOpen),
+            MenuItemDef::action(rust_i18n::t!("menu.file.open_folder", locale = locale).into_owned(), crate::actions::OpenFolder),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.file.close_folder", locale = locale).into_owned(),
+                crate::actions::CloseFolder,
+                |s| s.has_open_folder,
+            ),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.save").into_owned(), crate::actions::Save, |s| {
+            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.save", locale = locale).into_owned(), crate::actions::Save, |s| {
                 !s.is_read_only && s.has_document()
             }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.save_as").into_owned(), crate::actions::SaveAs, |s| s.has_document()),
+            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.save_as", locale = locale).into_owned(), crate::actions::SaveAs, |s| {
+                s.has_document()
+            }),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.file.import").into_owned(),
+                rust_i18n::t!("menu.file.import", locale = locale).into_owned(),
                 vec![
-                    MenuItemDef::action(rust_i18n::t!("menu.file.import_hex_mot").into_owned(), crate::actions::ImportHexOrMot),
-                    MenuItemDef::action(rust_i18n::t!("menu.file.import_base64").into_owned(), crate::actions::ImportBase64),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.file.import_hex_mot", locale = locale).into_owned(),
+                        crate::actions::ImportHexOrMot,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.file.import_base64", locale = locale).into_owned(),
+                        crate::actions::ImportBase64,
+                    ),
                 ],
             ),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.file.export").into_owned(),
+                rust_i18n::t!("menu.file.export", locale = locale).into_owned(),
                 vec![
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.export_base64").into_owned(), crate::actions::ExportBase64, |s| {
-                        s.has_doc
-                    }),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.file.export_motorola_srec").into_owned(),
+                        rust_i18n::t!("menu.file.export_base64", locale = locale).into_owned(),
+                        crate::actions::ExportBase64,
+                        |s| s.has_doc,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.file.export_motorola_srec", locale = locale).into_owned(),
                         crate::actions::ExportMotorolaSrec,
                         |s| s.has_doc,
                     ),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.export_intel_hex").into_owned(), crate::actions::ExportIntelHex, |s| {
-                        s.has_doc
-                    }),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.file.export_raw_binary").into_owned(),
+                        rust_i18n::t!("menu.file.export_intel_hex", locale = locale).into_owned(),
+                        crate::actions::ExportIntelHex,
+                        |s| s.has_doc,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.file.export_raw_binary", locale = locale).into_owned(),
                         crate::actions::ExportRawBinary,
                         |s| s.has_doc,
                     ),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.export_diff_html").into_owned(), crate::actions::ExportDiffHtml, |s| {
-                        s.has_diff
-                    }),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.file.export_diff_html", locale = locale).into_owned(),
+                        crate::actions::ExportDiffHtml,
+                        |s| s.has_diff,
+                    ),
                 ],
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.close_tab").into_owned(), crate::actions::CloseActivePanel, |s| {
-                s.has_active_tab()
-            }),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.file.close_tab", locale = locale).into_owned(),
+                crate::actions::CloseActivePanel,
+                |s| s.has_active_tab(),
+            ),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.file.close_other_tabs").into_owned(),
+                rust_i18n::t!("menu.file.close_other_tabs", locale = locale).into_owned(),
                 vec![
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.close_others").into_owned(), crate::actions::CloseOtherTabs, |s| {
-                        s.can_close_others
-                    }),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.file.close_tabs_to_right").into_owned(),
+                        rust_i18n::t!("menu.file.close_others", locale = locale).into_owned(),
+                        crate::actions::CloseOtherTabs,
+                        |s| s.can_close_others,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.file.close_tabs_to_right", locale = locale).into_owned(),
                         crate::actions::CloseTabsToRight,
                         |s| s.can_close_right,
                     ),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.close_saved_tabs").into_owned(), crate::actions::CloseSavedTabs, |s| {
-                        s.has_saved
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.close_all_tabs").into_owned(), crate::actions::CloseAllTabs, |s| {
-                        s.has_active_tab()
-                    }),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.file.close_saved_tabs", locale = locale).into_owned(),
+                        crate::actions::CloseSavedTabs,
+                        |s| s.has_saved,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.file.close_all_tabs", locale = locale).into_owned(),
+                        crate::actions::CloseAllTabs,
+                        |s| s.has_active_tab(),
+                    ),
                 ],
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.copy_path").into_owned(), crate::actions::CopyPath, |s| {
-                s.has_document() && s.has_file_path
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.file.copy_file_name").into_owned(), crate::actions::CopyFileName, |s| {
-                s.has_document()
-            }),
             MenuItemDef::action_with_condition(
-                rust_i18n::t!("menu.file.reveal_in_file_manager").into_owned(),
+                rust_i18n::t!("menu.file.copy_path", locale = locale).into_owned(),
+                crate::actions::CopyPath,
+                |s| s.has_document() && s.has_file_path,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.file.copy_file_name", locale = locale).into_owned(),
+                crate::actions::CopyFileName,
+                |s| s.has_document(),
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.file.reveal_in_file_manager", locale = locale).into_owned(),
                 crate::actions::RevealInExplorer,
                 |s| s.has_doc && s.has_file_path,
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.file.settings").into_owned(), crate::actions::OpenSettings),
+            MenuItemDef::action(rust_i18n::t!("menu.file.settings", locale = locale).into_owned(), crate::actions::OpenSettings),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.file.quit").into_owned(), crate::actions::Quit),
+            MenuItemDef::action(rust_i18n::t!("menu.file.quit", locale = locale).into_owned(), crate::actions::Quit),
         ],
     }
 }
 
-fn build_edit_menu() -> MenuDef {
+fn build_edit_menu(locale: &str) -> MenuDef {
     use crate::core::bookmark::BookmarkColor;
-    use crate::ui::i18n::labels::{bookmark_color_name, bookmark_color_only_label};
+    use crate::ui::i18n::labels::{bookmark_color_name_for_locale, bookmark_color_only_label_for_locale};
 
     MenuDef {
-        name: rust_i18n::t!("menu.edit.title").into_owned().into(),
+        name: rust_i18n::t!("menu.edit.title", locale = locale).into_owned().into(),
         items: vec![
             MenuItemDef::action_with_condition_and_os_action(
-                rust_i18n::t!("menu.edit.undo").into_owned(),
+                rust_i18n::t!("menu.edit.undo", locale = locale).into_owned(),
                 crate::actions::Undo,
                 |s| s.can_undo,
                 OsAction::Undo,
             ),
             MenuItemDef::action_with_condition_and_os_action(
-                rust_i18n::t!("menu.edit.redo").into_owned(),
+                rust_i18n::t!("menu.edit.redo", locale = locale).into_owned(),
                 crate::actions::Redo,
                 |s| s.can_redo,
                 OsAction::Redo,
             ),
             MenuItemDef::separator(),
             MenuItemDef::action_with_condition_and_os_action(
-                rust_i18n::t!("menu.edit.cut").into_owned(),
+                rust_i18n::t!("menu.edit.cut", locale = locale).into_owned(),
                 crate::actions::Cut,
                 |s| !s.is_read_only && s.has_document() && s.has_selection,
                 OsAction::Cut,
             ),
             MenuItemDef::action_with_condition_and_os_action(
-                rust_i18n::t!("menu.edit.copy").into_owned(),
+                rust_i18n::t!("menu.edit.copy", locale = locale).into_owned(),
                 crate::actions::Copy,
                 |s| s.can_copy,
                 OsAction::Copy,
             ),
             MenuItemDef::action_with_condition_and_os_action(
-                rust_i18n::t!("menu.edit.paste").into_owned(),
+                rust_i18n::t!("menu.edit.paste", locale = locale).into_owned(),
                 crate::actions::Paste,
                 |s| !s.is_read_only && s.has_document(),
                 OsAction::Paste,
             ),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.fill_selection").into_owned(), crate::actions::FillSelection, |s| {
-                !s.is_read_only && s.has_doc && s.has_selection
-            }),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.edit.fill_selection", locale = locale).into_owned(),
+                crate::actions::FillSelection,
+                |s| !s.is_read_only && s.has_doc && s.has_selection,
+            ),
             MenuItemDef::action_with_condition_and_check(
-                rust_i18n::t!("menu.edit.toggle_insert_mode").into_owned(),
+                rust_i18n::t!("menu.edit.toggle_insert_mode", locale = locale).into_owned(),
                 crate::actions::ToggleInsertMode,
                 |s| !s.is_read_only && s.has_document(),
                 |s| s.is_insert_mode,
             ),
             MenuItemDef::action_with_condition_and_check(
-                rust_i18n::t!("menu.edit.toggle_read_only").into_owned(),
+                rust_i18n::t!("menu.edit.toggle_read_only", locale = locale).into_owned(),
                 crate::actions::ToggleReadOnly,
                 |s| s.has_document(),
                 |s| s.has_document() && s.is_read_only,
             ),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.edit.copy_as").into_owned(),
+                rust_i18n::t!("menu.edit.copy_as", locale = locale).into_owned(),
                 vec![
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_hex_dump").into_owned(), crate::actions::CopyAsHexDump, |s| {
-                        s.has_doc && s.can_copy
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_hex_spaces").into_owned(), crate::actions::CopyAsHexSpaces, |s| {
-                        s.has_doc && s.can_copy
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_hex_stream").into_owned(), crate::actions::CopyAsHexStream, |s| {
-                        s.has_doc && s.can_copy
-                    }),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.edit.as_printable_text").into_owned(),
+                        rust_i18n::t!("menu.edit.as_hex_dump", locale = locale).into_owned(),
+                        crate::actions::CopyAsHexDump,
+                        |s| s.has_doc && s.can_copy,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_hex_spaces", locale = locale).into_owned(),
+                        crate::actions::CopyAsHexSpaces,
+                        |s| s.has_doc && s.can_copy,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_hex_stream", locale = locale).into_owned(),
+                        crate::actions::CopyAsHexStream,
+                        |s| s.has_doc && s.can_copy,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_printable_text", locale = locale).into_owned(),
                         crate::actions::CopyAsPrintableText,
                         |s| s.has_doc && s.can_copy,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.edit.as_escaped_string").into_owned(),
+                        rust_i18n::t!("menu.edit.as_escaped_string", locale = locale).into_owned(),
                         crate::actions::CopyAsEscapedString,
                         |s| s.has_doc && s.can_copy,
                     ),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_base64").into_owned(), crate::actions::CopyAsBase64, |s| {
-                        s.has_doc && s.can_copy
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_binary").into_owned(), crate::actions::CopyAsBinary, |s| {
-                        s.has_doc && s.can_copy
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_cpp_array").into_owned(), crate::actions::CopyAsCppArray, |s| {
-                        s.has_doc && s.can_copy
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_rust_array").into_owned(), crate::actions::CopyAsRustArray, |s| {
-                        s.has_doc && s.can_copy
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.as_json_array").into_owned(), crate::actions::CopyAsJsonArray, |s| {
-                        s.has_doc && s.can_copy
-                    }),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_base64", locale = locale).into_owned(),
+                        crate::actions::CopyAsBase64,
+                        |s| s.has_doc && s.can_copy,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_binary", locale = locale).into_owned(),
+                        crate::actions::CopyAsBinary,
+                        |s| s.has_doc && s.can_copy,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_cpp_array", locale = locale).into_owned(),
+                        crate::actions::CopyAsCppArray,
+                        |s| s.has_doc && s.can_copy,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_rust_array", locale = locale).into_owned(),
+                        crate::actions::CopyAsRustArray,
+                        |s| s.has_doc && s.can_copy,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.as_json_array", locale = locale).into_owned(),
+                        crate::actions::CopyAsJsonArray,
+                        |s| s.has_doc && s.can_copy,
+                    ),
                 ],
             ),
             MenuItemDef::action_with_condition_and_os_action(
-                rust_i18n::t!("menu.edit.select_all").into_owned(),
+                rust_i18n::t!("menu.edit.select_all", locale = locale).into_owned(),
                 crate::actions::SelectAll,
                 |s| s.has_document() && s.has_non_empty_doc,
                 OsAction::SelectAll,
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.find").into_owned(), crate::actions::ToggleSearch, |s| s.has_document()),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.replace").into_owned(), crate::actions::ToggleReplace, |s| {
-                !s.is_read_only && s.has_document()
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.find_in_file").into_owned(), crate::actions::ToggleSearchPanel, |s| {
-                s.has_doc
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.find_next").into_owned(), crate::actions::SearchNext, |s| {
-                s.has_document() && s.has_search_query
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.find_previous").into_owned(), crate::actions::SearchPrev, |s| {
-                s.has_document() && s.has_search_query
-            }),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.edit.find", locale = locale).into_owned(),
+                crate::actions::ToggleSearch,
+                |s| s.has_document(),
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.edit.replace", locale = locale).into_owned(),
+                crate::actions::ToggleReplace,
+                |s| !s.is_read_only && s.has_document(),
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.edit.find_in_file", locale = locale).into_owned(),
+                crate::actions::ToggleSearchPanel,
+                |s| s.has_doc,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.edit.find_next", locale = locale).into_owned(),
+                crate::actions::SearchNext,
+                |s| s.has_document() && s.has_search_query,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.edit.find_previous", locale = locale).into_owned(),
+                crate::actions::SearchPrev,
+                |s| s.has_document() && s.has_search_query,
+            ),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.edit.bookmark").into_owned(),
+                rust_i18n::t!("menu.edit.bookmark", locale = locale).into_owned(),
                 vec![
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Red), crate::actions::BookmarkRed, |s| {
+                    MenuItemDef::action_with_condition(bookmark_color_name_for_locale(BookmarkColor::Red, locale), crate::actions::BookmarkRed, |s| {
                         s.has_doc && s.has_non_empty_doc
                     }),
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Orange), crate::actions::BookmarkOrange, |s| {
+                    MenuItemDef::action_with_condition(
+                        bookmark_color_name_for_locale(BookmarkColor::Orange, locale),
+                        crate::actions::BookmarkOrange,
+                        |s| s.has_doc && s.has_non_empty_doc,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        bookmark_color_name_for_locale(BookmarkColor::Yellow, locale),
+                        crate::actions::BookmarkYellow,
+                        |s| s.has_doc && s.has_non_empty_doc,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        bookmark_color_name_for_locale(BookmarkColor::Green, locale),
+                        crate::actions::BookmarkGreen,
+                        |s| s.has_doc && s.has_non_empty_doc,
+                    ),
+                    MenuItemDef::action_with_condition(bookmark_color_name_for_locale(BookmarkColor::Cyan, locale), crate::actions::BookmarkCyan, |s| {
                         s.has_doc && s.has_non_empty_doc
                     }),
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Yellow), crate::actions::BookmarkYellow, |s| {
+                    MenuItemDef::action_with_condition(bookmark_color_name_for_locale(BookmarkColor::Blue, locale), crate::actions::BookmarkBlue, |s| {
                         s.has_doc && s.has_non_empty_doc
                     }),
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Green), crate::actions::BookmarkGreen, |s| {
-                        s.has_doc && s.has_non_empty_doc
-                    }),
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Cyan), crate::actions::BookmarkCyan, |s| {
-                        s.has_doc && s.has_non_empty_doc
-                    }),
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Blue), crate::actions::BookmarkBlue, |s| {
-                        s.has_doc && s.has_non_empty_doc
-                    }),
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Purple), crate::actions::BookmarkPurple, |s| {
-                        s.has_doc && s.has_non_empty_doc
-                    }),
-                    MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Pink), crate::actions::BookmarkPink, |s| {
+                    MenuItemDef::action_with_condition(
+                        bookmark_color_name_for_locale(BookmarkColor::Purple, locale),
+                        crate::actions::BookmarkPurple,
+                        |s| s.has_doc && s.has_non_empty_doc,
+                    ),
+                    MenuItemDef::action_with_condition(bookmark_color_name_for_locale(BookmarkColor::Pink, locale), crate::actions::BookmarkPink, |s| {
                         s.has_doc && s.has_non_empty_doc
                     }),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.clear_bookmark").into_owned(), crate::actions::ClearBookmark, |s| {
-                        s.has_doc && s.has_bookmarks
-                    }),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.edit.clear_all_bookmarks").into_owned(),
+                        rust_i18n::t!("menu.edit.clear_bookmark", locale = locale).into_owned(),
+                        crate::actions::ClearBookmark,
+                        |s| s.has_doc && s.has_bookmarks,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.clear_all_bookmarks", locale = locale).into_owned(),
                         crate::actions::ClearAllBookmarks,
                         |s| s.has_doc && s.has_bookmarks,
                     ),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.import_bookmarks").into_owned(), crate::actions::ImportBookmarks, |s| {
-                        s.has_doc
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.edit.export_bookmarks").into_owned(), crate::actions::ExportBookmarks, |s| {
-                        s.has_doc && s.has_bookmarks
-                    }),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.import_bookmarks", locale = locale).into_owned(),
+                        crate::actions::ImportBookmarks,
+                        |s| s.has_doc,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.edit.export_bookmarks", locale = locale).into_owned(),
+                        crate::actions::ExportBookmarks,
+                        |s| s.has_doc && s.has_bookmarks,
+                    ),
                 ],
             ),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.edit.bookmark_visibility").into_owned(),
+                rust_i18n::t!("menu.edit.bookmark_visibility", locale = locale).into_owned(),
                 vec![
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.edit.show_all_bookmarks").into_owned(),
+                        rust_i18n::t!("menu.edit.show_all_bookmarks", locale = locale).into_owned(),
                         crate::actions::ShowAllBookmarks,
                         |s| s.has_doc && s.has_bookmark_filter,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.edit.hide_all_bookmarks").into_owned(),
+                        rust_i18n::t!("menu.edit.hide_all_bookmarks", locale = locale).into_owned(),
                         crate::actions::HideAllBookmarks,
                         |s| s.has_doc && s.has_bookmarks,
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition_and_check(
-                        rust_i18n::t!("menu.edit.show_only_bookmarked").into_owned(),
+                        rust_i18n::t!("menu.edit.show_only_bookmarked", locale = locale).into_owned(),
                         crate::actions::ToggleHideUnbookmarked,
                         |s| s.has_doc && (s.has_bookmarks || s.hide_unbookmarked),
                         |s| s.has_doc && s.hide_unbookmarked,
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.edit.unfold_at_cursor").into_owned(),
+                        rust_i18n::t!("menu.edit.unfold_at_cursor", locale = locale).into_owned(),
                         crate::actions::UnfoldBookmarkAtCursor,
                         |s| s.has_doc && s.can_unfold_bookmark_at_cursor,
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::submenu(
-                        rust_i18n::t!("menu.edit.toggle_by_color").into_owned(),
+                        rust_i18n::t!("menu.edit.toggle_by_color", locale = locale).into_owned(),
                         vec![
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Red), crate::actions::ToggleBookmarkRed, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Orange), crate::actions::ToggleBookmarkOrange, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Yellow), crate::actions::ToggleBookmarkYellow, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Green), crate::actions::ToggleBookmarkGreen, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Cyan), crate::actions::ToggleBookmarkCyan, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Blue), crate::actions::ToggleBookmarkBlue, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Purple), crate::actions::ToggleBookmarkPurple, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_name(BookmarkColor::Pink), crate::actions::ToggleBookmarkPink, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Red, locale),
+                                crate::actions::ToggleBookmarkRed,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Orange, locale),
+                                crate::actions::ToggleBookmarkOrange,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Yellow, locale),
+                                crate::actions::ToggleBookmarkYellow,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Green, locale),
+                                crate::actions::ToggleBookmarkGreen,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Cyan, locale),
+                                crate::actions::ToggleBookmarkCyan,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Blue, locale),
+                                crate::actions::ToggleBookmarkBlue,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Purple, locale),
+                                crate::actions::ToggleBookmarkPurple,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_name_for_locale(BookmarkColor::Pink, locale),
+                                crate::actions::ToggleBookmarkPink,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
                         ],
                     ),
                     MenuItemDef::submenu(
-                        rust_i18n::t!("menu.edit.show_only_color").into_owned(),
+                        rust_i18n::t!("menu.edit.show_only_color", locale = locale).into_owned(),
                         vec![
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Red), crate::actions::ShowOnlyBookmarkRed, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Orange), crate::actions::ShowOnlyBookmarkOrange, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Yellow), crate::actions::ShowOnlyBookmarkYellow, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Green), crate::actions::ShowOnlyBookmarkGreen, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Cyan), crate::actions::ShowOnlyBookmarkCyan, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Blue), crate::actions::ShowOnlyBookmarkBlue, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Purple), crate::actions::ShowOnlyBookmarkPurple, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
-                            MenuItemDef::action_with_condition(bookmark_color_only_label(BookmarkColor::Pink), crate::actions::ShowOnlyBookmarkPink, |s| {
-                                s.has_doc && (s.has_bookmarks || s.has_bookmark_filter)
-                            }),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Red, locale),
+                                crate::actions::ShowOnlyBookmarkRed,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Orange, locale),
+                                crate::actions::ShowOnlyBookmarkOrange,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Yellow, locale),
+                                crate::actions::ShowOnlyBookmarkYellow,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Green, locale),
+                                crate::actions::ShowOnlyBookmarkGreen,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Cyan, locale),
+                                crate::actions::ShowOnlyBookmarkCyan,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Blue, locale),
+                                crate::actions::ShowOnlyBookmarkBlue,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Purple, locale),
+                                crate::actions::ShowOnlyBookmarkPurple,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
+                            MenuItemDef::action_with_condition(
+                                bookmark_color_only_label_for_locale(BookmarkColor::Pink, locale),
+                                crate::actions::ShowOnlyBookmarkPink,
+                                |s| s.has_doc && (s.has_bookmarks || s.has_bookmark_filter),
+                            ),
                         ],
                     ),
                 ],
@@ -810,8 +1047,10 @@ fn build_edit_menu() -> MenuDef {
     }
 }
 
-fn build_view_menu() -> MenuDef {
-    use crate::ui::i18n::labels::{byte_group_size_label, byte_order_label, display_radix_label, encoding_category_label};
+fn build_view_menu(locale: &str) -> MenuDef {
+    use crate::ui::i18n::labels::{
+        byte_group_size_label_for_locale, byte_order_label_for_locale, display_radix_label_for_locale, encoding_category_label_for_locale,
+    };
 
     let mut encoding_items = Vec::new();
 
@@ -841,61 +1080,99 @@ fn build_view_menu() -> MenuDef {
                 )
             })
             .collect();
-        encoding_items.push(MenuItemDef::submenu(encoding_category_label(*category), cat_items));
+        encoding_items.push(MenuItemDef::submenu(encoding_category_label_for_locale(*category, locale), cat_items));
     }
 
     MenuDef {
-        name: rust_i18n::t!("menu.view.title").into_owned().into(),
+        name: rust_i18n::t!("menu.view.title", locale = locale).into_owned().into(),
         items: vec![
-            MenuItemDef::action(rust_i18n::t!("menu.view.command_palette").into_owned(), crate::actions::CommandPalette),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.view.command_palette", locale = locale).into_owned(),
+                crate::actions::CommandPalette,
+            ),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.view.toggle_left_panel").into_owned(), crate::actions::ToggleLeftPanel),
-            MenuItemDef::action(rust_i18n::t!("menu.view.toggle_right_panel").into_owned(), crate::actions::ToggleRightPanel),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.view.focus_active_editor").into_owned(), crate::actions::FocusHexView, |s| {
-                s.has_active_tab() || s.has_scratch
-            }),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.view.toggle_left_panel", locale = locale).into_owned(),
+                crate::actions::ToggleLeftPanel,
+            ),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.view.toggle_right_panel", locale = locale).into_owned(),
+                crate::actions::ToggleRightPanel,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.view.focus_active_editor", locale = locale).into_owned(),
+                crate::actions::FocusHexView,
+                |s| s.has_active_tab() || s.has_scratch,
+            ),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.view.panels").into_owned(),
+                rust_i18n::t!("menu.view.panels", locale = locale).into_owned(),
                 vec![
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_files").into_owned(), crate::actions::ShowFilesTab),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_search").into_owned(), crate::actions::ShowSearchTab),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_strings").into_owned(), crate::actions::ShowStringsTab),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_compression").into_owned(), crate::actions::ShowCompressionTab),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_structure").into_owned(), crate::actions::ShowStructureTab),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_inspector").into_owned(), crate::actions::ShowInspectorTab),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_visual_map").into_owned(), crate::actions::OpenVisualMap),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_checksum").into_owned(), crate::actions::ShowChecksumTab),
-                    MenuItemDef::action(rust_i18n::t!("menu.view.panel_bookmarks").into_owned(), crate::actions::ShowBookmarksTab),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_files", locale = locale).into_owned(),
+                        crate::actions::ShowFilesTab,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_search", locale = locale).into_owned(),
+                        crate::actions::ShowSearchTab,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_strings", locale = locale).into_owned(),
+                        crate::actions::ShowStringsTab,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_compression", locale = locale).into_owned(),
+                        crate::actions::ShowCompressionTab,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_structure", locale = locale).into_owned(),
+                        crate::actions::ShowStructureTab,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_inspector", locale = locale).into_owned(),
+                        crate::actions::ShowInspectorTab,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_visual_map", locale = locale).into_owned(),
+                        crate::actions::OpenVisualMap,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_checksum", locale = locale).into_owned(),
+                        crate::actions::ShowChecksumTab,
+                    ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_bookmarks", locale = locale).into_owned(),
+                        crate::actions::ShowBookmarksTab,
+                    ),
                 ],
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.view.zoom_in").into_owned(), crate::actions::ZoomIn),
-            MenuItemDef::action(rust_i18n::t!("menu.view.zoom_out").into_owned(), crate::actions::ZoomOut),
-            MenuItemDef::action(rust_i18n::t!("menu.view.reset_zoom").into_owned(), crate::actions::ResetZoom),
+            MenuItemDef::action(rust_i18n::t!("menu.view.zoom_in", locale = locale).into_owned(), crate::actions::ZoomIn),
+            MenuItemDef::action(rust_i18n::t!("menu.view.zoom_out", locale = locale).into_owned(), crate::actions::ZoomOut),
+            MenuItemDef::action(rust_i18n::t!("menu.view.reset_zoom", locale = locale).into_owned(), crate::actions::ResetZoom),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.view.radix").into_owned(),
+                rust_i18n::t!("menu.view.radix", locale = locale).into_owned(),
                 vec![
                     MenuItemDef::action_with_condition_and_check(
-                        display_radix_label(DisplayRadix::Hexadecimal),
+                        display_radix_label_for_locale(DisplayRadix::Hexadecimal, locale),
                         crate::actions::SetRadixHex,
                         |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Hexadecimal),
                     ),
                     MenuItemDef::action_with_condition_and_check(
-                        display_radix_label(DisplayRadix::Decimal),
+                        display_radix_label_for_locale(DisplayRadix::Decimal, locale),
                         crate::actions::SetRadixDec,
                         |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Decimal),
                     ),
                     MenuItemDef::action_with_condition_and_check(
-                        display_radix_label(DisplayRadix::Octal),
+                        display_radix_label_for_locale(DisplayRadix::Octal, locale),
                         crate::actions::SetRadixOct,
                         |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Octal),
                     ),
                     MenuItemDef::action_with_condition_and_check(
-                        display_radix_label(DisplayRadix::Binary),
+                        display_radix_label_for_locale(DisplayRadix::Binary, locale),
                         crate::actions::SetRadixBin,
                         |s| s.has_document(),
                         |s| s.radix == Some(DisplayRadix::Binary),
@@ -903,28 +1180,28 @@ fn build_view_menu() -> MenuDef {
                 ],
             ),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.view.grouping").into_owned(),
+                rust_i18n::t!("menu.view.grouping", locale = locale).into_owned(),
                 vec![
                     MenuItemDef::action_with_condition_and_check(
-                        byte_group_size_label(ByteGroupSize::One),
+                        byte_group_size_label_for_locale(ByteGroupSize::One, locale),
                         crate::actions::SetGroupSize1,
                         |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::One),
                     ),
                     MenuItemDef::action_with_condition_and_check(
-                        byte_group_size_label(ByteGroupSize::Two),
+                        byte_group_size_label_for_locale(ByteGroupSize::Two, locale),
                         crate::actions::SetGroupSize2,
                         |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::Two),
                     ),
                     MenuItemDef::action_with_condition_and_check(
-                        byte_group_size_label(ByteGroupSize::Four),
+                        byte_group_size_label_for_locale(ByteGroupSize::Four, locale),
                         crate::actions::SetGroupSize4,
                         |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::Four),
                     ),
                     MenuItemDef::action_with_condition_and_check(
-                        byte_group_size_label(ByteGroupSize::Eight),
+                        byte_group_size_label_for_locale(ByteGroupSize::Eight, locale),
                         crate::actions::SetGroupSize8,
                         |s| s.has_document(),
                         |s| s.group_size == Some(ByteGroupSize::Eight),
@@ -932,58 +1209,62 @@ fn build_view_menu() -> MenuDef {
                 ],
             ),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.view.byte_order").into_owned(),
+                rust_i18n::t!("menu.view.byte_order", locale = locale).into_owned(),
                 vec![
                     MenuItemDef::action_with_condition_and_check(
-                        byte_order_label(ByteOrder::LittleEndian),
+                        byte_order_label_for_locale(ByteOrder::LittleEndian, locale),
                         crate::actions::SetByteOrderLittleEndian,
                         |s| s.has_document(),
                         |s| s.byte_order == Some(ByteOrder::LittleEndian),
                     ),
                     MenuItemDef::action_with_condition_and_check(
-                        byte_order_label(ByteOrder::BigEndian),
+                        byte_order_label_for_locale(ByteOrder::BigEndian, locale),
                         crate::actions::SetByteOrderBigEndian,
                         |s| s.has_document(),
                         |s| s.byte_order == Some(ByteOrder::BigEndian),
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.view.toggle_byte_order").into_owned(),
+                        rust_i18n::t!("menu.view.toggle_byte_order", locale = locale).into_owned(),
                         crate::actions::ToggleByteOrder,
                         |s| s.has_document(),
                     ),
                 ],
             ),
-            MenuItemDef::submenu(rust_i18n::t!("menu.view.encoding").into_owned(), encoding_items),
+            MenuItemDef::submenu(rust_i18n::t!("menu.view.encoding", locale = locale).into_owned(), encoding_items),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.view.custom_line_breaks").into_owned(),
+                rust_i18n::t!("menu.view.custom_line_breaks", locale = locale).into_owned(),
                 vec![
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.view.break_line").into_owned(), crate::actions::AddCustomBreak, |s| {
-                        s.has_doc && s.has_non_empty_doc
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.view.join_lines").into_owned(), crate::actions::JoinLine, |s| {
-                        s.has_doc && s.has_non_empty_doc
-                    }),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.view.break_line", locale = locale).into_owned(),
+                        crate::actions::AddCustomBreak,
+                        |s| s.has_doc && s.has_non_empty_doc,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.view.join_lines", locale = locale).into_owned(),
+                        crate::actions::JoinLine,
+                        |s| s.has_doc && s.has_non_empty_doc,
+                    ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.view.remove_break_backward").into_owned(),
+                        rust_i18n::t!("menu.view.remove_break_backward", locale = locale).into_owned(),
                         crate::actions::RemoveCustomBreakBackward,
                         |s| s.has_doc && s.can_remove_break_backward,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.view.remove_break_forward").into_owned(),
+                        rust_i18n::t!("menu.view.remove_break_forward", locale = locale).into_owned(),
                         crate::actions::RemoveCustomBreakForward,
                         |s| s.has_doc && s.can_remove_break_forward,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.view.reset_breaks_in_selection").into_owned(),
+                        rust_i18n::t!("menu.view.reset_breaks_in_selection", locale = locale).into_owned(),
                         crate::actions::RemoveCustomBreaksInRange,
                         |s| s.has_doc && s.has_selection && s.has_custom_layout,
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.view.reset_custom_breaks").into_owned(),
+                        rust_i18n::t!("menu.view.reset_custom_breaks", locale = locale).into_owned(),
                         crate::actions::ClearAllCustomBreaks,
                         |s| s.has_doc && s.has_custom_layout,
                     ),
@@ -991,7 +1272,7 @@ fn build_view_menu() -> MenuDef {
             ),
             MenuItemDef::separator(),
             MenuItemDef::action_with_check(
-                rust_i18n::t!("menu.view.show_unsaved_change_markers").into_owned(),
+                rust_i18n::t!("menu.view.show_unsaved_change_markers", locale = locale).into_owned(),
                 crate::actions::ToggleUnsavedChangeMarkers,
                 |s| s.show_unsaved_change_markers,
             ),
@@ -999,43 +1280,59 @@ fn build_view_menu() -> MenuDef {
     }
 }
 
-fn build_go_menu() -> MenuDef {
+fn build_go_menu(locale: &str) -> MenuDef {
     MenuDef {
-        name: rust_i18n::t!("menu.go.title").into_owned().into(),
+        name: rust_i18n::t!("menu.go.title", locale = locale).into_owned().into(),
         items: vec![
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.go_to_address").into_owned(), crate::actions::ToggleGoToAddress, |s| {
-                s.has_document()
-            }),
-            MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.navigate_back").into_owned(), crate::actions::NavigateBack, |s| {
-                s.has_doc && s.can_navigate_back
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.navigate_forward").into_owned(), crate::actions::NavigateForward, |s| {
-                s.has_doc && s.can_navigate_forward
-            }),
-            MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.go_to_beginning").into_owned(), crate::actions::GoToBeginning, |s| {
-                s.has_document()
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.go_to_end").into_owned(), crate::actions::GoToEnd, |s| s.has_document()),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.switch_hex_ascii").into_owned(), crate::actions::ToggleEditColumn, |s| {
-                s.has_document() && s.can_switch_column
-            }),
-            MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.next_difference").into_owned(), crate::actions::NextDifference, |s| {
-                s.has_diff && s.has_diff_differences
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.previous_difference").into_owned(), crate::actions::PrevDifference, |s| {
-                s.has_diff && s.has_diff_differences
-            }),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.go.go_to_address", locale = locale).into_owned(),
+                crate::actions::ToggleGoToAddress,
+                |s| s.has_document(),
+            ),
             MenuItemDef::separator(),
             MenuItemDef::action_with_condition(
-                rust_i18n::t!("menu.go.next_unsaved_change").into_owned(),
+                rust_i18n::t!("menu.go.navigate_back", locale = locale).into_owned(),
+                crate::actions::NavigateBack,
+                |s| s.has_doc && s.can_navigate_back,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.go.navigate_forward", locale = locale).into_owned(),
+                crate::actions::NavigateForward,
+                |s| s.has_doc && s.can_navigate_forward,
+            ),
+            MenuItemDef::separator(),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.go.go_to_beginning", locale = locale).into_owned(),
+                crate::actions::GoToBeginning,
+                |s| s.has_document(),
+            ),
+            MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.go_to_end", locale = locale).into_owned(), crate::actions::GoToEnd, |s| {
+                s.has_document()
+            }),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.go.switch_hex_ascii", locale = locale).into_owned(),
+                crate::actions::ToggleEditColumn,
+                |s| s.has_document() && s.can_switch_column,
+            ),
+            MenuItemDef::separator(),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.go.next_difference", locale = locale).into_owned(),
+                crate::actions::NextDifference,
+                |s| s.has_diff && s.has_diff_differences,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.go.previous_difference", locale = locale).into_owned(),
+                crate::actions::PrevDifference,
+                |s| s.has_diff && s.has_diff_differences,
+            ),
+            MenuItemDef::separator(),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.go.next_unsaved_change", locale = locale).into_owned(),
                 crate::actions::NextUnsavedChange,
                 |s| s.has_document() && s.has_unsaved_changes,
             ),
             MenuItemDef::action_with_condition(
-                rust_i18n::t!("menu.go.previous_unsaved_change").into_owned(),
+                rust_i18n::t!("menu.go.previous_unsaved_change", locale = locale).into_owned(),
                 crate::actions::PrevUnsavedChange,
                 |s| s.has_document() && s.has_unsaved_changes,
             ),
@@ -1043,57 +1340,60 @@ fn build_go_menu() -> MenuDef {
     }
 }
 
-fn build_analysis_menu() -> MenuDef {
+fn build_analysis_menu(locale: &str) -> MenuDef {
     MenuDef {
-        name: rust_i18n::t!("menu.analysis.title").into_owned().into(),
+        name: rust_i18n::t!("menu.analysis.title", locale = locale).into_owned().into(),
         items: vec![
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.analysis.structure").into_owned(),
+                rust_i18n::t!("menu.analysis.structure", locale = locale).into_owned(),
                 vec![
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.load_definition").into_owned(),
+                        rust_i18n::t!("menu.analysis.load_definition", locale = locale).into_owned(),
                         crate::actions::LoadStructureDefinition,
                         |s| s.has_doc,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.load_protobuf_schema").into_owned(),
+                        rust_i18n::t!("menu.analysis.load_protobuf_schema", locale = locale).into_owned(),
                         crate::actions::LoadProtobufSchema,
                         |s| s.has_doc,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.clear_definition").into_owned(),
+                        rust_i18n::t!("menu.analysis.clear_definition", locale = locale).into_owned(),
                         crate::actions::ClearStructureDefinition,
                         |s| s.has_doc && s.has_structure,
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition_and_check(
-                        rust_i18n::t!("menu.analysis.toggle_inline_structure").into_owned(),
+                        rust_i18n::t!("menu.analysis.toggle_inline_structure", locale = locale).into_owned(),
                         crate::actions::ToggleInlineStructureView,
                         |s| s.has_doc,
                         |s| s.has_doc && s.inline_structure_view,
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.expand_all").into_owned(),
+                        rust_i18n::t!("menu.analysis.expand_all", locale = locale).into_owned(),
                         crate::actions::ExpandAllStructure,
                         |s| s.has_doc && s.has_structure_result,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.collapse_all").into_owned(),
+                        rust_i18n::t!("menu.analysis.collapse_all", locale = locale).into_owned(),
                         crate::actions::CollapseAllStructure,
                         |s| s.has_doc && s.has_structure_result,
                     ),
                 ],
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.analysis.visual_map").into_owned(), crate::actions::OpenVisualMap),
             MenuItemDef::action(
-                rust_i18n::t!("menu.analysis.checksum_calculation").into_owned(),
+                rust_i18n::t!("menu.analysis.visual_map", locale = locale).into_owned(),
+                crate::actions::OpenVisualMap,
+            ),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.analysis.checksum_calculation", locale = locale).into_owned(),
                 crate::actions::ShowChecksumTab,
             ),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.analysis.decompress_selection").into_owned(),
+                rust_i18n::t!("menu.analysis.decompress_selection", locale = locale).into_owned(),
                 crate::core::compression::CompressionAlgorithm::ALL
                     .into_iter()
                     .map(|algorithm| {
@@ -1105,109 +1405,125 @@ fn build_analysis_menu() -> MenuDef {
             ),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.analysis.compare_diff").into_owned(),
+                rust_i18n::t!("menu.analysis.compare_diff", locale = locale).into_owned(),
                 vec![
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.compare_open_files").into_owned(),
+                        rust_i18n::t!("menu.analysis.compare_open_files", locale = locale).into_owned(),
                         crate::actions::CompareOpenFiles,
                         |s| s.can_compare_open_files,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.compare_visible_panes").into_owned(),
+                        rust_i18n::t!("menu.analysis.compare_visible_panes", locale = locale).into_owned(),
                         crate::actions::CompareVisiblePanes,
                         |s| s.can_compare_visible_panes,
                     ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.swap_diff_files").into_owned(),
+                        rust_i18n::t!("menu.analysis.swap_diff_files", locale = locale).into_owned(),
                         crate::actions::SwapDiffFiles,
                         |s| s.has_diff,
                     ),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.analysis.refresh_diff").into_owned(), crate::actions::RefreshDiff, |s| {
-                        s.has_diff
-                    }),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.analysis.refresh_diff", locale = locale).into_owned(),
+                        crate::actions::RefreshDiff,
+                        |s| s.has_diff,
+                    ),
                     MenuItemDef::separator(),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.analysis.export_diff_html").into_owned(),
+                        rust_i18n::t!("menu.analysis.export_diff_html", locale = locale).into_owned(),
                         crate::actions::ExportDiffHtml,
                         |s| s.has_diff,
                     ),
                     MenuItemDef::separator(),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.next_difference").into_owned(), crate::actions::NextDifference, |s| {
-                        s.has_diff && s.has_diff_differences
-                    }),
-                    MenuItemDef::action_with_condition(rust_i18n::t!("menu.go.previous_difference").into_owned(), crate::actions::PrevDifference, |s| {
-                        s.has_diff && s.has_diff_differences
-                    }),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.go.next_difference", locale = locale).into_owned(),
+                        crate::actions::NextDifference,
+                        |s| s.has_diff && s.has_diff_differences,
+                    ),
+                    MenuItemDef::action_with_condition(
+                        rust_i18n::t!("menu.go.previous_difference", locale = locale).into_owned(),
+                        crate::actions::PrevDifference,
+                        |s| s.has_diff && s.has_diff_differences,
+                    ),
                 ],
             ),
         ],
     }
 }
 
-fn build_scratch_menu() -> MenuDef {
-    let recent_scratches = crate::service::ScratchService::list_scratches();
+fn build_scratch_menu(locale: &str, recent_scratches: &[crate::service::scratch_service::ScratchEntry]) -> MenuDef {
     let mut recent_items = Vec::new();
     if recent_scratches.is_empty() {
-        recent_items.push(MenuItemDef::placeholder(rust_i18n::t!("menu.scratch.no_recent_scratches").into_owned()));
+        recent_items.push(MenuItemDef::placeholder(
+            rust_i18n::t!("menu.scratch.no_recent_scratches", locale = locale).into_owned(),
+        ));
     } else {
-        for entry in recent_scratches.into_iter().take(15) {
-            let label = crate::ui::i18n::labels::scratch_entry_menu_label(&entry);
-            recent_items.push(MenuItemDef::action(label, crate::actions::OpenScratchpadFile { path: entry.path }));
+        for entry in recent_scratches.iter().take(15) {
+            let label = crate::ui::i18n::labels::scratch_entry_menu_label_for_locale(entry, locale);
+            recent_items.push(MenuItemDef::action(label, crate::actions::OpenScratchpadFile { path: entry.path.clone() }));
         }
     }
 
     MenuDef {
-        name: rust_i18n::t!("menu.scratch.title").into_owned().into(),
+        name: rust_i18n::t!("menu.scratch.title", locale = locale).into_owned().into(),
         items: vec![
             MenuItemDef::action(
-                rust_i18n::t!("menu.scratch.toggle_scratchpad_panel").into_owned(),
+                rust_i18n::t!("menu.scratch.toggle_scratchpad_panel", locale = locale).into_owned(),
                 crate::actions::ToggleRightPanel,
             ),
             MenuItemDef::separator(),
-            MenuItemDef::action(rust_i18n::t!("menu.scratch.new_scratchpad").into_owned(), crate::actions::NewScratchpad),
-            MenuItemDef::action(rust_i18n::t!("menu.scratch.open_scratchpad").into_owned(), crate::actions::OpenScratchpadDialog),
-            MenuItemDef::action(rust_i18n::t!("menu.scratch.switch_note_palette").into_owned(), crate::actions::QuickOpen),
-            MenuItemDef::submenu(rust_i18n::t!("menu.scratch.recent_scratches").into_owned(), recent_items),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.scratch.new_scratchpad", locale = locale).into_owned(),
+                crate::actions::NewScratchpad,
+            ),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.scratch.open_scratchpad", locale = locale).into_owned(),
+                crate::actions::OpenScratchpadDialog,
+            ),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.scratch.switch_note_palette", locale = locale).into_owned(),
+                crate::actions::QuickOpen,
+            ),
+            MenuItemDef::submenu(rust_i18n::t!("menu.scratch.recent_scratches", locale = locale).into_owned(), recent_items),
             MenuItemDef::separator(),
             MenuItemDef::action_with_condition(
-                rust_i18n::t!("menu.scratch.toggle_view_mode").into_owned(),
+                rust_i18n::t!("menu.scratch.toggle_view_mode", locale = locale).into_owned(),
                 crate::actions::ToggleScratchpadMode,
                 |s| s.has_scratch,
             ),
             MenuItemDef::separator(),
             MenuItemDef::action(
-                rust_i18n::t!("menu.scratch.reveal_in_file_manager").into_owned(),
+                rust_i18n::t!("menu.scratch.reveal_in_file_manager", locale = locale).into_owned(),
                 crate::actions::RevealScratchesInExplorer,
             ),
             MenuItemDef::separator(),
             MenuItemDef::submenu(
-                rust_i18n::t!("menu.scratch.insert_into_scratchpad").into_owned(),
+                rust_i18n::t!("menu.scratch.insert_into_scratchpad", locale = locale).into_owned(),
                 vec![
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.scratch.as_offset").into_owned(),
+                        rust_i18n::t!("menu.scratch.as_offset", locale = locale).into_owned(),
                         crate::actions::InsertActiveOffsetOnly,
                         |s| s.has_any_editor,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.scratch.as_hex_bytes").into_owned(),
+                        rust_i18n::t!("menu.scratch.as_hex_bytes", locale = locale).into_owned(),
                         crate::actions::InsertActiveHexBytes,
                         |s| s.has_any_editor,
                     ),
                     MenuItemDef::action_with_condition(
-                        rust_i18n::t!("menu.scratch.as_text_string").into_owned(),
+                        rust_i18n::t!("menu.scratch.as_text_string", locale = locale).into_owned(),
                         crate::actions::InsertActiveText,
                         |s| s.has_any_editor,
                     ),
                 ],
             ),
             MenuItemDef::action_with_condition(
-                rust_i18n::t!("menu.scratch.export_scratchpad_as").into_owned(),
+                rust_i18n::t!("menu.scratch.export_scratchpad_as", locale = locale).into_owned(),
                 crate::actions::ExportScratchpadAs,
                 |s| s.has_scratch,
             ),
             MenuItemDef::action_with_condition(
-                rust_i18n::t!("menu.scratch.delete_current_scratchpad").into_owned(),
+                rust_i18n::t!("menu.scratch.delete_current_scratchpad", locale = locale).into_owned(),
                 crate::actions::DeleteCurrentScratchpad,
                 |s| s.has_scratch,
             ),
@@ -1215,22 +1531,28 @@ fn build_scratch_menu() -> MenuDef {
     }
 }
 
-fn build_window_menu() -> MenuDef {
+fn build_window_menu(locale: &str) -> MenuDef {
     MenuDef {
-        name: rust_i18n::t!("menu.window.title").into_owned().into(),
+        name: rust_i18n::t!("menu.window.title", locale = locale).into_owned().into(),
         items: vec![
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.window.split_right").into_owned(), crate::actions::SplitRight, |s| {
-                s.has_active_tab()
-            }),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.window.split_down").into_owned(), crate::actions::SplitDown, |s| {
-                s.has_active_tab()
-            }),
-            MenuItemDef::separator(),
-            MenuItemDef::action_with_condition(rust_i18n::t!("menu.window.next_tab").into_owned(), crate::actions::ActivateNextTab, |s| {
-                s.can_close_others
-            }),
             MenuItemDef::action_with_condition(
-                rust_i18n::t!("menu.window.previous_tab").into_owned(),
+                rust_i18n::t!("menu.window.split_right", locale = locale).into_owned(),
+                crate::actions::SplitRight,
+                |s| s.has_active_tab(),
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.window.split_down", locale = locale).into_owned(),
+                crate::actions::SplitDown,
+                |s| s.has_active_tab(),
+            ),
+            MenuItemDef::separator(),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.window.next_tab", locale = locale).into_owned(),
+                crate::actions::ActivateNextTab,
+                |s| s.can_close_others,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.window.previous_tab", locale = locale).into_owned(),
                 crate::actions::ActivatePreviousTab,
                 |s| s.can_close_others,
             ),
@@ -1238,10 +1560,13 @@ fn build_window_menu() -> MenuDef {
     }
 }
 
-fn build_help_menu() -> MenuDef {
+fn build_help_menu(locale: &str) -> MenuDef {
     MenuDef {
-        name: rust_i18n::t!("menu.help.title").into_owned().into(),
-        items: vec![MenuItemDef::action(rust_i18n::t!("menu.help.about").into_owned(), crate::actions::OpenAbout)],
+        name: rust_i18n::t!("menu.help.title", locale = locale).into_owned().into(),
+        items: vec![MenuItemDef::action(
+            rust_i18n::t!("menu.help.about", locale = locale).into_owned(),
+            crate::actions::OpenAbout,
+        )],
     }
 }
 
@@ -2472,6 +2797,81 @@ mod tests {
             assert!(cmd.is_executable(&doc_with_sel));
             assert!(cmd.is_executable(&ro_doc_with_sel));
             assert!(cmd.is_executable(&diff_with_sel));
+        }
+    }
+
+    #[test]
+    fn test_application_menus_for_locale_translates_all_supported_locales() {
+        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_JA, LOCALE_ZH_CN};
+
+        let en_menus = super::application_menus_for_locale_with_scratches(LOCALE_EN, &[]);
+        let en_count = super::collect_palette_commands(&en_menus).len();
+
+        for (locale, expected_file_menu) in [
+            (LOCALE_EN, "File"),
+            (LOCALE_JA, "ファイル"),
+            (LOCALE_ZH_CN, "文件"),
+            (LOCALE_ES, "Archivo"),
+            (LOCALE_FR, "Fichier"),
+        ] {
+            let menus = super::application_menus_for_locale_with_scratches(locale, &[]);
+            assert_eq!(menus.len(), en_menus.len(), "menu count mismatch for {locale}");
+            assert_eq!(menus[0].name.as_ref(), expected_file_menu);
+            assert_eq!(super::collect_palette_commands(&menus).len(), en_count, "command count mismatch for {locale}");
+        }
+    }
+
+    #[test]
+    fn test_collect_palette_commands_with_aliases_omits_identical_and_preserves_distinct() {
+        let localized = vec![super::MenuDef {
+            name: "ファイル".into(),
+            items: vec![
+                MenuItemDef::action("保存", crate::actions::Save),
+                MenuItemDef::submenu("インポート", vec![MenuItemDef::action("Base64...", crate::actions::ImportBase64)]),
+            ],
+        }];
+        let english = vec![super::MenuDef {
+            name: "File".into(),
+            items: vec![
+                MenuItemDef::action("Save", crate::actions::Save),
+                MenuItemDef::submenu("Import", vec![MenuItemDef::action("Base64...", crate::actions::ImportBase64)]),
+            ],
+        }];
+
+        let commands = super::collect_palette_commands_with_aliases(&localized, &english);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].title, "ファイル: 保存");
+        assert_eq!(commands[0].english_label.as_deref(), Some("Save"));
+        assert_eq!(commands[0].english_title.as_deref(), Some("File: Save"));
+        assert_eq!(commands[1].title, "ファイル: インポート > Base64...");
+        assert_eq!(commands[1].english_label.as_deref(), Some("Base64..."));
+        assert_eq!(commands[1].english_title.as_deref(), Some("File: Import > Base64..."));
+
+        // Identical titles do not attach redundant English aliases
+        let same = super::collect_palette_commands_with_aliases(&english, &english);
+        assert!(same.iter().all(|c| c.english_title.is_none() && c.english_label.is_none()));
+    }
+
+    #[test]
+    fn test_application_palette_commands_for_locale_attaches_aliases_for_all_non_english_locales() {
+        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_JA, LOCALE_ZH_CN};
+
+        let en_commands = super::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
+        assert!(!en_commands.is_empty());
+        assert!(en_commands.iter().all(|c| c.english_title.is_none()));
+
+        for locale in [LOCALE_JA, LOCALE_ZH_CN, LOCALE_ES, LOCALE_FR] {
+            let commands = super::application_palette_commands_for_locale_with_scratches(locale, &[]);
+            assert_eq!(commands.len(), en_commands.len(), "command count mismatch for {locale}");
+            for (loc_cmd, en_cmd) in commands.iter().zip(en_commands.iter()) {
+                assert_eq!(
+                    loc_cmd.english_title.as_deref(),
+                    Some(en_cmd.title.as_ref()),
+                    "missing or mismatched English alias for '{}' in locale '{locale}'",
+                    loc_cmd.title
+                );
+                assert_eq!(loc_cmd.english_label.as_deref(), Some(en_cmd.label.as_ref()));
+            }
         }
     }
 }
