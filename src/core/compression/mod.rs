@@ -69,28 +69,6 @@ impl CompressionAlgorithm {
             Self::Base64 => "base64",
         }
     }
-
-    /// Short tooltip / description for the algorithm.
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Zlib => "RFC 1950 zlib / Deflate streams",
-            Self::Gzip => "RFC 1952 Gzip streams",
-            Self::RawDeflate => "RFC 1951 raw Deflate streams",
-            Self::Zstd => "RFC 8878 Zstandard frames",
-            Self::Base64 => "RFC 4648 Base64 encoded data",
-        }
-    }
-
-    /// Descriptive empty-state hint shown while scanning for streams.
-    pub const fn scanning_hint(self) -> &'static str {
-        match self {
-            Self::Zlib => "Searching for valid zlib headers and compressed payloads",
-            Self::Gzip => "Searching for valid gzip headers and compressed payloads",
-            Self::RawDeflate => "Decompresses RFC 1951 raw deflate byte selections",
-            Self::Zstd => "Searching for valid zstd frames and compressed payloads",
-            Self::Base64 => "Decodes RFC 4648 Base64 byte selections",
-        }
-    }
 }
 
 /// Structured detail for [`CompressionError::DecompressionFailed`].
@@ -427,8 +405,6 @@ mod tests {
         assert_eq!(CompressionAlgorithm::Base64.tag(), "base64");
 
         for algo in CompressionAlgorithm::ALL {
-            assert!(!algo.description().is_empty());
-            assert!(!algo.scanning_hint().is_empty());
             let json = serde_json::to_string(&algo).expect("serialize CompressionAlgorithm");
             let parsed: CompressionAlgorithm = serde_json::from_str(&json).expect("deserialize CompressionAlgorithm");
             assert_eq!(parsed, algo);

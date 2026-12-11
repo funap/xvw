@@ -6,6 +6,7 @@ mod tests;
 
 use crate::core::editor::Editor;
 use crate::core::format::format_size_friendly;
+use crate::core::language::Language;
 use crate::core::radix::{DisplayRadix, HexCase};
 use crate::core::structure::protobuf::decoder::ProtobufParseConfig;
 use crate::core::structure::protobuf::schema::ProtoSchema;
@@ -25,6 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -151,6 +153,7 @@ pub struct StructTreePanel {
     _table_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _language_subscription: Subscription,
     _input_subscriptions: Vec<Subscription>,
 }
 
@@ -259,6 +262,11 @@ impl StructTreePanel {
             cx.notify();
         });
 
+        let language_subscription = cx.observe_global::<Language>(|this, cx| {
+            this.sync_table_state(cx);
+            cx.notify();
+        });
+
         let mut this = Self {
             parse_result,
             flattened_fields: flattened,
@@ -293,6 +301,7 @@ impl StructTreePanel {
             _table_subscription: Some(table_subscription),
             _editor_subscription: None,
             _hex_case_subscription: hex_case_subscription,
+            _language_subscription: language_subscription,
             _input_subscriptions: vec![offset_sub, length_sub],
         };
 
@@ -658,13 +667,13 @@ impl StructTreePanel {
                         return false;
                     }
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    this.export_status = StructureExportStatus::Success(format!("Copied {field_count} root fields to clipboard"));
+                    this.export_status = StructureExportStatus::Success(t!("panel.struct_tree.copied_root_fields", count = field_count).into_owned());
                     cx.notify();
                     true
                 });
                 if applied {
                     window.push_notification(
-                        gpui_kit::component::notification::Notification::success("Structure analysis copied to clipboard"),
+                        gpui_kit::component::notification::Notification::success(t!("panel.struct_tree.copied_analysis").into_owned()),
                         cx,
                     );
                 }
@@ -675,17 +684,17 @@ impl StructTreePanel {
 
     fn copy_field_value(&mut self, action: &CopyFieldValue, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(crate::ui::notification::info("Field value copied to clipboard"), cx);
+        window.push_notification(crate::ui::notification::info(t!("panel.struct_tree.copied_field_value").into_owned()), cx);
     }
 
     fn copy_field_name(&mut self, action: &CopyFieldName, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.name.clone()));
-        window.push_notification(crate::ui::notification::info("Field name copied to clipboard"), cx);
+        window.push_notification(crate::ui::notification::info(t!("panel.struct_tree.copied_field_name").into_owned()), cx);
     }
 
     fn copy_field_offset(&mut self, action: &CopyFieldOffset, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.offset.clone()));
-        window.push_notification(crate::ui::notification::info("Field offset copied to clipboard"), cx);
+        window.push_notification(crate::ui::notification::info(t!("panel.struct_tree.copied_field_offset").into_owned()), cx);
     }
 
     fn export_structure_yaml(&mut self, _: &crate::actions::ExportStructureYaml, window: &mut Window, cx: &mut Context<Self>) {
@@ -766,10 +775,11 @@ impl StructTreePanel {
                     }
                     match &result {
                         Ok(path) => {
-                            this.export_status = StructureExportStatus::Success(format!("Exported YAML to {}", path.display()));
+                            this.export_status =
+                                StructureExportStatus::Success(t!("panel.struct_tree.exported_yaml_status", path = path.display()).into_owned());
                         }
                         Err(error) => {
-                            this.export_status = StructureExportStatus::Error(format!("YAML export failed: {error}"));
+                            this.export_status = StructureExportStatus::Error(t!("panel.struct_tree.exported_yaml_error", detail = error).into_owned());
                         }
                     }
                     cx.notify();
@@ -778,7 +788,10 @@ impl StructTreePanel {
 
                 if applied {
                     match &result {
-                        Ok(path) => window.push_notification(crate::ui::notification::success(format!("Structure YAML exported to {}", path.display())), cx),
+                        Ok(path) => window.push_notification(
+                            crate::ui::notification::success(t!("panel.struct_tree.exported_yaml_notify", path = path.display()).into_owned()),
+                            cx,
+                        ),
                         Err(error) => window.push_notification(crate::ui::notification::error(error.clone()), cx),
                     }
                 }
@@ -1351,7 +1364,7 @@ impl StructTreePanel {
                     .cursor_pointer()
                     .when(is_active, |el| el.bg(theme.background).text_color(theme.foreground).font_semibold().shadow_xs())
                     .when(!is_active, |el| el.text_color(theme.muted_foreground).hover(|h| h.text_color(theme.foreground)))
-                    .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
+                    .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
                     .child(mode.label())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1375,14 +1388,24 @@ impl StructTreePanel {
             .editor
             .as_ref()
             .is_some_and(|ed| ed.read(cx).selection_range().is_some_and(|r| r.start < r.end));
-        let fill_label = if has_selection { "Sel" } else { "Cursor" };
+        let fill_label = if has_selection {
+            t!("panel.struct_tree.proto_sel_btn").into_owned()
+        } else {
+            t!("panel.struct_tree.proto_cursor_btn").into_owned()
+        };
         let controls_disabled = !has_active_editor || is_parsing;
 
         let range_row = h_flex()
             .w_full()
             .items_center()
             .gap_1p5()
-            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child("Offset"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .whitespace_nowrap()
+                    .child(t!("panel.struct_tree.proto_offset_label").into_owned()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1390,7 +1413,13 @@ impl StructTreePanel {
                     .when(controls_disabled, |el| el.opacity(0.6))
                     .child(Input::new(&self.proto_offset_input).with_size(gpui_kit::component::Size::XSmall)),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child("Len"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .whitespace_nowrap()
+                    .child(t!("panel.struct_tree.proto_len_label").into_owned()),
+            )
             .child(
                 div()
                     .w(px(60.0))
@@ -1403,7 +1432,7 @@ impl StructTreePanel {
                     .with_size(gpui_kit::component::Size::XSmall)
                     .disabled(controls_disabled)
                     .label(fill_label)
-                    .tooltip("Use cursor offset (or active selection range)")
+                    .tooltip(t!("panel.struct_tree.proto_fill_tooltip").into_owned())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.fill_range_from_cursor_or_selection(window, cx);
                     })),
@@ -1450,7 +1479,7 @@ impl StructTreePanel {
                         .icon(IconName::FolderOpen)
                         .with_size(gpui_kit::component::Size::XSmall)
                         .disabled(controls_disabled)
-                        .tooltip("Load another .proto schema...")
+                        .tooltip(t!("panel.struct_tree.proto_load_another_tooltip").into_owned())
                         .on_click(cx.listener(|_, _, window, cx| {
                             window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
                         })),
@@ -1461,7 +1490,7 @@ impl StructTreePanel {
                         .icon(IconName::Close)
                         .with_size(gpui_kit::component::Size::XSmall)
                         .disabled(is_parsing)
-                        .tooltip("Unload .proto schema")
+                        .tooltip(t!("panel.struct_tree.proto_unload_tooltip").into_owned())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.unload_proto_schema(cx);
                         })),
@@ -1478,8 +1507,8 @@ impl StructTreePanel {
                         .with_size(gpui_kit::component::Size::XSmall)
                         .disabled(controls_disabled)
                         .icon(IconName::FolderOpen)
-                        .label("Load .proto...")
-                        .tooltip("Load a Protocol Buffers schema (.proto)")
+                        .label(t!("panel.struct_tree.proto_load_btn").into_owned())
+                        .tooltip(t!("panel.struct_tree.proto_load_tooltip").into_owned())
                         .on_click(cx.listener(|_, _, window, cx| {
                             window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
                         })),
@@ -1496,8 +1525,8 @@ impl StructTreePanel {
                     .primary()
                     .with_size(gpui_kit::component::Size::XSmall)
                     .disabled(controls_disabled)
-                    .label("Analyze")
-                    .tooltip("Decode Protocol Buffers stream from Start Offset")
+                    .label(t!("panel.struct_tree.proto_analyze_btn").into_owned())
+                    .tooltip(t!("panel.struct_tree.proto_analyze_tooltip").into_owned())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.trigger_protobuf_parse(cx);
                     })),
@@ -1515,7 +1544,7 @@ impl StructTreePanel {
                         .map(|m| m.short_name.clone())
                         .unwrap_or_else(|| fqdn.rsplit('.').next().unwrap_or(fqdn).to_string())
                 })
-                .unwrap_or_else(|| "Select message".to_string());
+                .unwrap_or_else(|| t!("panel.struct_tree.proto_select_message").into_owned());
 
             let top_level_set: HashSet<&str> = schema.top_level_messages.iter().map(String::as_str).collect();
             let top_level_items: Vec<(String, String)> = schema
@@ -1538,7 +1567,13 @@ impl StructTreePanel {
                 .w_full()
                 .items_center()
                 .gap_1p5()
-                .child(div().text_xs().text_color(theme.muted_foreground).whitespace_nowrap().child("Root"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .whitespace_nowrap()
+                        .child(t!("panel.struct_tree.proto_root_label").into_owned()),
+                )
                 .child(
                     Button::new("proto-root-msg-btn")
                         .outline()
@@ -1547,7 +1582,7 @@ impl StructTreePanel {
                         .min_w_0()
                         .disabled(controls_disabled)
                         .label(format!("{active_label} ▾"))
-                        .tooltip("Select root message type from loaded .proto")
+                        .tooltip(t!("panel.struct_tree.proto_root_tooltip").into_owned())
                         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _window, _cx| {
                             let mut menu = menu.action_context(context_focus.clone());
                             for (fqdn, label) in &top_level_items {
@@ -1654,23 +1689,20 @@ impl Render for StructTreePanel {
                             .icon(IconName::Eraser)
                             .with_size(gpui_kit::component::Size::XSmall)
                             .disabled(export_is_busy)
-                            .tooltip("Clear Structure Definition")
+                            .tooltip(t!("panel.struct_tree.clear_definition_tooltip").into_owned())
                             .on_click(cx.listener(|_, _, window, cx| {
                                 window.dispatch_action(Box::new(crate::actions::ClearStructureDefinition), cx);
                             }))
                             .into_any_element(),
                     )
                 } else if has_active_editor {
+                    let shortcut = if cfg!(target_os = "macos") { "⌘⇧S" } else { "Ctrl+Shift+S" };
                     Some(
                         Button::new("load-structure-header-btn")
                             .ghost()
                             .icon(IconName::FolderOpen)
                             .with_size(gpui_kit::component::Size::XSmall)
-                            .tooltip(if cfg!(target_os = "macos") {
-                                "Load Structure Definition (⌘⇧S)"
-                            } else {
-                                "Load Structure Definition (Ctrl+Shift+S)"
-                            })
+                            .tooltip(t!("panel.struct_tree.load_definition_tooltip", shortcut = shortcut).into_owned())
                             .on_click(cx.listener(|_, _, window, cx| {
                                 window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
                             }))
@@ -1688,7 +1720,7 @@ impl Render for StructTreePanel {
                             .icon(IconName::Eraser)
                             .with_size(gpui_kit::component::Size::XSmall)
                             .disabled(export_is_busy)
-                            .tooltip("Clear Protobuf Analysis")
+                            .tooltip(t!("panel.struct_tree.clear_protobuf_tooltip").into_owned())
                             .on_click(cx.listener(|_, _, window, cx| {
                                 window.dispatch_action(Box::new(crate::actions::ClearStructureDefinition), cx);
                             }))
@@ -1700,7 +1732,7 @@ impl Render for StructTreePanel {
                             .ghost()
                             .icon(IconName::FolderOpen)
                             .with_size(gpui_kit::component::Size::XSmall)
-                            .tooltip("Load Protobuf Schema (.proto)...")
+                            .tooltip(t!("panel.struct_tree.load_proto_header_tooltip").into_owned())
                             .on_click(cx.listener(|_, _, window, cx| {
                                 window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
                             }))
@@ -1712,7 +1744,13 @@ impl Render for StructTreePanel {
             }
         };
 
-        let header = crate::ui::panels::panel_header("STRUCTURE", is_focused, &theme, definition_badge, header_actions);
+        let header = crate::ui::panels::panel_header(
+            t!("panel.struct_tree.header").into_owned(),
+            is_focused,
+            &theme,
+            definition_badge,
+            header_actions,
+        );
         let mode_selector = self.render_mode_selector(&theme, cx);
         let protobuf_controls = if self.mode == StructureMode::Protobuf {
             Some(self.render_protobuf_controls(&theme, has_active_editor, is_parsing, cx))
@@ -1726,7 +1764,7 @@ impl Render for StructTreePanel {
             } else if let Some(res) = visible_result.as_ref().filter(|r| !r.errors.is_empty()) {
                 let first_msg = crate::ui::i18n::errors::format_parse_error(&res.errors[0]);
                 let summary = if res.errors.len() > 1 {
-                    format!("{} (+{} more)", first_msg, res.errors.len() - 1)
+                    t!("panel.struct_tree.errors_more", first = &first_msg, count = res.errors.len() - 1).into_owned()
                 } else {
                     first_msg
                 };
@@ -1763,7 +1801,7 @@ impl Render for StructTreePanel {
                                     .ghost()
                                     .icon(IconName::Copy)
                                     .disabled(export_is_busy)
-                                    .tooltip("Copy Structure Analysis")
+                                    .tooltip(t!("panel.struct_tree.copy_analysis").into_owned())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.copy_structure_result(&crate::actions::CopyStructureResult, window, cx);
                                     })),
@@ -1773,7 +1811,7 @@ impl Render for StructTreePanel {
                                     .ghost()
                                     .icon(IconName::HardDriveDownload)
                                     .disabled(export_is_busy)
-                                    .tooltip("Export Structure as YAML")
+                                    .tooltip(t!("panel.struct_tree.export_yaml").into_owned())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.export_structure_yaml(&crate::actions::ExportStructureYaml, window, cx);
                                     })),
@@ -1783,7 +1821,7 @@ impl Render for StructTreePanel {
                                 Button::new("expand-all-struct-btn")
                                     .ghost()
                                     .icon(IconName::ListTree)
-                                    .tooltip("Expand all fields")
+                                    .tooltip(t!("panel.struct_tree.expand_all_tooltip").into_owned())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.expand_all(cx);
                                     })),
@@ -1792,7 +1830,7 @@ impl Render for StructTreePanel {
                                 Button::new("collapse-all-struct-btn")
                                     .ghost()
                                     .icon(IconName::Minimize)
-                                    .tooltip("Collapse all fields")
+                                    .tooltip(t!("panel.struct_tree.collapse_all_tooltip").into_owned())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.collapse_all(cx);
                                     })),
@@ -1806,8 +1844,16 @@ impl Render for StructTreePanel {
 
         let export_feedback = match &self.export_status {
             StructureExportStatus::Idle => None,
-            StructureExportStatus::Copying => Some((IconName::LoaderCircle, "Preparing structure text...".to_string(), theme.secondary_foreground)),
-            StructureExportStatus::Exporting => Some((IconName::LoaderCircle, "Preparing YAML export...".to_string(), theme.secondary_foreground)),
+            StructureExportStatus::Copying => Some((
+                IconName::LoaderCircle,
+                t!("panel.struct_tree.preparing_text").into_owned(),
+                theme.secondary_foreground,
+            )),
+            StructureExportStatus::Exporting => Some((
+                IconName::LoaderCircle,
+                t!("panel.struct_tree.preparing_yaml").into_owned(),
+                theme.secondary_foreground,
+            )),
             StructureExportStatus::Success(message) => Some((IconName::Check, message.clone(), theme.success)),
             StructureExportStatus::Error(message) => Some((IconName::TriangleAlert, message.clone(), theme.danger)),
         };
@@ -1920,19 +1966,25 @@ impl Render for StructTreePanel {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(if is_finalizing {
-                            "Finalizing structure index..."
+                            t!("panel.struct_tree.finalizing_index").into_owned()
                         } else if self.mode == StructureMode::Protobuf {
-                            "Decoding Protobuf stream..."
+                            t!("panel.struct_tree.decoding_protobuf").into_owned()
                         } else {
-                            "Analyzing binary data..."
+                            t!("panel.struct_tree.analyzing_binary").into_owned()
                         })
                         .child(format!("{} / {}", format_size_friendly(parsed_bytes), format_size_friendly(total_bytes))),
                 )
             })
             .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(if show_parsing_placeholder {
                 let (title, subtitle) = match self.mode {
-                    StructureMode::Kaitai => ("Parsing Structure...", "Analyzing binary data with Kaitai Struct..."),
-                    StructureMode::Protobuf => ("Decoding Protobuf...", "Decoding Protocol Buffers wire stream..."),
+                    StructureMode::Kaitai => (
+                        t!("panel.struct_tree.parsing_title").into_owned(),
+                        t!("panel.struct_tree.parsing_subtitle").into_owned(),
+                    ),
+                    StructureMode::Protobuf => (
+                        t!("panel.struct_tree.decoding_title").into_owned(),
+                        t!("panel.struct_tree.decoding_subtitle").into_owned(),
+                    ),
                 };
                 crate::ui::panels::panel_empty_state(IconName::LoaderCircle, title, Some(subtitle), None, &theme).into_any_element()
             } else if is_empty {
@@ -1941,8 +1993,8 @@ impl Render for StructTreePanel {
                         if !has_active_editor {
                             crate::ui::panels::panel_empty_state(
                                 IconName::File,
-                                "No File Open",
-                                Some("Open a binary file to decode Protocol Buffers wire data"),
+                                t!("panel.struct_tree.no_file_title").into_owned(),
+                                Some(t!("panel.struct_tree.no_file_proto_desc").into_owned()),
                                 None,
                                 &theme,
                             )
@@ -1953,7 +2005,7 @@ impl Render for StructTreePanel {
                                 .gap_2()
                                 .child(
                                     Button::new("empty-proto-analyze-btn")
-                                        .label("Analyze")
+                                        .label(t!("panel.struct_tree.proto_analyze_btn").into_owned())
                                         .primary()
                                         .with_size(gpui_kit::component::Size::Small)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1962,7 +2014,11 @@ impl Render for StructTreePanel {
                                 )
                                 .child(
                                     Button::new("empty-proto-load-btn")
-                                        .label(if self.proto_schema.is_some() { "Change .proto..." } else { "Load .proto..." })
+                                        .label(if self.proto_schema.is_some() {
+                                            t!("panel.struct_tree.proto_change_btn").into_owned()
+                                        } else {
+                                            t!("panel.struct_tree.proto_load_btn").into_owned()
+                                        })
                                         .outline()
                                         .with_size(gpui_kit::component::Size::Small)
                                         .on_click(cx.listener(|_, _, window, cx| {
@@ -1971,12 +2027,18 @@ impl Render for StructTreePanel {
                                 )
                                 .into_any_element();
                             let desc = if visible_result.is_some() {
-                                "No Protobuf fields decoded in the selected byte range"
+                                t!("panel.struct_tree.no_proto_range_desc").into_owned()
                             } else {
-                                "Decode raw wire fields from Start Offset, or load a .proto schema"
+                                t!("panel.struct_tree.no_proto_initial_desc").into_owned()
                             };
-                            crate::ui::panels::panel_empty_state(IconName::Braces, "No Protobuf Data Decoded", Some(desc), Some(proto_actions), &theme)
-                                .into_any_element()
+                            crate::ui::panels::panel_empty_state(
+                                IconName::Braces,
+                                t!("panel.struct_tree.no_proto_title").into_owned(),
+                                Some(desc),
+                                Some(proto_actions),
+                                &theme,
+                            )
+                            .into_any_element()
                         }
                     }
                     StructureMode::Kaitai => {
@@ -2026,7 +2088,7 @@ impl Render for StructTreePanel {
                                                 .ghost()
                                                 .icon(IconName::Close)
                                                 .with_size(gpui_kit::component::Size::XSmall)
-                                                .tooltip("Remove from recents")
+                                                .tooltip(t!("panel.common.remove_from_recents").into_owned())
                                                 .on_click(cx.listener(move |_, _, window, cx| {
                                                     window.dispatch_action(
                                                         Box::new(crate::actions::RemoveStructureDefinitionFromHistory { path: remove_path.clone() }),
@@ -2051,7 +2113,14 @@ impl Render for StructTreePanel {
                                             .border_color(theme.border)
                                             .items_start()
                                             .gap_1()
-                                            .child(div().px_1().text_xs().font_semibold().text_color(theme.muted_foreground).child("Recents"))
+                                            .child(
+                                                div()
+                                                    .px_1()
+                                                    .text_xs()
+                                                    .font_semibold()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(t!("panel.common.recents").into_owned()),
+                                            )
                                             .child(
                                                 v_flex()
                                                     .id("recent-definitions-scroll")
@@ -2071,15 +2140,15 @@ impl Render for StructTreePanel {
                         if !has_active_editor {
                             crate::ui::panels::panel_empty_state(
                                 IconName::File,
-                                "No File Open",
-                                Some("Open a binary file before loading a structure definition"),
+                                t!("panel.struct_tree.no_file_title").into_owned(),
+                                Some(t!("panel.struct_tree.no_file_kaitai_desc").into_owned()),
                                 recent_section,
                                 &theme,
                             )
                             .into_any_element()
                         } else {
                             let load_btn = Button::new("load-ksy-btn")
-                                .label("Load Definition...")
+                                .label(t!("panel.struct_tree.load_definition_btn").into_owned())
                                 .primary()
                                 .with_size(gpui_kit::component::Size::Small)
                                 .on_click(cx.listener(|_, _, window, cx| {
@@ -2094,8 +2163,8 @@ impl Render for StructTreePanel {
 
                             crate::ui::panels::panel_empty_state(
                                 IconName::Braces,
-                                "No Structure Loaded",
-                                Some("Open a Kaitai Struct (.ksy) YAML file to inspect binary fields"),
+                                t!("panel.struct_tree.no_structure_title").into_owned(),
+                                Some(t!("panel.struct_tree.no_structure_desc").into_owned()),
                                 Some(load_actions.into_any_element()),
                                 &theme,
                             )

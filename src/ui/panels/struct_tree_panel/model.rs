@@ -1,6 +1,7 @@
 use crate::core::radix::{DisplayRadix, HexCase};
 use crate::core::structure::{FieldValue, ParseResult, ParsedField};
 use gpui_kit::{Pixels, px};
+use rust_i18n::t;
 use std::path::Path;
 
 pub(super) const TREE_INDICATOR_WIDTH: f32 = 12.0;
@@ -38,13 +39,13 @@ impl StructColumn {
         }
     }
 
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            Self::Field => "Field",
-            Self::Address => "Address",
-            Self::Type => "Type",
-            Self::Size => "Size",
-            Self::Value => "Value",
+            Self::Field => t!("panel.common.col_field").into_owned(),
+            Self::Address => t!("panel.common.col_address").into_owned(),
+            Self::Type => t!("panel.common.col_type").into_owned(),
+            Self::Size => t!("panel.common.col_size").into_owned(),
+            Self::Value => t!("panel.common.col_value").into_owned(),
         }
     }
 
@@ -73,7 +74,7 @@ pub(super) fn path_from_string_file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Untitled".to_string())
+        .unwrap_or_else(|| t!("common.untitled").into_owned())
 }
 
 pub(super) fn default_yaml_file_name(definition_id: &str) -> String {
@@ -103,13 +104,17 @@ pub(super) fn estimated_text_width(text: &str) -> f32 {
         .sum()
 }
 
+pub(super) fn format_child_count(count: usize) -> String {
+    if count == 1 {
+        t!("panel.struct_tree.child_one", count = count).into_owned()
+    } else {
+        t!("panel.struct_tree.child_other", count = count).into_owned()
+    }
+}
+
 pub(super) fn value_text(parsed_field: &ParsedField, radix: DisplayRadix, hex_case: HexCase) -> String {
     if parsed_field.is_struct() {
-        format!(
-            "{} child{}",
-            parsed_field.children.len(),
-            if parsed_field.children.len() == 1 { "" } else { "ren" }
-        )
+        format_child_count(parsed_field.children.len())
     } else if let Some(label) = &parsed_field.enum_label {
         format!("{} ({})", parsed_field.value.format_with_radix_and_case(radix, hex_case), label)
     } else {
@@ -197,10 +202,10 @@ impl StructureMode {
         }
     }
 
-    pub const fn description(self) -> &'static str {
+    pub fn description(self) -> String {
         match self {
-            Self::Kaitai => "Analyze binary structures using a Kaitai Struct (.ksy) definition",
-            Self::Protobuf => "Decode Protocol Buffers wire data with optional .proto schema",
+            Self::Kaitai => t!("panel.struct_tree.mode_kaitai_desc").into_owned(),
+            Self::Protobuf => t!("panel.struct_tree.mode_protobuf_desc").into_owned(),
         }
     }
 }
@@ -231,46 +236,50 @@ pub(super) fn decode_field_number_path(raw: &str) -> Option<Vec<u32>> {
 pub(super) fn parse_protobuf_radix_usize(input: &str) -> Result<usize, String> {
     let clean: String = input.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect();
     if clean.is_empty() {
-        return Err("Value is empty".to_string());
+        return Err(t!("panel.struct_tree.proto_err_empty").into_owned());
     }
     if clean.starts_with('-') {
-        return Err("Value cannot be negative".to_string());
+        return Err(t!("panel.struct_tree.proto_err_negative").into_owned());
     }
     let clean = clean.strip_prefix('+').unwrap_or(&clean);
     let lower = clean.to_ascii_lowercase();
 
     if let Some(rest) = lower.strip_prefix("0x") {
         if rest.is_empty() {
-            return Err("Missing digits after 0x".to_string());
+            return Err(t!("panel.struct_tree.proto_err_missing_0x").into_owned());
         }
-        return usize::from_str_radix(rest, 16).map_err(|_| format!("Invalid hex value '{clean}'"));
+        return usize::from_str_radix(rest, 16).map_err(|_| t!("panel.struct_tree.proto_err_invalid_hex", value = clean).into_owned());
     }
     if let Some(rest) = lower.strip_prefix('$') {
         if rest.is_empty() {
-            return Err("Missing digits after $".to_string());
+            return Err(t!("panel.struct_tree.proto_err_missing_dollar").into_owned());
         }
-        return usize::from_str_radix(rest, 16).map_err(|_| format!("Invalid hex value '{clean}'"));
+        return usize::from_str_radix(rest, 16).map_err(|_| t!("panel.struct_tree.proto_err_invalid_hex", value = clean).into_owned());
     }
     if let Some(rest) = lower.strip_prefix("0b") {
         if rest.is_empty() {
-            return Err("Missing digits after 0b".to_string());
+            return Err(t!("panel.struct_tree.proto_err_missing_0b").into_owned());
         }
-        return usize::from_str_radix(rest, 2).map_err(|_| format!("Invalid binary value '{clean}'"));
+        return usize::from_str_radix(rest, 2).map_err(|_| t!("panel.struct_tree.proto_err_invalid_binary", value = clean).into_owned());
     }
     if let Some(rest) = lower.strip_prefix("0o") {
         if rest.is_empty() {
-            return Err("Missing digits after 0o".to_string());
+            return Err(t!("panel.struct_tree.proto_err_missing_0o").into_owned());
         }
-        return usize::from_str_radix(rest, 8).map_err(|_| format!("Invalid octal value '{clean}'"));
+        return usize::from_str_radix(rest, 8).map_err(|_| t!("panel.struct_tree.proto_err_invalid_octal", value = clean).into_owned());
     }
     if let Some(rest) = lower.strip_prefix("0d").or_else(|| lower.strip_prefix('#')) {
         if rest.is_empty() {
-            return Err("Missing digits after decimal prefix".to_string());
+            return Err(t!("panel.struct_tree.proto_err_missing_decimal").into_owned());
         }
-        return rest.parse::<usize>().map_err(|_| format!("Invalid decimal value '{clean}'"));
+        return rest
+            .parse::<usize>()
+            .map_err(|_| t!("panel.struct_tree.proto_err_invalid_decimal", value = clean).into_owned());
     }
 
-    clean.parse::<usize>().map_err(|_| format!("Invalid number '{clean}'"))
+    clean
+        .parse::<usize>()
+        .map_err(|_| t!("panel.struct_tree.proto_err_invalid_number", value = clean).into_owned())
 }
 
 pub(super) fn parse_protobuf_range_inputs(
@@ -282,21 +291,26 @@ pub(super) fn parse_protobuf_range_inputs(
     let start_offset = if offset_str.trim().is_empty() {
         0
     } else {
-        let addr = parse_protobuf_radix_usize(offset_str).map_err(|e| format!("Start offset: {e}"))?;
-        address_to_offset(addr).ok_or_else(|| format!("Address 0x{addr:X} is unmapped or out of bounds"))?
+        let addr = parse_protobuf_radix_usize(offset_str).map_err(|e| t!("panel.struct_tree.proto_err_start_offset", detail = e).into_owned())?;
+        address_to_offset(addr).ok_or_else(|| t!("panel.struct_tree.proto_err_unmapped", addr = format!("{addr:X}")).into_owned())?
     };
 
     if doc_len > 0 && start_offset >= doc_len {
-        return Err(format!("Start offset 0x{start_offset:X} is past end of file (0x{doc_len:X})"));
+        return Err(t!(
+            "panel.struct_tree.proto_err_past_eof",
+            offset = format!("{start_offset:X}"),
+            len = format!("{doc_len:X}")
+        )
+        .into_owned());
     }
     if doc_len == 0 && start_offset > 0 {
-        return Err(format!("Start offset 0x{start_offset:X} exceeds empty file"));
+        return Err(t!("panel.struct_tree.proto_err_empty_file", offset = format!("{start_offset:X}")).into_owned());
     }
 
     let length = if length_str.trim().is_empty() {
         None
     } else {
-        let len = parse_protobuf_radix_usize(length_str).map_err(|e| format!("Length: {e}"))?;
+        let len = parse_protobuf_radix_usize(length_str).map_err(|e| t!("panel.struct_tree.proto_err_length", detail = e).into_owned())?;
         Some(len)
     };
 

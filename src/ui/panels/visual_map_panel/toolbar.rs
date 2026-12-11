@@ -3,12 +3,14 @@
 use super::VisualMapPanel;
 use crate::core::appearance::Appearance;
 use crate::core::visual_map::VisualMapColorMode as ColorMode;
+use crate::ui::i18n::labels::visual_map_color_mode_label;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 
 impl VisualMapPanel {
     pub(crate) fn start_offset_repeat(&mut self, is_increment: bool, cx: &mut Context<Self>) {
@@ -73,7 +75,7 @@ impl VisualMapPanel {
             .label("-")
             .ghost()
             .with_size(Size::XSmall)
-            .tooltip("Decrease header offset (-1 B)");
+            .tooltip(t!("panel.visual_map.dec_offset_tooltip").into_owned());
         if is_at_min {
             dec_btn = dec_btn.disabled(true);
         } else {
@@ -102,7 +104,7 @@ impl VisualMapPanel {
             .label("+")
             .ghost()
             .with_size(Size::XSmall)
-            .tooltip("Increase header offset (+1 B)");
+            .tooltip(t!("panel.visual_map.inc_offset_tooltip").into_owned());
         if is_at_max {
             inc_btn = inc_btn.disabled(true);
         } else {
@@ -131,7 +133,7 @@ impl VisualMapPanel {
             .label("0")
             .ghost()
             .with_size(Size::XSmall)
-            .tooltip("Reset offset to 0");
+            .tooltip(t!("panel.visual_map.reset_offset_tooltip").into_owned());
         if is_at_min {
             reset_btn = reset_btn.disabled(true);
         } else {
@@ -168,7 +170,13 @@ impl VisualMapPanel {
                     .items_center()
                     .gap_1p5()
                     .child(Icon::new(IconName::SlidersHorizontal).size(px(13.0)).text_color(muted_color))
-                    .child(div().text_xs().font_medium().text_color(muted_color).child("Offset")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted_color)
+                            .child(t!("panel.visual_map.offset_label").into_owned()),
+                    ),
             )
             .child(right_flex)
             .into_any_element()
@@ -180,7 +188,11 @@ impl VisualMapPanel {
         let is_at_min = self.cols <= self.min_cols();
         let is_at_max = self.cols >= 4096;
 
-        let mut dec_btn = Button::new("dec_w").label("-").ghost().with_size(Size::XSmall).tooltip("Decrease width");
+        let mut dec_btn = Button::new("dec_w")
+            .label("-")
+            .ghost()
+            .with_size(Size::XSmall)
+            .tooltip(t!("panel.visual_map.dec_width_tooltip").into_owned());
         if is_at_min {
             dec_btn = dec_btn.disabled(true);
         } else {
@@ -205,7 +217,11 @@ impl VisualMapPanel {
                 );
         }
 
-        let mut inc_btn = Button::new("inc_w").label("+").ghost().with_size(Size::XSmall).tooltip("Increase width");
+        let mut inc_btn = Button::new("inc_w")
+            .label("+")
+            .ghost()
+            .with_size(Size::XSmall)
+            .tooltip(t!("panel.visual_map.inc_width_tooltip").into_owned());
         if is_at_max {
             inc_btn = inc_btn.disabled(true);
         } else {
@@ -239,7 +255,13 @@ impl VisualMapPanel {
                     .items_center()
                     .gap_1p5()
                     .child(Icon::new(IconName::SlidersHorizontal).size(px(13.0)).text_color(muted_color))
-                    .child(div().text_xs().font_medium().text_color(muted_color).child("Width")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted_color)
+                            .child(t!("panel.visual_map.width_label").into_owned()),
+                    ),
             )
             .child(
                 h_flex()
@@ -258,7 +280,7 @@ impl VisualMapPanel {
                             .text_color(theme.foreground)
                             .child(if self.color_mode == ColorMode::Planar4bpp {
                                 let tiles = (self.cols / 8).max(1);
-                                format!("{} px ({} tiles, {} B)", self.cols, tiles, tiles * 32)
+                                t!("panel.visual_map.width_planar", cols = self.cols, tiles = tiles, bytes = tiles * 32).into_owned()
                             } else if self.color_mode.is_rgb() {
                                 let bpp = self.color_mode.bytes_per_pixel();
                                 format!("{} px ({} B)", self.cols, self.cols * bpp)
@@ -301,7 +323,13 @@ impl VisualMapPanel {
                     .items_center()
                     .gap_1p5()
                     .child(Icon::new(IconName::Grid2x2).size(px(13.0)).text_color(muted_color))
-                    .child(div().text_xs().font_medium().text_color(muted_color).child("Scale")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted_color)
+                            .child(t!("panel.visual_map.scale_label").into_owned()),
+                    ),
             )
             .child(
                 h_flex()
@@ -322,28 +350,32 @@ impl VisualMapPanel {
         let panel_weak = cx.entity().downgrade();
 
         let dropdown = Button::new("visual_map_palette_dropdown")
-            .label(current_mode.label())
+            .label(visual_map_color_mode_label(current_mode))
             .outline()
             .dropdown_caret(true)
             .with_size(Size::XSmall)
-            .tooltip("Select color palette mode")
+            .tooltip(t!("panel.visual_map.palette_tooltip").into_owned())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
                 let add_modes = |menu: gpui_kit::component::menu::PopupMenu, modes: &[ColorMode]| {
                     modes.iter().copied().fold(menu, |menu, mode| {
                         let panel_weak = panel_weak.clone();
-                        menu.item(PopupMenuItem::new(mode.label()).checked(mode == current_mode).on_click(move |_, _, cx| {
-                            if let Some(panel) = panel_weak.upgrade() {
-                                panel.update(cx, |this, cx| {
-                                    this.set_color_mode(mode, cx);
-                                });
-                            }
-                        }))
+                        menu.item(
+                            PopupMenuItem::new(visual_map_color_mode_label(mode))
+                                .checked(mode == current_mode)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(panel) = panel_weak.upgrade() {
+                                        panel.update(cx, |this, cx| {
+                                            this.set_color_mode(mode, cx);
+                                        });
+                                    }
+                                }),
+                        )
                     })
                 };
 
-                let menu = menu.label("Analysis");
+                let menu = menu.label(t!("panel.visual_map.palette_group_analysis").into_owned());
                 let menu = add_modes(menu, &[ColorMode::DataCategory, ColorMode::Grayscale, ColorMode::Rainbow, ColorMode::Entropy]);
-                let menu = menu.separator().label("Indexed / Bitplane");
+                let menu = menu.separator().label(t!("panel.visual_map.palette_group_indexed").into_owned());
                 let menu = add_modes(
                     menu,
                     &[
@@ -354,7 +386,7 @@ impl VisualMapPanel {
                         ColorMode::Vga256,
                     ],
                 );
-                let menu = menu.separator().label("RGB / RGBA");
+                let menu = menu.separator().label(t!("panel.visual_map.palette_group_rgb").into_owned());
                 add_modes(
                     menu,
                     &[
@@ -378,7 +410,13 @@ impl VisualMapPanel {
                     .items_center()
                     .gap_1p5()
                     .child(Icon::new(IconName::Palette).size(px(13.0)).text_color(muted_color))
-                    .child(div().text_xs().font_medium().text_color(muted_color).child("Palette")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted_color)
+                            .child(t!("panel.visual_map.palette_label").into_owned()),
+                    ),
             )
             .child(dropdown)
             .into_any_element()
@@ -410,7 +448,13 @@ impl VisualMapPanel {
                     .items_center()
                     .gap_1p5()
                     .child(Icon::new(IconName::SlidersHorizontal).size(px(13.0)).text_color(muted_color))
-                    .child(div().text_xs().font_medium().text_color(muted_color).child("Window")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted_color)
+                            .child(t!("panel.visual_map.window_label").into_owned()),
+                    ),
             )
             .child(
                 h_flex()
@@ -455,7 +499,13 @@ impl VisualMapPanel {
                     .items_center()
                     .gap_1p5()
                     .child(Icon::new(IconName::SlidersHorizontal).size(px(13.0)).text_color(muted_color))
-                    .child(div().text_xs().font_medium().text_color(muted_color).child("Endian")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted_color)
+                            .child(t!("panel.visual_map.endian_label").into_owned()),
+                    ),
             )
             .child(
                 h_flex()

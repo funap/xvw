@@ -186,15 +186,6 @@ pub enum ChecksumCategory {
 impl ChecksumCategory {
     /// List of all supported categories in presentation order.
     pub const ALL: &'static [ChecksumCategory] = &[ChecksumCategory::Sums, ChecksumCategory::Crc, ChecksumCategory::Crypto];
-
-    /// Returns the UI display label for this category.
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Self::Sums => "Basic Sums",
-            Self::Crc => "CRCs & Adler",
-            Self::Crypto => "Cryptographic Hashes",
-        }
-    }
 }
 
 /// Supported checksum and cryptographic hash algorithms.

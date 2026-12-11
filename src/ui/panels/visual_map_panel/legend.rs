@@ -1,9 +1,11 @@
 //! Legend chips and descriptions for each visual map color mode.
 
 use crate::core::visual_map::{VisualMapByteCategory, VisualMapColorMode as ColorMode};
+use crate::ui::i18n::labels::visual_map_byte_category_short_label;
 use gpui_kit::component::{StyledExt, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 
 pub trait VisualMapByteCategoryExt {
     fn color(self, theme: &gpui_kit::component::Theme) -> Hsla;
@@ -21,7 +23,7 @@ impl VisualMapByteCategoryExt for VisualMapByteCategory {
     }
 }
 
-fn legend_chip(color: Hsla, label: &'static str, border: bool, theme: &gpui_kit::component::Theme) -> AnyElement {
+fn legend_chip(color: Hsla, label: impl Into<SharedString>, border: bool, theme: &gpui_kit::component::Theme) -> AnyElement {
     let mut swatch = div().w_2().h_2().rounded_sm().bg(color);
     if border {
         swatch = swatch.border_1().border_color(theme.border);
@@ -30,7 +32,7 @@ fn legend_chip(color: Hsla, label: &'static str, border: bool, theme: &gpui_kit:
         .gap_1()
         .items_center()
         .child(swatch)
-        .child(div().text_color(theme.muted_foreground).child(label))
+        .child(div().text_color(theme.muted_foreground).child(label.into()))
         .into_any_element()
 }
 
@@ -68,11 +70,36 @@ pub fn render_legend(color_mode: ColorMode, theme: &gpui_kit::component::Theme) 
     match color_mode {
         ColorMode::DataCategory => {
             row = row
-                .child(legend_chip(VisualMapByteCategory::Null.color(theme), "Null", false, theme))
-                .child(legend_chip(VisualMapByteCategory::Control.color(theme), "Control", false, theme))
-                .child(legend_chip(VisualMapByteCategory::Space.color(theme), "Space", false, theme))
-                .child(legend_chip(VisualMapByteCategory::Ascii.color(theme), "ASCII", false, theme))
-                .child(legend_chip(VisualMapByteCategory::Extended.color(theme), "Extended", false, theme));
+                .child(legend_chip(
+                    VisualMapByteCategory::Null.color(theme),
+                    visual_map_byte_category_short_label(VisualMapByteCategory::Null),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    VisualMapByteCategory::Control.color(theme),
+                    visual_map_byte_category_short_label(VisualMapByteCategory::Control),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    VisualMapByteCategory::Space.color(theme),
+                    visual_map_byte_category_short_label(VisualMapByteCategory::Space),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    VisualMapByteCategory::Ascii.color(theme),
+                    visual_map_byte_category_short_label(VisualMapByteCategory::Ascii),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    VisualMapByteCategory::Extended.color(theme),
+                    visual_map_byte_category_short_label(VisualMapByteCategory::Extended),
+                    false,
+                    theme,
+                ));
         }
         ColorMode::Entropy => {
             let color_chip = |norm: f32| {
@@ -81,31 +108,91 @@ pub fn render_legend(color_mode: ColorMode, theme: &gpui_kit::component::Theme) 
                 rgb(u32::from_be_bytes([0, r, g, b]))
             };
             row = row
-                .child(legend_chip(color_chip(0.0).into(), "0.0 Uniform", false, theme))
-                .child(legend_chip(color_chip(0.35).into(), "Low", false, theme))
-                .child(legend_chip(color_chip(0.60).into(), "4.8 Text/Code", false, theme))
-                .child(legend_chip(color_chip(0.80).into(), "High", false, theme))
-                .child(legend_chip(color_chip(1.0).into(), "8.0 Packed", false, theme));
+                .child(legend_chip(
+                    color_chip(0.0).into(),
+                    t!("panel.visual_map.legend_uniform").into_owned(),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    color_chip(0.35).into(),
+                    t!("panel.visual_map.legend_low").into_owned(),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    color_chip(0.60).into(),
+                    t!("panel.visual_map.legend_text_code").into_owned(),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    color_chip(0.80).into(),
+                    t!("panel.visual_map.legend_high").into_owned(),
+                    false,
+                    theme,
+                ))
+                .child(legend_chip(
+                    color_chip(1.0).into(),
+                    t!("panel.visual_map.legend_packed").into_owned(),
+                    false,
+                    theme,
+                ));
         }
         ColorMode::Mono1bpp => {
             row = row
-                .child(legend_chip(rgb(0x000000).into(), "0: Black", true, theme))
-                .child(legend_chip(rgb(0xFFFFFF).into(), "1: White", true, theme))
-                .child(div().text_color(muted_color).child("(1BPP, 8 px/B, MSB first)"));
+                .child(legend_chip(
+                    rgb(0x000000).into(),
+                    t!("panel.visual_map.legend_mono_0").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(legend_chip(
+                    rgb(0xFFFFFF).into(),
+                    t!("panel.visual_map.legend_mono_1").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(div().text_color(muted_color).child(t!("panel.visual_map.legend_mono_note").into_owned()));
         }
         ColorMode::Indexed2bpp => {
             row = row
-                .child(legend_chip(rgb(0x000000).into(), "00: Black", true, theme))
-                .child(legend_chip(rgb(0x555555).into(), "01: Dark", true, theme))
-                .child(legend_chip(rgb(0xAAAAAA).into(), "10: Light", true, theme))
-                .child(legend_chip(rgb(0xFFFFFF).into(), "11: White", true, theme))
-                .child(div().text_color(muted_color).child("(2BPP, 4 px/B, 2b shade)"));
+                .child(legend_chip(
+                    rgb(0x000000).into(),
+                    t!("panel.visual_map.legend_2bpp_00").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(legend_chip(
+                    rgb(0x555555).into(),
+                    t!("panel.visual_map.legend_2bpp_01").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(legend_chip(
+                    rgb(0xAAAAAA).into(),
+                    t!("panel.visual_map.legend_2bpp_10").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(legend_chip(
+                    rgb(0xFFFFFF).into(),
+                    t!("panel.visual_map.legend_2bpp_11").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(div().text_color(muted_color).child(t!("panel.visual_map.legend_2bpp_note").into_owned()));
         }
         ColorMode::Indexed4bpp => {
             row = row
-                .child(div().text_color(muted_color).font_medium().child("4BPP (CGA 16-Color, 2 px/B):"))
+                .child(
+                    div()
+                        .text_color(muted_color)
+                        .font_medium()
+                        .child(t!("panel.visual_map.legend_4bpp_title").into_owned()),
+                )
                 .children(cga_chips(theme))
-                .child(div().text_color(muted_color).child("[0: Black .. 15: Br.White]"));
+                .child(div().text_color(muted_color).child(t!("panel.visual_map.legend_4bpp_range").into_owned()));
         }
         ColorMode::Planar4bpp => {
             row = row
@@ -113,19 +200,20 @@ pub fn render_legend(color_mode: ColorMode, theme: &gpui_kit::component::Theme) 
                     div()
                         .text_color(muted_color)
                         .font_medium()
-                        .child("4BPP Planar (16-Color 8×8 Tiles, 32 B/tile):"),
+                        .child(t!("panel.visual_map.legend_planar_title").into_owned()),
                 )
                 .children(cga_chips(theme))
-                .child(div().text_color(muted_color).child("[0: Black .. 15: Br.White]"));
+                .child(div().text_color(muted_color).child(t!("panel.visual_map.legend_4bpp_range").into_owned()));
         }
         ColorMode::Vga256 => {
             row = row
-                .child(div().text_color(muted_color).font_medium().child("8BPP (VGA 256-Color, 1 B/px):"))
                 .child(
                     div()
                         .text_color(muted_color)
-                        .child("0..15: Standard CGA | 16..231: 6×6×6 Color Cube | 232..255: Grayscale"),
-                );
+                        .font_medium()
+                        .child(t!("panel.visual_map.legend_vga_title").into_owned()),
+                )
+                .child(div().text_color(muted_color).child(t!("panel.visual_map.legend_vga_desc").into_owned()));
         }
         ColorMode::Rgb565 => {
             row = row

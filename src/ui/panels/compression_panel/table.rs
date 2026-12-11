@@ -9,6 +9,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::*;
+use rust_i18n::t;
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Action)]
@@ -131,18 +132,22 @@ impl TableDelegate for CompressionTableDelegate {
         };
 
         match col_ix {
-            0 => Column::new("address", "Address").width(px(88.0)).min_width(px(50.0)).resizable(true).sort(sort),
-            1 => Column::new("compressed", "Compressed")
+            0 => Column::new("address", t!("panel.common.col_address").into_owned())
+                .width(px(88.0))
+                .min_width(px(50.0))
+                .resizable(true)
+                .sort(sort),
+            1 => Column::new("compressed", t!("panel.common.col_compressed").into_owned())
                 .width(px(76.0))
                 .min_width(px(48.0))
                 .resizable(true)
                 .sort(sort),
-            2 => Column::new("decompressed", "Decompressed")
+            2 => Column::new("decompressed", t!("panel.common.col_decompressed").into_owned())
                 .width(px(88.0))
                 .min_width(px(48.0))
                 .resizable(true)
                 .sort(sort),
-            3 => Column::new("preview", "Preview")
+            3 => Column::new("preview", t!("panel.common.col_preview").into_owned())
                 .width(px(180.0))
                 .min_width(px(80.0))
                 .resizable(true)
@@ -230,7 +235,7 @@ impl TableDelegate for CompressionTableDelegate {
 
         menu.action_context(self.focus_handle.clone())
             .menu_with_icon(
-                "Decompress to New Document",
+                t!("panel.compression.menu_decompress").into_owned(),
                 IconName::ExternalLink,
                 Box::new(DecompressEntry {
                     algorithm,
@@ -240,8 +245,17 @@ impl TableDelegate for CompressionTableDelegate {
                 }),
             )
             .separator()
-            .menu_with_icon("Copy Address", IconName::Hash, Box::new(CopyAddress { value: offset_value }))
-            .menu_with_icon_and_disabled("Copy Preview", IconName::Copy, Box::new(CopyPreview { value: preview_value }), preview_empty)
+            .menu_with_icon(
+                t!("panel.common.copy_address").into_owned(),
+                IconName::Hash,
+                Box::new(CopyAddress { value: offset_value }),
+            )
+            .menu_with_icon_and_disabled(
+                t!("panel.compression.menu_copy_preview").into_owned(),
+                IconName::Copy,
+                Box::new(CopyPreview { value: preview_value }),
+                preview_empty,
+            )
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {

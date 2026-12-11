@@ -4,10 +4,12 @@ use crate::core::compression::CompressionAlgorithm;
 use crate::core::diff_export::{DiffHtmlLayout, DiffHtmlScope};
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::EncodingCategory;
+use crate::core::entropy::EntropyLevel;
 use crate::core::fill::RandomMode;
 use crate::core::format::{FileFormat, HexCase};
+use crate::core::inspector::InspectorField;
 use crate::core::radix::{ByteColoring, ByteGroupSize, ByteOrder, CategoryColor, DisplayRadix, HexByteCategory};
-use crate::core::visual_map::{VisualMapByteCategory, VisualMapColorMode};
+use crate::core::visual_map::{CgaColor, VisualMapByteCategory, VisualMapColorMode};
 use crate::service::document_service::OpenedDocumentFormat;
 use crate::service::scratch_service::ScratchEntry;
 use rust_i18n::t;
@@ -186,7 +188,6 @@ pub fn category_color_label(color: CategoryColor) -> String {
 }
 
 /// Returns the localized label for a [`ChecksumCategory`].
-#[allow(dead_code)]
 pub fn checksum_category_label(category: ChecksumCategory) -> String {
     match category {
         ChecksumCategory::Sums => t!("labels.checksum_category.sums").into_owned(),
@@ -212,7 +213,6 @@ pub fn diff_html_layout_label(layout: DiffHtmlLayout) -> String {
 }
 
 /// Returns the localized description for a [`CompressionAlgorithm`].
-#[allow(dead_code)]
 pub fn compression_algorithm_description(algorithm: CompressionAlgorithm) -> String {
     match algorithm {
         CompressionAlgorithm::Zlib => t!("labels.compression_desc.zlib").into_owned(),
@@ -224,7 +224,6 @@ pub fn compression_algorithm_description(algorithm: CompressionAlgorithm) -> Str
 }
 
 /// Returns the localized scanning hint for a [`CompressionAlgorithm`].
-#[allow(dead_code)]
 pub fn compression_algorithm_scanning_hint(algorithm: CompressionAlgorithm) -> String {
     match algorithm {
         CompressionAlgorithm::Zlib => t!("labels.compression_hint.zlib").into_owned(),
@@ -236,17 +235,16 @@ pub fn compression_algorithm_scanning_hint(algorithm: CompressionAlgorithm) -> S
 }
 
 /// Returns the localized label for a [`VisualMapColorMode`].
-#[allow(dead_code)]
 pub fn visual_map_color_mode_label(mode: VisualMapColorMode) -> String {
     match mode {
         VisualMapColorMode::Grayscale => t!("labels.visual_map_mode.grayscale").into_owned(),
         VisualMapColorMode::DataCategory => t!("labels.visual_map_mode.data_category").into_owned(),
         VisualMapColorMode::Rainbow => t!("labels.visual_map_mode.rainbow").into_owned(),
         VisualMapColorMode::Entropy => t!("labels.visual_map_mode.entropy").into_owned(),
-        VisualMapColorMode::Rgb565 => "RGB565".to_string(),
-        VisualMapColorMode::Rgb555 => "RGB555".to_string(),
-        VisualMapColorMode::Rgb888 => "RGB888".to_string(),
-        VisualMapColorMode::Bgr888 => "BGR888".to_string(),
+        VisualMapColorMode::Rgb565 => "RGB 565".to_string(),
+        VisualMapColorMode::Rgb555 => "RGB 555".to_string(),
+        VisualMapColorMode::Rgb888 => "RGB 888".to_string(),
+        VisualMapColorMode::Bgr888 => "BGR 888".to_string(),
         VisualMapColorMode::Rgba => "RGBA".to_string(),
         VisualMapColorMode::Argb => "ARGB".to_string(),
         VisualMapColorMode::Bgra => "BGRA".to_string(),
@@ -259,7 +257,6 @@ pub fn visual_map_color_mode_label(mode: VisualMapColorMode) -> String {
 }
 
 /// Returns the localized label for a [`VisualMapByteCategory`].
-#[allow(dead_code)]
 pub fn visual_map_byte_category_label(category: VisualMapByteCategory) -> String {
     match category {
         VisualMapByteCategory::Null => t!("labels.visual_map_category.null_byte").into_owned(),
@@ -267,5 +264,69 @@ pub fn visual_map_byte_category_label(category: VisualMapByteCategory) -> String
         VisualMapByteCategory::Space => t!("labels.visual_map_category.space").into_owned(),
         VisualMapByteCategory::Ascii => t!("labels.visual_map_category.ascii").into_owned(),
         VisualMapByteCategory::Extended => t!("labels.visual_map_category.extended").into_owned(),
+    }
+}
+
+/// Returns the compact legend chip label for a [`VisualMapByteCategory`].
+pub fn visual_map_byte_category_short_label(category: VisualMapByteCategory) -> String {
+    match category {
+        VisualMapByteCategory::Null => t!("panel_labels.visual_map_category_short.null_byte").into_owned(),
+        VisualMapByteCategory::Control => t!("panel_labels.visual_map_category_short.control").into_owned(),
+        VisualMapByteCategory::Space => t!("panel_labels.visual_map_category_short.space").into_owned(),
+        VisualMapByteCategory::Ascii => t!("panel_labels.visual_map_category_short.ascii").into_owned(),
+        VisualMapByteCategory::Extended => t!("panel_labels.visual_map_category_short.extended").into_owned(),
+    }
+}
+
+/// Returns the localized label for an [`EntropyLevel`].
+pub fn entropy_level_label(level: EntropyLevel) -> String {
+    match level {
+        EntropyLevel::Uniform => t!("panel_labels.entropy_level.uniform").into_owned(),
+        EntropyLevel::Structured => t!("panel_labels.entropy_level.structured").into_owned(),
+        EntropyLevel::CodeText => t!("panel_labels.entropy_level.code_text").into_owned(),
+        EntropyLevel::HighDensity => t!("panel_labels.entropy_level.high_density").into_owned(),
+        EntropyLevel::PackedEncrypted => t!("panel_labels.entropy_level.packed_encrypted").into_owned(),
+    }
+}
+
+/// Returns the localized name for a [`CgaColor`].
+pub fn cga_color_label(color: CgaColor) -> String {
+    match color {
+        CgaColor::Black => t!("panel_labels.cga_color.black").into_owned(),
+        CgaColor::Blue => t!("panel_labels.cga_color.blue").into_owned(),
+        CgaColor::Green => t!("panel_labels.cga_color.green").into_owned(),
+        CgaColor::Cyan => t!("panel_labels.cga_color.cyan").into_owned(),
+        CgaColor::Red => t!("panel_labels.cga_color.red").into_owned(),
+        CgaColor::Magenta => t!("panel_labels.cga_color.magenta").into_owned(),
+        CgaColor::Brown => t!("panel_labels.cga_color.brown").into_owned(),
+        CgaColor::LightGray => t!("panel_labels.cga_color.light_gray").into_owned(),
+        CgaColor::DarkGray => t!("panel_labels.cga_color.dark_gray").into_owned(),
+        CgaColor::LightBlue => t!("panel_labels.cga_color.light_blue").into_owned(),
+        CgaColor::LightGreen => t!("panel_labels.cga_color.light_green").into_owned(),
+        CgaColor::LightCyan => t!("panel_labels.cga_color.light_cyan").into_owned(),
+        CgaColor::LightRed => t!("panel_labels.cga_color.light_red").into_owned(),
+        CgaColor::LightMagenta => t!("panel_labels.cga_color.light_magenta").into_owned(),
+        CgaColor::Yellow => t!("panel_labels.cga_color.yellow").into_owned(),
+        CgaColor::BrightWhite => t!("panel_labels.cga_color.bright_white").into_owned(),
+    }
+}
+
+/// Returns the localized label for an [`InspectorField`].
+pub fn inspector_field_label(field: InspectorField) -> String {
+    match field {
+        InspectorField::Hex8 => t!("panel_labels.inspector_field.hex8").into_owned(),
+        InspectorField::Hex16 => t!("panel_labels.inspector_field.hex16").into_owned(),
+        InspectorField::Hex32 => t!("panel_labels.inspector_field.hex32").into_owned(),
+        InspectorField::Hex64 => t!("panel_labels.inspector_field.hex64").into_owned(),
+        InspectorField::Int8 => "Int8".to_string(),
+        InspectorField::UInt8 => "UInt8".to_string(),
+        InspectorField::Int16 => "Int16".to_string(),
+        InspectorField::UInt16 => "UInt16".to_string(),
+        InspectorField::Int32 => "Int32".to_string(),
+        InspectorField::UInt32 => "UInt32".to_string(),
+        InspectorField::Int64 => "Int64".to_string(),
+        InspectorField::UInt64 => "UInt64".to_string(),
+        InspectorField::Float32 => "Float32".to_string(),
+        InspectorField::Float64 => "Float64".to_string(),
     }
 }

@@ -14,6 +14,7 @@ pub use self::cache::{CachedImage, VisualMapCacheKey};
 use self::element::VisualMapElement;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
+use crate::core::language::Language;
 use crate::core::visual_map::geometry::VisualMapGeometry;
 #[allow(unused_imports)]
 pub use crate::core::visual_map::{HoveredPixel, VisualMapByteCategory};
@@ -25,6 +26,7 @@ use gpui_kit::component::dock::{Panel, PanelEvent};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::cell::RefCell;
 use std::cmp;
 
@@ -77,6 +79,7 @@ pub struct VisualMapPanel {
     needs_editor_sync: bool,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _language_subscription: Subscription,
     _width_repeat_task: Option<Task<()>>,
     _offset_repeat_task: Option<Task<()>>,
 }
@@ -95,6 +98,9 @@ impl VisualMapPanel {
     pub fn new(editor: Option<Entity<Editor>>, cx: &mut Context<Self>) -> Self {
         let _editor_subscription = editor.as_ref().map(|ed| Self::subscribe_editor(ed, cx));
         let _hex_case_subscription = cx.observe_global::<HexCase>(|_this, cx| {
+            cx.notify();
+        });
+        let _language_subscription = cx.observe_global::<Language>(|_this, cx| {
             cx.notify();
         });
 
@@ -123,6 +129,7 @@ impl VisualMapPanel {
             needs_editor_sync: false,
             _editor_subscription,
             _hex_case_subscription,
+            _language_subscription,
             _width_repeat_task: None,
             _offset_repeat_task: None,
         }
@@ -564,8 +571,8 @@ impl Panel for VisualMapPanel {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "(untitled)".to_string());
-        let title = format!("2D Map: {}", name);
+            .unwrap_or_else(|| t!("panel.visual_map.untitled_paren").into_owned());
+        let title = t!("panel.visual_map.panel_title", name = name).into_owned();
         let theme = cx.theme();
 
         h_flex().gap_2().items_center().child(title).child(
@@ -583,7 +590,7 @@ impl Panel for VisualMapPanel {
     }
 
     fn tab_name(&self, _cx: &App) -> Option<SharedString> {
-        Some("Visual Map".into())
+        Some(t!("panel.visual_map.tab_title").into_owned().into())
     }
 
     fn zoom_control(&self, _cx: &App) -> Option<gpui_kit::component::dock::PanelControl> {
@@ -647,14 +654,14 @@ impl Render for VisualMapPanel {
                 .ghost()
                 .with_size(Size::XSmall)
                 .icon(IconName::ScanEye)
-                .tooltip("Center on Cursor")
+                .tooltip(t!("panel.visual_map.center_cursor_tooltip").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.scroll_to_cursor(cx);
                 }))
                 .into_any_element()
         });
 
-        let header = crate::ui::panels::panel_header("2D VISUAL MAP", is_focused, &theme, None, header_actions);
+        let header = crate::ui::panels::panel_header(t!("panel.visual_map.header").into_owned(), is_focused, &theme, None, header_actions);
 
         let editor = match &self.editor {
             Some(ed) => ed,
@@ -675,8 +682,8 @@ impl Render for VisualMapPanel {
                     .child(header)
                     .child(crate::ui::panels::panel_empty_state(
                         IconName::Map,
-                        "No Active File",
-                        Some("Open a binary file to visualize byte distribution"),
+                        t!("panel.common.no_active_file").into_owned(),
+                        Some(t!("panel.visual_map.no_active_file_desc").into_owned()),
                         None,
                         &theme,
                     ));
@@ -700,8 +707,8 @@ impl Render for VisualMapPanel {
                 .child(header)
                 .child(crate::ui::panels::panel_empty_state(
                     IconName::Map,
-                    "Empty File",
-                    Some("The active file contains 0 bytes"),
+                    t!("panel.common.empty_file").into_owned(),
+                    Some(t!("panel.common.empty_file_desc").into_owned()),
                     None,
                     &theme,
                 ));
@@ -830,7 +837,7 @@ impl crate::ui::pane::WorkspaceTab for Entity<VisualMapPanel> {
     }
 
     fn title(&self, _cx: &App) -> String {
-        "Visual Map".to_string()
+        t!("panel.visual_map.tab_title").into_owned()
     }
 
     fn icon(&self, _cx: &App) -> crate::ui::icon::IconName {

@@ -15,6 +15,8 @@ use crate::core::compression::{CompressionAlgorithm, CompressionError};
 use crate::core::dealloc::discard_in_background;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
+use crate::core::language::Language;
+use crate::ui::i18n::labels::{compression_algorithm_description, compression_algorithm_scanning_hint};
 use crate::ui::icon::IconName;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -24,6 +26,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -108,6 +111,7 @@ pub struct CompressionPanel {
     _table_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
+    _language_subscription: Subscription,
 }
 
 impl Drop for CompressionPanel {
@@ -161,6 +165,13 @@ impl CompressionPanel {
             cx.notify();
         });
 
+        let language_subscription = cx.observe_global::<Language>(|this, cx| {
+            this.table_state.update(cx, |table, cx| {
+                table.refresh(cx);
+            });
+            cx.notify();
+        });
+
         let mut this = Self {
             editor: None,
             focus_handle,
@@ -186,6 +197,7 @@ impl CompressionPanel {
             _table_subscription: Some(table_subscription),
             _editor_subscription: None,
             _hex_case_subscription: hex_case_subscription,
+            _language_subscription: language_subscription,
         };
 
         this.set_editor(editor, cx);
@@ -483,7 +495,10 @@ impl CompressionPanel {
                             Err(CompressionError::Cancelled { .. }) => {}
                             Err(err) => {
                                 let detail = crate::ui::i18n::errors::format_compression_error(&err);
-                                window.push_notification(Notification::error(format!("Failed to decompress {} stream: {detail}", algorithm.tag())), cx);
+                                window.push_notification(
+                                    Notification::error(t!("panel.compression.decompress_error", algo = algorithm.tag(), detail = detail).into_owned()),
+                                    cx,
+                                );
                             }
                         }
                         cx.notify();
@@ -616,12 +631,12 @@ impl CompressionPanel {
 
     fn copy_address(&mut self, action: &CopyAddress, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info(format!("Copied address {}", action.value)), cx);
+        window.push_notification(Notification::info(t!("panel.common.copied_address", addr = &action.value).into_owned()), cx);
     }
 
     fn copy_preview(&mut self, action: &CopyPreview, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info("Copied preview"), cx);
+        window.push_notification(Notification::info(t!("panel.compression.copied_preview").into_owned()), cx);
     }
 
     fn decompress_entry(&mut self, action: &DecompressEntry, window: &mut Window, cx: &mut Context<Self>) {
@@ -673,7 +688,7 @@ impl CompressionPanel {
                     CompressionAlgorithm::Zstd => "seg_algo_zstd",
                     CompressionAlgorithm::Base64 => "seg_algo_base64",
                 };
-                let tooltip_text = algo.description();
+                let tooltip_text = compression_algorithm_description(algo);
                 div()
                     .id(pill_id)
                     .px_2()
@@ -688,7 +703,7 @@ impl CompressionPanel {
                         el.text_color(theme.muted_foreground)
                             .when(!controls_disabled, |s| s.hover(|h| h.text_color(theme.foreground)))
                     })
-                    .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip_text)).into())
+                    .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip_text.clone())).into())
                     .child(algo.label())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -704,7 +719,13 @@ impl CompressionPanel {
             .justify_between()
             .items_center()
             .gap_2()
-            .child(div().text_xs().font_medium().text_color(theme.muted_foreground).child("Algorithm"))
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("panel.compression.algorithm_label").into_owned()),
+            )
             .child(pills)
     }
 }
@@ -719,14 +740,17 @@ impl Render for CompressionPanel {
         let can_decompress_selected = has_editor && self.selected_index.is_some() && !controls_disabled;
 
         let badge = if self.is_scanning {
-            Some(crate::ui::panels::panel_badge("Scanning...", &theme).into_any_element())
+            Some(crate::ui::panels::panel_badge(t!("panel.common.scanning").into_owned(), &theme).into_any_element())
         } else if self.has_scanned {
             let text = if self.is_truncated {
                 format!("{MAX_COMPRESSION_RESULTS}+")
             } else {
                 let total = self.rows.len();
-                let label = if total == 1 { "stream" } else { "streams" };
-                format!("{total} {label}")
+                if total == 1 {
+                    t!("panel.compression.stream_one", count = total).into_owned()
+                } else {
+                    t!("panel.compression.stream_other", count = total).into_owned()
+                }
             };
             Some(crate::ui::panels::panel_badge(text, &theme).into_any_element())
         } else {
@@ -737,31 +761,37 @@ impl Render for CompressionPanel {
             .ghost()
             .icon(IconName::Eraser)
             .with_size(Size::XSmall)
-            .tooltip("Clear results")
+            .tooltip(t!("panel.common.clear_results").into_owned())
             .disabled(!self.has_scanned && !self.is_scanning)
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.reset_results(cx);
             }));
-        let header = crate::ui::panels::panel_header("COMPRESSION", is_focused, &theme, badge, Some(actions.into_any_element()));
+        let header = crate::ui::panels::panel_header(
+            t!("panel.compression.header").into_owned(),
+            is_focused,
+            &theme,
+            badge,
+            Some(actions.into_any_element()),
+        );
 
         let scan_button = if self.is_scanning {
             Button::new("cancel-compression-scan")
-                .label("Cancel Search")
+                .label(t!("panel.common.cancel_search").into_owned())
                 .danger()
                 .with_size(Size::Small)
                 .w_full()
-                .tooltip(format!("Cancel ongoing {} stream scan", self.algorithm.tag()))
+                .tooltip(t!("panel.compression.cancel_scan_tooltip", algo = self.algorithm.tag()).into_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_scan(cx);
                 }))
         } else {
             Button::new("search-compression")
-                .label("Search")
+                .label(t!("panel.compression.search_btn").into_owned())
                 .icon(IconName::Search)
                 .primary()
                 .with_size(Size::Small)
                 .w_full()
-                .tooltip(format!("Scan active file for embedded {} streams", self.algorithm.tag()))
+                .tooltip(t!("panel.compression.search_tooltip", algo = self.algorithm.tag()).into_owned())
                 .disabled(!has_editor || self.is_decompressing)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.trigger_scan(cx);
@@ -787,23 +817,21 @@ impl Render for CompressionPanel {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .truncate()
-                .child(format!(
-                    "{MAX_COMPRESSION_RESULTS}+ streams found (showing first {MAX_COMPRESSION_RESULTS} streams)"
-                ))
+                .child(t!("panel.compression.truncated_notice", max = MAX_COMPRESSION_RESULTS).into_owned())
         });
 
         let body = if !has_editor {
             crate::ui::panels::panel_empty_state(
                 IconName::PackageSearch,
-                "No Active File",
-                Some("Open a binary file to scan for embedded compressed streams"),
+                t!("panel.common.no_active_file").into_owned(),
+                Some(t!("panel.compression.no_active_file_desc").into_owned()),
                 None,
                 &theme,
             )
             .into_any_element()
         } else if self.is_scanning {
             let cancel_btn = Button::new("empty-cancel-compression-scan")
-                .label("Cancel Search")
+                .label(t!("panel.common.cancel_search").into_owned())
                 .ghost()
                 .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -811,8 +839,8 @@ impl Render for CompressionPanel {
                 }));
             crate::ui::panels::panel_empty_state(
                 IconName::LoaderCircle,
-                format!("Scanning {} Streams...", self.algorithm.label()),
-                Some(self.algorithm.scanning_hint()),
+                t!("panel.compression.scanning_title", algo = self.algorithm.label()).into_owned(),
+                Some(compression_algorithm_scanning_hint(self.algorithm)),
                 Some(cancel_btn.into_any_element()),
                 &theme,
             )
@@ -821,8 +849,8 @@ impl Render for CompressionPanel {
             if self.has_scanned {
                 crate::ui::panels::panel_empty_state(
                     IconName::PackageSearch,
-                    format!("No {} Streams Found", self.algorithm.label()),
-                    Some(format!("No valid {}-compressed streams were detected in this file", self.algorithm.tag())),
+                    t!("panel.compression.not_found_title", algo = self.algorithm.label()).into_owned(),
+                    Some(t!("panel.compression.not_found_desc", algo = self.algorithm.tag()).into_owned()),
                     None,
                     &theme,
                 )
@@ -830,8 +858,8 @@ impl Render for CompressionPanel {
             } else {
                 crate::ui::panels::panel_empty_state(
                     IconName::PackageSearch,
-                    "Ready to Scan",
-                    Some(format!("Click Search to find embedded {} streams", self.algorithm.tag())),
+                    t!("panel.common.ready_to_scan").into_owned(),
+                    Some(t!("panel.compression.ready_desc", algo = self.algorithm.tag()).into_owned()),
                     None,
                     &theme,
                 )
@@ -889,12 +917,16 @@ impl Render for CompressionPanel {
                     .child(
                         div().flex_1().min_w_0().child(
                             Button::new("open-decompressed-stream")
-                                .label(if self.is_decompressing { "Decompressing..." } else { "Open Decompressed" })
+                                .label(if self.is_decompressing {
+                                    t!("panel.compression.decompressing_btn").into_owned()
+                                } else {
+                                    t!("panel.compression.open_decompressed_btn").into_owned()
+                                })
                                 .icon(IconName::ExternalLink)
                                 .primary()
                                 .with_size(Size::Small)
                                 .w_full()
-                                .tooltip("Decompress selected stream into a new document tab")
+                                .tooltip(t!("panel.compression.open_decompressed_tooltip").into_owned())
                                 .disabled(!can_decompress_selected)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.decompress_selected(window, cx);
