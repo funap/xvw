@@ -44,7 +44,7 @@ pub(crate) fn format_recent_entry_display(path: &Path, home_dir: Option<&Path>) 
 fn render_action_card<F>(
     id: &'static str,
     icon: IconName,
-    title: &'static str,
+    title: impl Into<SharedString>,
     shortcut: &'static str,
     on_trigger: F,
     cx: &Context<Workspace>,
@@ -55,6 +55,7 @@ where
     let theme = cx.theme();
     let hover_bg = theme.secondary.opacity(0.7);
     let hover_border = theme.primary.opacity(0.45);
+    let title: SharedString = title.into();
     div()
         .id(id)
         .flex_1()
@@ -124,7 +125,7 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                 .child(render_action_card(
                     "welcome-open-file",
                     IconName::FolderOpen,
-                    "Open File...",
+                    rust_i18n::t!("welcome.open_file").into_owned(),
                     sc_open_file,
                     |window, cx| window.dispatch_action(Box::new(OpenFileDialog), cx),
                     cx,
@@ -132,7 +133,7 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                 .child(render_action_card(
                     "welcome-open-folder",
                     IconName::Folder,
-                    "Open Folder...",
+                    rust_i18n::t!("welcome.open_folder").into_owned(),
                     sc_open_folder,
                     |window, cx| window.dispatch_action(Box::new(OpenFolder), cx),
                     cx,
@@ -147,7 +148,7 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                 .child(render_action_card(
                     "welcome-new-file",
                     IconName::Plus,
-                    "New File...",
+                    rust_i18n::t!("welcome.new_file").into_owned(),
                     sc_new_file,
                     |window, cx| window.dispatch_action(Box::new(NewFile), cx),
                     cx,
@@ -155,7 +156,7 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                 .child(render_action_card(
                     "welcome-command-palette",
                     IconName::Sparkles,
-                    "Command Palette",
+                    rust_i18n::t!("welcome.command_palette").into_owned(),
                     sc_palette,
                     |window, cx| window.dispatch_action(Box::new(CommandPalette), cx),
                     cx,
@@ -164,13 +165,14 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
 
     let recent_section = (!recent_files.is_empty()).then(|| {
         let hover_bg = theme.secondary.opacity(0.6);
+        let remove_tip = rust_i18n::t!("welcome.remove_from_recent").into_owned();
         let rows = recent_files.iter().enumerate().map(|(ix, entry)| {
             let (file_name, parent_display) = format_recent_entry_display(&entry.path, home_dir.as_deref());
             let path_str = entry.path.to_string_lossy().to_string();
             let open_path = path_str.clone();
             let remove_path = path_str;
             let format = entry.format;
-            let format_label = format.map(|f| f.label());
+            let format_label = format.map(crate::ui::i18n::labels::file_format_label);
             let row_group: SharedString = format!("welcome-recent-{ix}").into();
 
             div()
@@ -228,7 +230,7 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Close)
-                                .tooltip("Remove from recent files")
+                                .tooltip(remove_tip.clone())
                                 .on_click(move |_, window, cx| {
                                     window.dispatch_action(Box::new(RemoveFileFromHistory { path: remove_path.clone() }), cx);
                                 }),
@@ -247,7 +249,13 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                     .items_center()
                     .justify_between()
                     .px_1()
-                    .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child("RECENT FILES"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(rust_i18n::t!("welcome.recent_files").into_owned()),
+                    )
                     .child(
                         div()
                             .id("welcome-quick-open-link")
@@ -258,7 +266,7 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(QuickOpen), cx);
                             })
-                            .child(format!("Quick Open ({sc_quick_open})")),
+                            .child(rust_i18n::t!("welcome.quick_open_hint", shortcut = sc_quick_open).into_owned()),
                     ),
             )
             .child(
@@ -310,7 +318,7 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Drop files or folders anywhere to open  •  Double-click background for an empty buffer"),
+                        .child(rust_i18n::t!("welcome.drop_hint").into_owned()),
                 ),
         )
         .into_any_element()

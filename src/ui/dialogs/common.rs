@@ -255,9 +255,9 @@ pub fn render_palette_footer_hints() -> AnyElement {
     h_flex()
         .items_center()
         .gap_3()
-        .child(render_keyboard_hint("↑↓", "Navigate"))
-        .child(render_keyboard_hint("enter", "Select"))
-        .child(render_keyboard_hint("escape", "Dismiss"))
+        .child(render_keyboard_hint("↑↓", &rust_i18n::t!("dialog.common.navigate")))
+        .child(render_keyboard_hint("enter", &rust_i18n::t!("dialog.common.select")))
+        .child(render_keyboard_hint("escape", &rust_i18n::t!("dialog.common.dismiss")))
         .into_any_element()
 }
 

@@ -21,28 +21,22 @@ pub enum Activity {
 }
 
 /// Returns the descriptive tooltip label (including shortcut hints where defined) for an ActivityBar icon.
-pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> &'static str {
+pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> String {
     match activity {
-        Activity::Files => "Files Explorer",
-        Activity::Search => {
-            if is_macos {
-                "Search in File (⇧⌘F)"
-            } else {
-                "Search in File (Ctrl+Shift+F)"
-            }
-        }
-        Activity::Strings => "Strings",
-        Activity::Compression => "Compressed Streams (Zlib / Gzip / Zstd)",
-        Activity::Structure => "Structure Tree (Kaitai / Protobuf)",
-        Activity::Inspector => "Data Inspector",
-        Activity::Map => "Visual Map",
-        Activity::Checksum => "Checksums & Hashes",
-        Activity::Bookmarks => "Bookmarks",
+        Activity::Files => rust_i18n::t!("activity_bar.files").into_owned(),
+        Activity::Search => rust_i18n::t!("activity_bar.search", shortcut = if is_macos { "⇧⌘F" } else { "Ctrl+Shift+F" }).into_owned(),
+        Activity::Strings => rust_i18n::t!("activity_bar.strings").into_owned(),
+        Activity::Compression => rust_i18n::t!("activity_bar.compression").into_owned(),
+        Activity::Structure => rust_i18n::t!("activity_bar.structure").into_owned(),
+        Activity::Inspector => rust_i18n::t!("activity_bar.inspector").into_owned(),
+        Activity::Map => rust_i18n::t!("activity_bar.map").into_owned(),
+        Activity::Checksum => rust_i18n::t!("activity_bar.checksum").into_owned(),
+        Activity::Bookmarks => rust_i18n::t!("activity_bar.bookmarks").into_owned(),
     }
 }
 
-pub(crate) fn settings_tooltip(is_macos: bool) -> &'static str {
-    if is_macos { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }
+pub(crate) fn settings_tooltip(is_macos: bool) -> String {
+    rust_i18n::t!("activity_bar.settings", shortcut = if is_macos { "⌘," } else { "Ctrl+," }).into_owned()
 }
 
 pub enum ActivityBarEvent {
@@ -82,7 +76,7 @@ impl Render for ActivityBar {
             theme.sidebar_accent.opacity(0.65),
         );
         let is_macos = cfg!(target_os = "macos");
-        let settings_tip = settings_tooltip(is_macos);
+        let settings_tip: gpui_kit::SharedString = settings_tooltip(is_macos).into();
 
         div()
             .id("activity-bar")
@@ -143,7 +137,7 @@ impl Render for ActivityBar {
                             .justify_center()
                             .text_color(muted_color)
                             .hover(move |style| style.text_color(foreground_color).bg(hover_bg))
-                            .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(settings_tip)).into())
+                            .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(settings_tip.clone())).into())
                             .on_click(cx.listener(move |_, _, _window, cx| {
                                 cx.emit(ActivityBarEvent::OpenSettings);
                             }))
@@ -154,11 +148,12 @@ impl Render for ActivityBar {
 }
 
 impl ActivityBar {
-    fn render_icon(&self, activity: Activity, icon: IconName, tooltip: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_icon(&self, activity: Activity, icon: IconName, tooltip: String, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let is_active = self.active_activity == Some(activity);
         let active_bg = theme.sidebar_accent.opacity(0.8);
         let hover_bg = theme.sidebar_accent.opacity(0.65);
+        let tooltip: gpui_kit::SharedString = tooltip.into();
 
         div()
             .id(("activity", activity as u32))
@@ -192,7 +187,7 @@ impl ActivityBar {
                     .text_color(if is_active { theme.foreground } else { theme.muted_foreground })
                     .when(is_active, |this| this.bg(active_bg))
                     .hover(move |style| style.text_color(theme.foreground).bg(if is_active { active_bg } else { hover_bg }))
-                    .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip)).into())
+                    .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
                     .on_click(cx.listener(move |_, _, _window, cx| {
                         cx.emit(ActivityBarEvent::Select(activity));
                     }))

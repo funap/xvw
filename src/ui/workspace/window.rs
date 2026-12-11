@@ -608,7 +608,12 @@ impl Workspace {
                                         let detail = crate::ui::i18n::errors::format_document_service_error(&e);
                                         eprintln!("Failed to open file {:?}: {:?}", file_path, e);
                                         let _ = window.update(|window, cx| {
-                                            window.push_notification(crate::ui::notification::error(format!("Failed to open file: {detail}")), cx);
+                                            window.push_notification(
+                                                crate::ui::notification::error(
+                                                    rust_i18n::t!("workspace.notify_failed_open_file", detail = detail).into_owned(),
+                                                ),
+                                                cx,
+                                            );
                                         });
                                     }
                                 }

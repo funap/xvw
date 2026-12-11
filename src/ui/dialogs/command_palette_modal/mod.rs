@@ -238,7 +238,12 @@ impl Render for CommandPaletteModal {
                                     .gap_2()
                                     .when_some(shortcut.as_ref(), |el, sc| el.child(render_shortcut_badge(sc)))
                                     .when(!is_executable, |el| {
-                                        el.child(div().text_xs().text_color(theme_clone.muted_foreground).child("unavailable"))
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme_clone.muted_foreground)
+                                                .child(rust_i18n::t!("dialog.command_palette.unavailable").into_owned()),
+                                        )
                                     }),
                             )
                     })
@@ -246,7 +251,11 @@ impl Render for CommandPaletteModal {
             .collect();
 
         let count = self.filtered_items.len();
-        let count_label = if count == 1 { "1 command".to_string() } else { format!("{count} commands") };
+        let count_label = if count == 1 {
+            rust_i18n::t!("dialog.command_palette.count_one").into_owned()
+        } else {
+            rust_i18n::t!("dialog.command_palette.count_other", count = count).into_owned()
+        };
         let footer_theme = theme.clone();
         let view_for_query = view.clone();
         let view_for_confirm = view.clone();
@@ -263,9 +272,9 @@ impl Render for CommandPaletteModal {
                     .max_h(px(PALETTE_LIST_HEIGHT))
                     .searchable(true)
                     .filterable(false)
-                    .placeholder("Type a command to run...")
+                    .placeholder(rust_i18n::t!("dialog.command_palette.placeholder").into_owned())
                     .items(items)
-                    .empty(move |_state, _window, cx| render_palette_empty_message("No matching commands found", cx.theme()))
+                    .empty(move |_state, _window, cx| render_palette_empty_message(&rust_i18n::t!("dialog.command_palette.empty"), cx.theme()))
                     .footer(move |_state, _window, _cx| {
                         h_flex()
                             .items_center()

@@ -40,15 +40,6 @@ pub enum RandomMode {
     Cryptographic,
 }
 
-impl RandomMode {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Pseudo => "Pseudo-random",
-            Self::Cryptographic => "Cryptographic",
-        }
-    }
-}
-
 /// A pattern specification for filling a byte range.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FillPattern {

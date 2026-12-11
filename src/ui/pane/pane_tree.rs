@@ -732,7 +732,7 @@ impl Render for PaneTree {
                         }
                     }),
                 )
-                .child("Nothing is open")
+                .child(rust_i18n::t!("pane.nothing_open").into_owned())
         }
     }
 }

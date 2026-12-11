@@ -130,7 +130,7 @@ impl NewFileModal {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child("Buffer Size"),
+                            .child(rust_i18n::t!("dialog.new_file.buffer_size").into_owned()),
                     )
                     .child(div().text_xs().text_color(size_preview_color).child(size_preview_text)),
             )
@@ -140,7 +140,13 @@ impl NewFileModal {
                     .gap_1()
                     .flex_wrap()
                     .items_center()
-                    .child(div().text_xs().text_color(theme.muted_foreground).mr_1().child("Presets:"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .mr_1()
+                            .child(rust_i18n::t!("common.presets").into_owned()),
+                    )
                     .child(size_preset_btn("size-0", "0 B", "0", 0, cx))
                     .child(size_preset_btn("size-256", "256 B", "256", 256, cx))
                     .child(size_preset_btn("size-1k", "1 KB", "1KB", 1024, cx))
@@ -157,7 +163,7 @@ impl NewFileModal {
         };
         let current_fill = self.parsed_fill.as_ref().ok().copied();
 
-        let fill_preset_btn = |id: &'static str, label: &'static str, preset: &'static str, expected: u8, cx: &mut Context<Self>| {
+        let fill_preset_btn = |id: &'static str, label: String, preset: &'static str, expected: u8, cx: &mut Context<Self>| {
             let is_active = current_fill == Some(expected);
             Button::new(id)
                 .label(label)
@@ -175,7 +181,13 @@ impl NewFileModal {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child("Fill Value"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(rust_i18n::t!("dialog.new_file.fill_value").into_owned()),
+                    )
                     .child(div().text_xs().text_color(fill_preview_color).child(fill_preview_text)),
             )
             .child(Input::new(&self.fill_input).cleanable(true))
@@ -184,10 +196,34 @@ impl NewFileModal {
                     .gap_1()
                     .flex_wrap()
                     .items_center()
-                    .child(div().text_xs().text_color(theme.muted_foreground).mr_1().child("Presets:"))
-                    .child(fill_preset_btn("fill-00", "0x00 (Zeros)", "0x00", 0x00, cx))
-                    .child(fill_preset_btn("fill-ff", "0xFF (Ones)", "0xFF", 0xFF, cx))
-                    .child(fill_preset_btn("fill-20", "0x20 (Spaces)", "0x20", 0x20, cx)),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .mr_1()
+                            .child(rust_i18n::t!("common.presets").into_owned()),
+                    )
+                    .child(fill_preset_btn(
+                        "fill-00",
+                        rust_i18n::t!("dialog.new_file.preset_zeros").into_owned(),
+                        "0x00",
+                        0x00,
+                        cx,
+                    ))
+                    .child(fill_preset_btn(
+                        "fill-ff",
+                        rust_i18n::t!("dialog.new_file.preset_ones").into_owned(),
+                        "0xFF",
+                        0xFF,
+                        cx,
+                    ))
+                    .child(fill_preset_btn(
+                        "fill-20",
+                        rust_i18n::t!("dialog.new_file.preset_spaces").into_owned(),
+                        "0x20",
+                        0x20,
+                        cx,
+                    )),
             )
     }
 }
@@ -255,7 +291,7 @@ pub fn open_new_file_dialog(window: &mut Window, cx: &mut App, on_confirm: impl 
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child("New Binary File"),
+                            .child(rust_i18n::t!("dialog.new_file.title").into_owned()),
                     ),
             )
             .content({
@@ -266,7 +302,7 @@ pub fn open_new_file_dialog(window: &mut Window, cx: &mut App, on_confirm: impl 
                 DialogFooter::new()
                     .child(
                         Button::new("cancel-btn")
-                            .label("Cancel")
+                            .label(rust_i18n::t!("common.cancel").into_owned())
                             .ghost()
                             .with_size(Size::Small)
                             .on_click(|_, window, cx| {
@@ -275,7 +311,7 @@ pub fn open_new_file_dialog(window: &mut Window, cx: &mut App, on_confirm: impl 
                     )
                     .child(
                         Button::new("create-btn")
-                            .label("Create")
+                            .label(rust_i18n::t!("common.create").into_owned())
                             .primary()
                             .with_size(Size::Small)
                             .disabled(!is_valid)

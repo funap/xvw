@@ -38,6 +38,7 @@ pub struct StatusBar {
     _insert_mode_subscription: Subscription,
     _hex_case_subscription: Subscription,
     _unsaved_markers_subscription: Subscription,
+    _language_subscription: Subscription,
 }
 
 /// Resolves the encoding shown in the status bar, giving precedence to an active diff tab
@@ -94,20 +95,30 @@ pub(crate) fn format_unsaved_cursor_hint(hint: &CursorChangeHint, hex_case: HexC
     match hint {
         CursorChangeHint::Modified { saved_bytes } => {
             let text = match saved_bytes.len() {
-                0 => "modified".to_string(),
-                1 => format!("was 0x{}", format_hex_byte(saved_bytes[0], hex_case)),
-                2..=4 => format!("was {}", format_hex_bytes(saved_bytes, hex_case)),
-                n => format!("was {}... ({n} B)", format_hex_bytes(&saved_bytes[..4], hex_case)),
+                0 => rust_i18n::t!("status_bar.hint_modified").into_owned(),
+                1 => rust_i18n::t!("status_bar.hint_was_single", hex = format_hex_byte(saved_bytes[0], hex_case)).into_owned(),
+                2..=4 => rust_i18n::t!("status_bar.hint_was_multi", bytes = format_hex_bytes(saved_bytes, hex_case)).into_owned(),
+                n => rust_i18n::t!(
+                    "status_bar.hint_was_truncated",
+                    bytes = format_hex_bytes(&saved_bytes[..4], hex_case),
+                    count = n
+                )
+                .into_owned(),
             };
             (ChangeKind::Modified, text)
         }
-        CursorChangeHint::Inserted => (ChangeKind::Inserted, "inserted".to_string()),
+        CursorChangeHint::Inserted => (ChangeKind::Inserted, rust_i18n::t!("status_bar.hint_inserted").into_owned()),
         CursorChangeHint::Deleted { saved_bytes } => {
             let text = match saved_bytes.len() {
-                0 => "deleted".to_string(),
-                1 => format!("deleted 0x{}", format_hex_byte(saved_bytes[0], hex_case)),
-                2..=4 => format!("deleted {} ({} B)", format_hex_bytes(saved_bytes, hex_case), saved_bytes.len()),
-                n => format!("deleted {n} B"),
+                0 => rust_i18n::t!("status_bar.hint_deleted").into_owned(),
+                1 => rust_i18n::t!("status_bar.hint_deleted_single", hex = format_hex_byte(saved_bytes[0], hex_case)).into_owned(),
+                2..=4 => rust_i18n::t!(
+                    "status_bar.hint_deleted_multi",
+                    bytes = format_hex_bytes(saved_bytes, hex_case),
+                    count = saved_bytes.len()
+                )
+                .into_owned(),
+                n => rust_i18n::t!("status_bar.hint_deleted_count", count = n).into_owned(),
             };
             (ChangeKind::Deleted, text)
         }
@@ -128,6 +139,9 @@ impl StatusBar {
         let _unsaved_markers_subscription = cx.observe_global::<crate::core::changes::ShowUnsavedChangeMarkers>(|_, cx| {
             cx.notify();
         });
+        let _language_subscription = cx.observe_global::<crate::core::language::Language>(|_, cx| {
+            cx.notify();
+        });
         Self {
             focus_handle,
             active_editor: None,
@@ -137,6 +151,7 @@ impl StatusBar {
             _insert_mode_subscription,
             _hex_case_subscription,
             _unsaved_markers_subscription,
+            _language_subscription,
         }
     }
 
@@ -165,7 +180,10 @@ impl StatusBar {
 
     fn on_copy_status_text(&mut self, action: &CopyStatusText, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(action.value.clone()));
-        window.push_notification(Notification::info(format!("Copied {}", action.description)), cx);
+        window.push_notification(
+            Notification::info(rust_i18n::t!("status_bar.copied_item", desc = action.description).into_owned()),
+            cx,
+        );
     }
 }
 
@@ -228,7 +246,8 @@ impl Render for StatusBar {
                         let (uint_val, hex_str) = decode_uint_value_with_case(slice, editor.options.is_big_endian, hex_case);
                         let text_repr = format_text_repr(classify_text_repr(slice, editor.options.encoding));
                         let bin_repr = format_binary_repr(uint_val, len);
-                        let display_str = format!("Val: {} ({}, {}, {})", hex_str, uint_val, text_repr, bin_repr);
+                        let display_str =
+                            rust_i18n::t!("status_bar.val_display", hex = hex_str, uint = uint_val, text = text_repr, bin = bin_repr).into_owned();
                         let copy_str = format!("{} ({})", hex_str, uint_val);
                         (Some(display_str), Some(copy_str))
                     } else {
@@ -254,7 +273,11 @@ impl Render for StatusBar {
                     let end_inclusive = range.end.saturating_sub(1);
                     let start_addr = editor.offset_to_address(range.start);
                     let end_addr = editor.offset_to_address(end_inclusive);
-                    let byte_word = if len == 1 { "byte" } else { "bytes" };
+                    let byte_word = if len == 1 {
+                        rust_i18n::t!("status_bar.byte_one")
+                    } else {
+                        rust_i18n::t!("status_bar.byte_other")
+                    };
                     let text = format!(
                         "{} - {} ({} | {} {})",
                         hex_case.format_prefixed(start_addr),
@@ -282,10 +305,18 @@ impl Render for StatusBar {
         });
 
         let is_read_only = active_editor.as_ref().map(|e| e.read(cx).is_read_only()).unwrap_or(false);
-        let file_mode_label = if is_read_only { "Read-only" } else { "Writable" };
+        let file_mode_label = if is_read_only {
+            rust_i18n::t!("common.read_only").into_owned()
+        } else {
+            rust_i18n::t!("common.writable").into_owned()
+        };
         let file_mode_icon = if is_read_only { IconName::PenOff } else { IconName::PenLine };
         let insert_mode = InsertModeState::is_enabled(cx);
-        let edit_mode_label = if insert_mode { "Insert" } else { "Overwrite" };
+        let edit_mode_label = if insert_mode {
+            rust_i18n::t!("common.insert").into_owned()
+        } else {
+            rust_i18n::t!("common.overwrite").into_owned()
+        };
 
         let current_radix = active_editor.as_ref().map(|e| e.read(cx).options.radix);
         let current_group_size = active_editor.as_ref().map(|e| e.read(cx).options.group_size);
@@ -333,44 +364,55 @@ impl Render for StatusBar {
                         .cursor_pointer()
                         .hover(|s| s.text_color(theme.primary))
                         .tooltip(|_window, cx| {
-                            cx.new(|_| gpui_kit::component::tooltip::Tooltip::new("Click to copy address • Right-click for options"))
+                            cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(rust_i18n::t!("status_bar.tooltip_position").into_owned()))
                                 .into()
                         })
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_str_click.clone()));
-                            window.push_notification(Notification::info(format!("Copied address {}", copy_str_click)), cx);
+                            window.push_notification(
+                                Notification::info(rust_i18n::t!("status_bar.copied_address", addr = copy_str_click).into_owned()),
+                                cx,
+                            );
                         })
                         .context_menu(move |menu, _window, _cx| {
                             let off_h = offset_hex.clone();
                             let off_d = offset_dec.clone();
                             let p_str = pos_str.clone();
                             menu.action_context(focus_for_menu.clone())
-                                .menu_with_icon("Go to Address...", IconName::Search, Box::new(ToggleGoToAddress))
-                                .separator()
-                                .menu_with_icon("Go to Beginning", IconName::ChevronUp, Box::new(GoToBeginning))
-                                .menu_with_icon("Go to End", IconName::ChevronDown, Box::new(GoToEnd))
+                                .menu_with_icon(
+                                    rust_i18n::t!("menu.go.go_to_address").into_owned(),
+                                    IconName::Search,
+                                    Box::new(ToggleGoToAddress),
+                                )
                                 .separator()
                                 .menu_with_icon(
-                                    format!("Copy Address ({})", p_str),
+                                    rust_i18n::t!("menu.go.go_to_beginning").into_owned(),
+                                    IconName::ChevronUp,
+                                    Box::new(GoToBeginning),
+                                )
+                                .menu_with_icon(rust_i18n::t!("menu.go.go_to_end").into_owned(), IconName::ChevronDown, Box::new(GoToEnd))
+                                .separator()
+                                .menu_with_icon(
+                                    rust_i18n::t!("status_bar.copy_address", addr = p_str).into_owned(),
                                     IconName::Copy,
                                     Box::new(CopyStatusText {
-                                        description: format!("address {}", p_str),
+                                        description: rust_i18n::t!("status_bar.desc_address", addr = p_str).into_owned(),
                                         value: p_str,
                                     }),
                                 )
                                 .menu_with_icon(
-                                    format!("Copy Hex Address ({})", off_h),
+                                    rust_i18n::t!("status_bar.copy_hex_address", addr = off_h).into_owned(),
                                     IconName::Hash,
                                     Box::new(CopyStatusText {
-                                        description: format!("hex address {}", off_h),
+                                        description: rust_i18n::t!("status_bar.desc_hex_address", addr = off_h).into_owned(),
                                         value: off_h,
                                     }),
                                 )
                                 .menu_with_icon(
-                                    format!("Copy Dec Address ({})", off_d),
+                                    rust_i18n::t!("status_bar.copy_dec_address", addr = off_d).into_owned(),
                                     IconName::Hash,
                                     Box::new(CopyStatusText {
-                                        description: format!("decimal address {}", off_d),
+                                        description: rust_i18n::t!("status_bar.desc_dec_address", addr = off_d).into_owned(),
                                         value: off_d,
                                     }),
                                 )
@@ -379,7 +421,11 @@ impl Render for StatusBar {
                 )
             })
             .when(!has_editor, |el| {
-                let label = if is_diff_primary { "Diff View" } else { "Ready" };
+                let label = if is_diff_primary {
+                    rust_i18n::t!("status_bar.diff_view").into_owned()
+                } else {
+                    rust_i18n::t!("status_bar.ready").into_owned()
+                };
                 el.child(div().text_color(theme.muted_foreground).child(label))
             })
             .when_some(current_byte_info, |el, val_str| {
@@ -393,11 +439,14 @@ impl Render for StatusBar {
                         .text_color(theme.muted_foreground)
                         .cursor_pointer()
                         .hover(|s| s.text_color(theme.foreground))
-                        .tooltip(|_window, cx| cx.new(|_| gpui_kit::component::tooltip::Tooltip::new("Click to copy value")).into())
+                        .tooltip(|_window, cx| {
+                            cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(rust_i18n::t!("status_bar.tooltip_value").into_owned()))
+                                .into()
+                        })
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             if !raw_copy.is_empty() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(raw_copy.clone()));
-                                window.push_notification(Notification::info(format!("Copied value {}", raw_copy)), cx);
+                                window.push_notification(Notification::info(rust_i18n::t!("status_bar.copied_value", val = raw_copy).into_owned()), cx);
                             }
                         })
                         .child(val_str),
@@ -422,10 +471,14 @@ impl Render for StatusBar {
             .text_xs()
             .when(!unsaved_summary_parts.is_empty(), |el| {
                 let next_shortcut = crate::ui::menus::shortcut_for_action::<NextUnsavedChange>().unwrap_or("Alt+F5");
-                let tooltip_text: SharedString = format!(
-                    "Unsaved changes ({} modified, {} inserted, {} deleted). Click for next change ({next_shortcut}), right-click for options",
-                    unsaved_summary.modified_bytes, unsaved_summary.inserted_bytes, unsaved_summary.deleted_bytes
+                let tooltip_text: SharedString = rust_i18n::t!(
+                    "status_bar.tooltip_unsaved",
+                    modified = unsaved_summary.modified_bytes,
+                    inserted = unsaved_summary.inserted_bytes,
+                    deleted = unsaved_summary.deleted_bytes,
+                    shortcut = next_shortcut
                 )
+                .into_owned()
                 .into();
                 let mut pill = div()
                     .id("status-unsaved-changes-pill")
@@ -446,10 +499,22 @@ impl Render for StatusBar {
                             .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
                             .map(|s| s.0)
                             .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
-                        menu.menu_with_icon("Next Unsaved Change", IconName::ChevronDown, Box::new(NextUnsavedChange))
-                            .menu_with_icon("Previous Unsaved Change", IconName::ChevronUp, Box::new(PrevUnsavedChange))
-                            .separator()
-                            .menu_with_check("Show Unsaved Change Markers", show_markers, Box::new(ToggleUnsavedChangeMarkers))
+                        menu.menu_with_icon(
+                            rust_i18n::t!("menu.go.next_unsaved_change").into_owned(),
+                            IconName::ChevronDown,
+                            Box::new(NextUnsavedChange),
+                        )
+                        .menu_with_icon(
+                            rust_i18n::t!("menu.go.previous_unsaved_change").into_owned(),
+                            IconName::ChevronUp,
+                            Box::new(PrevUnsavedChange),
+                        )
+                        .separator()
+                        .menu_with_check(
+                            rust_i18n::t!("menu.view.show_unsaved_change_markers").into_owned(),
+                            show_markers,
+                            Box::new(ToggleUnsavedChangeMarkers),
+                        )
                     });
                 for (kind, text) in unsaved_summary_parts {
                     pill = pill.child(div().whitespace_nowrap().text_color(unsaved_colors.color_for(kind)).child(text));
@@ -467,14 +532,14 @@ impl Render for StatusBar {
                         .text_color(theme.muted_foreground)
                         .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
                         .tooltip(|_window, cx| {
-                            cx.new(|_| gpui_kit::component::tooltip::Tooltip::new("Click to copy exact file size in bytes"))
+                            cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(rust_i18n::t!("status_bar.tooltip_size").into_owned()))
                                 .into()
                         })
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(size.to_string()));
-                            window.push_notification(Notification::info(format!("Copied size ({size} bytes)")), cx);
+                            window.push_notification(Notification::info(rust_i18n::t!("status_bar.copied_size", size = size).into_owned()), cx);
                         })
-                        .child(format!("Size: {}", format_size_friendly(size))),
+                        .child(rust_i18n::t!("status_bar.size_label", size = format_size_friendly(size)).into_owned()),
                 )
             })
             .when(has_editor, |el| {
@@ -484,9 +549,9 @@ impl Render for StatusBar {
                     .with_size(Size::XSmall)
                     .when(insert_mode, |btn| btn.text_color(theme.warning))
                     .tooltip(if insert_mode {
-                        "Insert Mode (typing inserts bytes and shifts offsets). Click to switch to Overwrite Mode"
+                        rust_i18n::t!("status_bar.tooltip_insert_mode").into_owned()
                     } else {
-                        "Overwrite Mode. Click to switch to Insert Mode"
+                        rust_i18n::t!("status_bar.tooltip_overwrite_mode").into_owned()
                     })
                     .on_click(cx.listener(|_, _, window, cx| {
                         window.dispatch_action(Box::new(ToggleInsertMode), cx);
@@ -499,9 +564,9 @@ impl Render for StatusBar {
                         .ghost()
                         .with_size(Size::XSmall)
                         .tooltip(if is_read_only {
-                            "Read-only. Click to make this file writable"
+                            rust_i18n::t!("status_bar.tooltip_read_only").into_owned()
                         } else {
-                            "Writable. Click to make this file read-only"
+                            rust_i18n::t!("status_bar.tooltip_writable").into_owned()
                         })
                         .on_click(cx.listener(|_, _, window, cx| {
                             window.dispatch_action(Box::new(ToggleReadOnly), cx);
@@ -516,12 +581,28 @@ impl Render for StatusBar {
                         .label(radix_label)
                         .ghost()
                         .with_size(Size::XSmall)
-                        .tooltip("Click to change Radix (Hex, Dec, Oct, Bin)")
+                        .tooltip(rust_i18n::t!("status_bar.tooltip_radix").into_owned())
                         .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _window, _cx| {
-                            menu.menu_with_check("Hexadecimal (16)", current_radix == Some(DisplayRadix::Hexadecimal), Box::new(SetRadixHex))
-                                .menu_with_check("Decimal (10)", current_radix == Some(DisplayRadix::Decimal), Box::new(SetRadixDec))
-                                .menu_with_check("Octal (8)", current_radix == Some(DisplayRadix::Octal), Box::new(SetRadixOct))
-                                .menu_with_check("Binary (2)", current_radix == Some(DisplayRadix::Binary), Box::new(SetRadixBin))
+                            menu.menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Hexadecimal),
+                                current_radix == Some(DisplayRadix::Hexadecimal),
+                                Box::new(SetRadixHex),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Decimal),
+                                current_radix == Some(DisplayRadix::Decimal),
+                                Box::new(SetRadixDec),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Octal),
+                                current_radix == Some(DisplayRadix::Octal),
+                                Box::new(SetRadixOct),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Binary),
+                                current_radix == Some(DisplayRadix::Binary),
+                                Box::new(SetRadixBin),
+                            )
                         }),
                 )
             })
@@ -531,17 +612,41 @@ impl Render for StatusBar {
                         .label(grouping_label)
                         .ghost()
                         .with_size(Size::XSmall)
-                        .tooltip("Click to change Grouping & Byte Order")
+                        .tooltip(rust_i18n::t!("status_bar.tooltip_grouping").into_owned())
                         .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, window, cx| {
-                            menu.menu_with_check("1 Byte (8-bit)", current_group_size == Some(ByteGroupSize::One), Box::new(SetGroupSize1))
-                                .menu_with_check("2 Bytes (16-bit)", current_group_size == Some(ByteGroupSize::Two), Box::new(SetGroupSize2))
-                                .menu_with_check("4 Bytes (32-bit)", current_group_size == Some(ByteGroupSize::Four), Box::new(SetGroupSize4))
-                                .menu_with_check("8 Bytes (64-bit)", current_group_size == Some(ByteGroupSize::Eight), Box::new(SetGroupSize8))
-                                .separator()
-                                .submenu("Byte Order", window, cx, move |menu, _window, _cx| {
-                                    menu.menu_with_check("Little Endian", current_big_endian == Some(false), Box::new(SetByteOrderLittleEndian))
-                                        .menu_with_check("Big Endian", current_big_endian == Some(true), Box::new(SetByteOrderBigEndian))
-                                })
+                            menu.menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::One),
+                                current_group_size == Some(ByteGroupSize::One),
+                                Box::new(SetGroupSize1),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::Two),
+                                current_group_size == Some(ByteGroupSize::Two),
+                                Box::new(SetGroupSize2),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::Four),
+                                current_group_size == Some(ByteGroupSize::Four),
+                                Box::new(SetGroupSize4),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::Eight),
+                                current_group_size == Some(ByteGroupSize::Eight),
+                                Box::new(SetGroupSize8),
+                            )
+                            .separator()
+                            .submenu(rust_i18n::t!("menu.view.byte_order").into_owned(), window, cx, move |menu, _window, _cx| {
+                                menu.menu_with_check(
+                                    crate::ui::i18n::labels::byte_order_label(crate::core::radix::ByteOrder::LittleEndian),
+                                    current_big_endian == Some(false),
+                                    Box::new(SetByteOrderLittleEndian),
+                                )
+                                .menu_with_check(
+                                    crate::ui::i18n::labels::byte_order_label(crate::core::radix::ByteOrder::BigEndian),
+                                    current_big_endian == Some(true),
+                                    Box::new(SetByteOrderBigEndian),
+                                )
+                            })
                         }),
                 )
             })
@@ -551,14 +656,14 @@ impl Render for StatusBar {
                         .label(enc)
                         .ghost()
                         .with_size(Size::XSmall)
-                        .tooltip("Click to change Text Encoding")
+                        .tooltip(rust_i18n::t!("status_bar.tooltip_encoding").into_owned())
                         .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, window, cx| {
                             let menu = Encoding::primary_encodings().iter().copied().fold(menu, |menu, encoding| {
                                 menu.menu_with_check(encoding.label(), Some(encoding) == current_encoding, Box::new(SetEncoding { encoding }))
                             });
                             let menu = menu.separator();
                             Encoding::secondary_categories().iter().fold(menu, |menu, (cat, encs)| {
-                                menu.submenu(cat.label(), window, cx, move |menu, _window, _cx| {
+                                menu.submenu(crate::ui::i18n::labels::encoding_category_label(*cat), window, cx, move |menu, _window, _cx| {
                                     encs.iter().copied().fold(menu, |menu, encoding| {
                                         menu.menu_with_check(encoding.label(), Some(encoding) == current_encoding, Box::new(SetEncoding { encoding }))
                                     })
@@ -576,32 +681,72 @@ impl Render for StatusBar {
             .context_menu(move |menu, window, cx| {
                 let menu = menu.action_context(status_focus_handle.clone());
                 let menu = if has_editor {
-                    menu.menu_with_icon("Find...", IconName::Search, Box::new(ToggleSearch))
-                        .menu_with_check("Read-only", is_read_only, Box::new(ToggleReadOnly))
+                    menu.menu_with_icon(rust_i18n::t!("status_bar.find_ellipsis").into_owned(), IconName::Search, Box::new(ToggleSearch))
+                        .menu_with_check(rust_i18n::t!("common.read_only").into_owned(), is_read_only, Box::new(ToggleReadOnly))
                         .separator()
-                        .submenu("Radix", window, cx, move |menu, _window, _cx| {
-                            menu.menu_with_check("Hexadecimal (16)", current_radix == Some(DisplayRadix::Hexadecimal), Box::new(SetRadixHex))
-                                .menu_with_check("Decimal (10)", current_radix == Some(DisplayRadix::Decimal), Box::new(SetRadixDec))
-                                .menu_with_check("Octal (8)", current_radix == Some(DisplayRadix::Octal), Box::new(SetRadixOct))
-                                .menu_with_check("Binary (2)", current_radix == Some(DisplayRadix::Binary), Box::new(SetRadixBin))
+                        .submenu(rust_i18n::t!("menu.view.radix").into_owned(), window, cx, move |menu, _window, _cx| {
+                            menu.menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Hexadecimal),
+                                current_radix == Some(DisplayRadix::Hexadecimal),
+                                Box::new(SetRadixHex),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Decimal),
+                                current_radix == Some(DisplayRadix::Decimal),
+                                Box::new(SetRadixDec),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Octal),
+                                current_radix == Some(DisplayRadix::Octal),
+                                Box::new(SetRadixOct),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::Binary),
+                                current_radix == Some(DisplayRadix::Binary),
+                                Box::new(SetRadixBin),
+                            )
                         })
-                        .submenu("Grouping", window, cx, move |menu, _window, _cx| {
-                            menu.menu_with_check("1 Byte (8-bit)", current_group_size == Some(ByteGroupSize::One), Box::new(SetGroupSize1))
-                                .menu_with_check("2 Bytes (16-bit)", current_group_size == Some(ByteGroupSize::Two), Box::new(SetGroupSize2))
-                                .menu_with_check("4 Bytes (32-bit)", current_group_size == Some(ByteGroupSize::Four), Box::new(SetGroupSize4))
-                                .menu_with_check("8 Bytes (64-bit)", current_group_size == Some(ByteGroupSize::Eight), Box::new(SetGroupSize8))
+                        .submenu(rust_i18n::t!("menu.view.grouping").into_owned(), window, cx, move |menu, _window, _cx| {
+                            menu.menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::One),
+                                current_group_size == Some(ByteGroupSize::One),
+                                Box::new(SetGroupSize1),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::Two),
+                                current_group_size == Some(ByteGroupSize::Two),
+                                Box::new(SetGroupSize2),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::Four),
+                                current_group_size == Some(ByteGroupSize::Four),
+                                Box::new(SetGroupSize4),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::byte_group_size_label(ByteGroupSize::Eight),
+                                current_group_size == Some(ByteGroupSize::Eight),
+                                Box::new(SetGroupSize8),
+                            )
                         })
-                        .submenu("Byte Order", window, cx, move |menu, _window, _cx| {
-                            menu.menu_with_check("Little Endian", current_big_endian == Some(false), Box::new(SetByteOrderLittleEndian))
-                                .menu_with_check("Big Endian", current_big_endian == Some(true), Box::new(SetByteOrderBigEndian))
+                        .submenu(rust_i18n::t!("menu.view.byte_order").into_owned(), window, cx, move |menu, _window, _cx| {
+                            menu.menu_with_check(
+                                crate::ui::i18n::labels::byte_order_label(crate::core::radix::ByteOrder::LittleEndian),
+                                current_big_endian == Some(false),
+                                Box::new(SetByteOrderLittleEndian),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::byte_order_label(crate::core::radix::ByteOrder::BigEndian),
+                                current_big_endian == Some(true),
+                                Box::new(SetByteOrderBigEndian),
+                            )
                         })
-                        .submenu("Encoding", window, cx, move |menu, window, cx| {
+                        .submenu(rust_i18n::t!("menu.view.encoding").into_owned(), window, cx, move |menu, window, cx| {
                             let menu = Encoding::primary_encodings().iter().copied().fold(menu, |menu, encoding| {
                                 menu.menu_with_check(encoding.label(), Some(encoding) == current_encoding, Box::new(SetEncoding { encoding }))
                             });
                             let menu = menu.separator();
                             Encoding::secondary_categories().iter().fold(menu, |menu, (cat, encs)| {
-                                menu.submenu(cat.label(), window, cx, move |menu, _window, _cx| {
+                                menu.submenu(crate::ui::i18n::labels::encoding_category_label(*cat), window, cx, move |menu, _window, _cx| {
                                     encs.iter().copied().fold(menu, |menu, encoding| {
                                         menu.menu_with_check(encoding.label(), Some(encoding) == current_encoding, Box::new(SetEncoding { encoding }))
                                     })
@@ -612,8 +757,16 @@ impl Render for StatusBar {
                 } else {
                     menu
                 };
-                menu.menu_with_icon("Toggle Left Panel", IconName::PanelLeft, Box::new(ToggleLeftPanel))
-                    .menu_with_icon("Toggle Scratchpad", IconName::PanelRight, Box::new(ToggleRightPanel))
+                menu.menu_with_icon(
+                    rust_i18n::t!("menu.view.toggle_left_panel").into_owned(),
+                    IconName::PanelLeft,
+                    Box::new(ToggleLeftPanel),
+                )
+                .menu_with_icon(
+                    rust_i18n::t!("status_bar.toggle_scratchpad").into_owned(),
+                    IconName::PanelRight,
+                    Box::new(ToggleRightPanel),
+                )
             })
             .child(
                 KitStatusBar::new()

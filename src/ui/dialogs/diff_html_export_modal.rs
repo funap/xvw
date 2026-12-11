@@ -31,9 +31,9 @@ pub(crate) fn parse_context_rows_input(value: &str) -> Result<usize, String> {
     let parsed = value
         .trim()
         .parse::<usize>()
-        .map_err(|_| format!("Context rows: enter an integer (0–{})", MAX_DIFF_HTML_CONTEXT_ROWS))?;
+        .map_err(|_| rust_i18n::t!("dialog.diff_html_export.err_ctx_int", max = MAX_DIFF_HTML_CONTEXT_ROWS).into_owned())?;
     if parsed > MAX_DIFF_HTML_CONTEXT_ROWS {
-        Err(format!("Context rows must be at most {}", MAX_DIFF_HTML_CONTEXT_ROWS))
+        Err(rust_i18n::t!("dialog.diff_html_export.err_ctx_max", max = MAX_DIFF_HTML_CONTEXT_ROWS).into_owned())
     } else {
         Ok(parsed)
     }
@@ -43,9 +43,9 @@ pub(crate) fn parse_max_rows_input(value: &str) -> Result<usize, String> {
     let parsed = value
         .trim()
         .parse::<usize>()
-        .map_err(|_| format!("Max rows: enter an integer (0–{})", MAX_DIFF_HTML_MAX_ROWS))?;
+        .map_err(|_| rust_i18n::t!("dialog.diff_html_export.err_max_int", max = MAX_DIFF_HTML_MAX_ROWS).into_owned())?;
     if parsed > MAX_DIFF_HTML_MAX_ROWS {
-        Err(format!("Max rows must be at most {}", MAX_DIFF_HTML_MAX_ROWS))
+        Err(rust_i18n::t!("dialog.diff_html_export.err_max_max", max = MAX_DIFF_HTML_MAX_ROWS).into_owned())
     } else {
         Ok(parsed)
     }
@@ -54,11 +54,11 @@ pub(crate) fn parse_max_rows_input(value: &str) -> Result<usize, String> {
 const FORM_LABEL_WIDTH: f32 = 124.0;
 const NUMBER_INPUT_WIDTH: f32 = 88.0;
 const CONTEXT_ROW_PRESETS: &[(&str, &str, usize)] = &[("ctx-0", "0", 0), ("ctx-2", "2", 2), ("ctx-4", "4", 4), ("ctx-8", "8", 8), ("ctx-16", "16", 16)];
-const MAX_ROW_PRESETS: &[(&str, &str, &str, usize)] = &[
-    ("max-5k", "5,000", "Cap at 5,000 rows", 5_000),
-    ("max-10k", "10,000", "Cap at 10,000 rows", 10_000),
-    ("max-50k", "50,000", "Cap at 50,000 rows", 50_000),
-    ("max-unlim", "No cap", "Unlimited (0)", 0),
+const MAX_ROW_PRESETS: &[(&str, Option<&str>, usize)] = &[
+    ("max-5k", Some("5,000"), 5_000),
+    ("max-10k", Some("10,000"), 10_000),
+    ("max-50k", Some("50,000"), 50_000),
+    ("max-unlim", None, 0),
 ];
 
 pub(crate) fn scope_to_radio_index(scope: DiffHtmlScope) -> usize {
@@ -118,13 +118,15 @@ impl EventEmitter<DiffHtmlExportModalEvent> for DiffHtmlExportModal {}
 impl DiffHtmlExportModal {
     pub fn new(context: DiffHtmlExportDialogContext, defaults: DiffHtmlExportSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let defaults = defaults.sanitized();
-        let theme_options = crate::theme::diff_html_theme_items(&crate::theme::all_theme_names(cx), crate::theme::FOLLOW_APP_THEME_OPTION);
+        let follow_label = rust_i18n::t!("common.follow_app_theme").into_owned();
+        let theme_options = crate::theme::diff_html_theme_items(&crate::theme::all_theme_names(cx), &follow_label);
         let initial_theme_idx = theme_options.iter().position(|opt| opt.theme == defaults.theme).unwrap_or(0);
         let theme_select =
             cx.new(|cx| SelectState::new(SearchableVec::new(theme_options), Some(IndexPath::new(initial_theme_idx)), window, cx).searchable(true));
 
         let context_rows_input = cx.new(|cx| InputState::new(window, cx).placeholder("0–64"));
-        let max_rows_input = cx.new(|cx| InputState::new(window, cx).placeholder("0 = unlimited"));
+        let max_rows_placeholder = rust_i18n::t!("dialog.diff_html_export.max_rows_placeholder").into_owned();
+        let max_rows_input = cx.new(|cx| InputState::new(window, cx).placeholder(max_rows_placeholder));
 
         context_rows_input.update(cx, |input, cx| {
             input.set_value(defaults.context_rows.to_string(), window, cx);
@@ -237,15 +239,15 @@ impl DiffHtmlExportModal {
         cx.notify();
     }
 
-    fn render_section_header(title: &'static str, theme: &gpui_kit::component::Theme) -> Div {
+    fn render_section_header(title: impl Into<SharedString>, theme: &gpui_kit::component::Theme) -> Div {
         div()
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.muted_foreground)
-            .child(title)
+            .child(title.into())
     }
 
-    fn render_form_row(label: &'static str, control: AnyElement, muted_label: bool, align_top: bool, theme: &gpui_kit::component::Theme) -> Div {
+    fn render_form_row(label: impl Into<SharedString>, control: AnyElement, muted_label: bool, align_top: bool, theme: &gpui_kit::component::Theme) -> Div {
         h_flex()
             .w_full()
             .gap_3()
@@ -258,7 +260,7 @@ impl DiffHtmlExportModal {
                     .text_sm()
                     .when(align_top, |el| el.pt_0p5())
                     .text_color(if muted_label { theme.muted_foreground } else { theme.foreground })
-                    .child(label),
+                    .child(label.into()),
             )
             .child(div().flex_1().min_w_0().child(control))
     }
@@ -278,12 +280,13 @@ impl Render for DiffHtmlExportModal {
         let theme = cx.theme().clone();
 
         let view_disp = &self.context.view_display;
-        let view_disp_summary = format!(
-            "Current Diff View ({}, {}, {} B/row)",
-            view_disp.encoding.label(),
-            view_disp.radix.short_label(),
-            view_disp.bytes_per_row
-        );
+        let view_disp_summary = rust_i18n::t!(
+            "dialog.diff_html_export.current_diff_view",
+            encoding = view_disp.encoding.label(),
+            radix = view_disp.radix.short_label(),
+            bpr = view_disp.bytes_per_row
+        )
+        .into_owned();
 
         let is_context_scope = self.settings.scope == DiffHtmlScope::Context;
         let current_ctx = self.parsed_context_rows.as_ref().ok().copied();
@@ -298,13 +301,28 @@ impl Render for DiffHtmlExportModal {
             .child(
                 v_flex()
                     .gap_2p5()
-                    .child(Self::render_section_header("RANGE & LIMITS", &theme))
+                    .child(Self::render_section_header(
+                        rust_i18n::t!("dialog.diff_html_export.section_range").into_owned(),
+                        &theme,
+                    ))
                     .child(Self::render_form_row(
-                        "Scope",
+                        rust_i18n::t!("dialog.diff_html_export.scope").into_owned(),
                         RadioGroup::horizontal("modal-scope-group")
                             .selected_index(Some(scope_to_radio_index(self.settings.scope)))
-                            .child(Radio::new("modal-scope-context").label("Diff with Context").small().flex_1().min_w_0())
-                            .child(Radio::new("modal-scope-all").label("All Rows").small().flex_1().min_w_0())
+                            .child(
+                                Radio::new("modal-scope-context")
+                                    .label(crate::ui::i18n::labels::diff_html_scope_label(DiffHtmlScope::Context))
+                                    .small()
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .child(
+                                Radio::new("modal-scope-all")
+                                    .label(crate::ui::i18n::labels::diff_html_scope_label(DiffHtmlScope::All))
+                                    .small()
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
                             .on_change(cx.listener(|this, ix: &usize, _, cx| {
                                 if let Some(scope) = radio_index_to_scope(*ix) {
                                     this.settings.scope = scope;
@@ -317,7 +335,7 @@ impl Render for DiffHtmlExportModal {
                         &theme,
                     ))
                     .child(Self::render_form_row(
-                        "Context Rows",
+                        rust_i18n::t!("dialog.diff_html_export.context_rows").into_owned(),
                         h_flex()
                             .w_full()
                             .gap_2()
@@ -354,7 +372,7 @@ impl Render for DiffHtmlExportModal {
                         &theme,
                     ))
                     .child(Self::render_form_row(
-                        "Max Rows",
+                        rust_i18n::t!("dialog.diff_html_export.max_rows").into_owned(),
                         h_flex()
                             .w_full()
                             .gap_2()
@@ -366,8 +384,18 @@ impl Render for DiffHtmlExportModal {
                                     .outline()
                                     .compact()
                                     .with_size(Size::Small)
-                                    .children(MAX_ROW_PRESETS.iter().map(|&(id, label, tip, val)| {
+                                    .children(MAX_ROW_PRESETS.iter().map(|&(id, count_label, val)| {
                                         let active = current_max == Some(val);
+                                        let (label, tip) = match count_label {
+                                            Some(count) => (
+                                                count.to_string(),
+                                                rust_i18n::t!("dialog.diff_html_export.max_preset_cap", count = count).into_owned(),
+                                            ),
+                                            None => (
+                                                rust_i18n::t!("dialog.diff_html_export.max_preset_no_cap").into_owned(),
+                                                rust_i18n::t!("dialog.diff_html_export.max_preset_unlimited_tip").into_owned(),
+                                            ),
+                                        };
                                         Button::new(id)
                                             .label(label)
                                             .tooltip(tip)
@@ -393,13 +421,28 @@ impl Render for DiffHtmlExportModal {
                     .pt_3()
                     .border_t_1()
                     .border_color(theme.border.opacity(0.6))
-                    .child(Self::render_section_header("APPEARANCE & DISPLAY", &theme))
+                    .child(Self::render_section_header(
+                        rust_i18n::t!("dialog.diff_html_export.section_appearance").into_owned(),
+                        &theme,
+                    ))
                     .child(Self::render_form_row(
-                        "Initial Layout",
+                        rust_i18n::t!("dialog.diff_html_export.initial_layout").into_owned(),
                         RadioGroup::horizontal("modal-layout-group")
                             .selected_index(Some(layout_to_radio_index(self.settings.layout)))
-                            .child(Radio::new("modal-layout-sbs").label("Side-by-Side").small().flex_1().min_w_0())
-                            .child(Radio::new("modal-layout-unified").label("Unified").small().flex_1().min_w_0())
+                            .child(
+                                Radio::new("modal-layout-sbs")
+                                    .label(crate::ui::i18n::labels::diff_html_layout_label(DiffHtmlLayout::SideBySide))
+                                    .small()
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .child(
+                                Radio::new("modal-layout-unified")
+                                    .label(crate::ui::i18n::labels::diff_html_layout_label(DiffHtmlLayout::Unified))
+                                    .small()
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
                             .on_change(cx.listener(|this, ix: &usize, _, cx| {
                                 if let Some(layout) = radio_index_to_layout(*ix) {
                                     this.settings.layout = layout;
@@ -412,7 +455,7 @@ impl Render for DiffHtmlExportModal {
                         &theme,
                     ))
                     .child(Self::render_form_row(
-                        "Theme",
+                        rust_i18n::t!("dialog.diff_html_export.theme").into_owned(),
                         v_flex()
                             .w_full()
                             .gap_1()
@@ -422,7 +465,7 @@ impl Render for DiffHtmlExportModal {
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(format!("Follows active app theme: {}", theme.theme_name())),
+                                        .child(rust_i18n::t!("dialog.diff_html_export.follows_app_theme", name = theme.theme_name()).into_owned()),
                                 )
                             })
                             .into_any_element(),
@@ -431,11 +474,15 @@ impl Render for DiffHtmlExportModal {
                         &theme,
                     ))
                     .child(Self::render_form_row(
-                        "Byte Display",
+                        rust_i18n::t!("dialog.diff_html_export.byte_display").into_owned(),
                         RadioGroup::vertical("modal-display-group")
                             .selected_index(Some(display_mode_to_radio_index(self.settings.inherit_view_display)))
                             .child(Radio::new("modal-disp-inherit").label(view_disp_summary).small())
-                            .child(Radio::new("modal-disp-std").label("Standard 16B Hex").small())
+                            .child(
+                                Radio::new("modal-disp-std")
+                                    .label(rust_i18n::t!("dialog.diff_html_export.standard_16b_hex").into_owned())
+                                    .small(),
+                            )
                             .on_change(cx.listener(|this, ix: &usize, _, cx| {
                                 if let Some(inherit) = radio_index_to_display_mode(*ix) {
                                     this.settings.inherit_view_display = inherit;
@@ -455,10 +502,13 @@ impl Render for DiffHtmlExportModal {
                     .pt_3()
                     .border_t_1()
                     .border_color(theme.border.opacity(0.6))
-                    .child(Self::render_section_header("REPORT CONTENT", &theme))
+                    .child(Self::render_section_header(
+                        rust_i18n::t!("dialog.diff_html_export.section_content").into_owned(),
+                        &theme,
+                    ))
                     .child(Self::render_checkbox_pair(
                         Checkbox::new("modal-opt-text")
-                            .label("Text Column")
+                            .label(rust_i18n::t!("dialog.diff_html_export.text_column").into_owned())
                             .small()
                             .checked(self.settings.include_text_column)
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -467,7 +517,7 @@ impl Render for DiffHtmlExportModal {
                             })),
                         Some(
                             Checkbox::new("modal-opt-checksums")
-                                .label("Checksums (SHA-256 / CRC32)")
+                                .label(rust_i18n::t!("dialog.diff_html_export.checksums").into_owned())
                                 .small()
                                 .checked(self.settings.include_checksums)
                                 .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -478,7 +528,7 @@ impl Render for DiffHtmlExportModal {
                     ))
                     .child(Self::render_checkbox_pair(
                         Checkbox::new("modal-opt-full-paths")
-                            .label("Full File Paths")
+                            .label(rust_i18n::t!("dialog.diff_html_export.full_file_paths").into_owned())
                             .small()
                             .checked(self.settings.include_full_paths)
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -487,7 +537,7 @@ impl Render for DiffHtmlExportModal {
                             })),
                         Some(
                             Checkbox::new("modal-opt-open")
-                                .label("Open in Browser After Export")
+                                .label(rust_i18n::t!("dialog.diff_html_export.open_after_export").into_owned())
                                 .small()
                                 .checked(self.settings.open_after_export)
                                 .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -509,16 +559,17 @@ impl Render for DiffHtmlExportModal {
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .child(Self::render_section_header("INTERACTIVE FEATURES", &theme))
+                            .child(Self::render_section_header(
+                                rust_i18n::t!("dialog.diff_html_export.section_interactive").into_owned(),
+                                &theme,
+                            ))
                             .child(
                                 Switch::new("modal-js-switch")
                                     .small()
                                     .checked(master_interactive)
-                                    .label("Inline JS")
+                                    .label(rust_i18n::t!("dialog.diff_html_export.inline_js").into_owned())
                                     .label_side(Side::Left)
-                                    .tooltip(
-                                        "Embed standalone JavaScript for navigation, layout switching, and byte inspection. Turn off for pure static HTML.",
-                                    )
+                                    .tooltip(rust_i18n::t!("dialog.diff_html_export.inline_js_tooltip").into_owned())
                                     .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                         this.settings.interactive = *checked;
                                         cx.notify();
@@ -527,7 +578,7 @@ impl Render for DiffHtmlExportModal {
                     )
                     .child(Self::render_checkbox_pair(
                         Checkbox::new("modal-js-nav")
-                            .label("Diff Navigation & Filter")
+                            .label(rust_i18n::t!("dialog.diff_html_export.diff_nav_filter").into_owned())
                             .small()
                             .checked(self.settings.interactive_navigation)
                             .disabled(!master_interactive)
@@ -537,7 +588,7 @@ impl Render for DiffHtmlExportModal {
                             })),
                         Some(
                             Checkbox::new("modal-js-toggles")
-                                .label("Layout Switcher")
+                                .label(rust_i18n::t!("dialog.diff_html_export.layout_switcher").into_owned())
                                 .small()
                                 .checked(self.settings.interactive_view_toggles)
                                 .disabled(!master_interactive)
@@ -549,7 +600,7 @@ impl Render for DiffHtmlExportModal {
                     ))
                     .child(Self::render_checkbox_pair(
                         Checkbox::new("modal-js-inspector")
-                            .label("Hover Sync & Byte Inspector")
+                            .label(rust_i18n::t!("dialog.diff_html_export.hover_sync_inspector").into_owned())
                             .small()
                             .checked(self.settings.interactive_inspector)
                             .disabled(!master_interactive)
@@ -615,7 +666,7 @@ pub fn open_diff_html_export_dialog(
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child("Export Diff as HTML"),
+                            .child(rust_i18n::t!("dialog.diff_html_export.title").into_owned()),
                     ),
             )
             .child(view_for_content.clone())
@@ -625,24 +676,24 @@ pub fn open_diff_html_export_dialog(
                         div().text_xs().text_color(theme.danger).child(err).into_any_element()
                     } else {
                         Button::new("save-diff-html-defaults")
-                            .label("Save as Default")
+                            .label(rust_i18n::t!("dialog.diff_html_export.save_as_default").into_owned())
                             .ghost()
                             .with_size(Size::Small)
-                            .tooltip("Save current options as default for future GUI & CLI exports")
+                            .tooltip(rust_i18n::t!("dialog.diff_html_export.save_as_default_tooltip").into_owned())
                             .on_click(move |_, window, cx| {
                                 if let Ok(settings) = view_save_default.read(cx).current_settings() {
                                     cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
                                         *current = settings;
                                     });
                                     crate::settings::save_current(cx);
-                                    window.push_notification(notification::info("Saved Diff HTML export defaults"), cx);
+                                    window.push_notification(notification::info(rust_i18n::t!("dialog.diff_html_export.saved_defaults").into_owned()), cx);
                                 }
                             })
                             .into_any_element()
                     }))
                     .child(
                         Button::new("cancel-diff-html-btn")
-                            .label("Cancel")
+                            .label(rust_i18n::t!("common.cancel").into_owned())
                             .ghost()
                             .with_size(Size::Small)
                             .on_click(|_, window, cx| {
@@ -651,7 +702,7 @@ pub fn open_diff_html_export_dialog(
                     )
                     .child(
                         Button::new("export-diff-html-btn")
-                            .label("Export HTML...")
+                            .label(rust_i18n::t!("dialog.diff_html_export.export_html_btn").into_owned())
                             .primary()
                             .with_size(Size::Small)
                             .disabled(!is_valid)
@@ -725,7 +776,7 @@ mod tests {
         for &(_, _, val) in CONTEXT_ROW_PRESETS {
             assert_eq!(parse_context_rows_input(&val.to_string()), Ok(val));
         }
-        for &(_, _, _, val) in MAX_ROW_PRESETS {
+        for &(_, _, val) in MAX_ROW_PRESETS {
             assert_eq!(parse_max_rows_input(&val.to_string()), Ok(val));
         }
     }
