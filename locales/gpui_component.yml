@@ -4,131 +4,211 @@ gpui_component:
     placeholder:
       es: "Seleccionar"
       fr: "Sélectionner"
+      pt-BR: "Selecionar"
+      it: "Seleziona"
   ComboBox:
     placeholder:
       es: "Seleccionar"
       fr: "Sélectionner"
+      pt-BR: "Selecionar"
+      it: "Seleziona"
     search_placeholder:
       es: "Buscar..."
       fr: "Rechercher..."
+      pt-BR: "Pesquisar..."
+      it: "Cerca..."
     empty:
       es: "Sin resultados"
       fr: "Aucun résultat"
+      pt-BR: "Sem resultados"
+      it: "Nessun risultato"
   DropdownButton:
     more_options:
       es: "Más opciones"
       fr: "Plus d'options"
+      pt-BR: "Mais opções"
+      it: "Altre opzioni"
   Dock:
     Unnamed:
       es: "Sin nombre"
       fr: "Sans nom"
+      pt-BR: "Sem nome"
+      it: "Senza nome"
     Close:
       es: "Cerrar"
       fr: "Fermer"
+      pt-BR: "Fechar"
+      it: "Chiudi"
     Zoom In:
       es: "Maximizar"
       fr: "Agrandir"
+      pt-BR: "Maximizar"
+      it: "Ingrandisci"
     Zoom Out:
       es: "Restaurar"
       fr: "Réduire"
+      pt-BR: "Restaurar"
+      it: "Ripristina"
     Collapse:
       es: "Contraer"
       fr: "Réduire"
+      pt-BR: "Recolher"
+      it: "Comprimi"
     Expand:
       es: "Expandir"
       fr: "Développer"
+      pt-BR: "Expandir"
+      it: "Espandi"
     Unavailable Panel:
       es: "Este panel no está disponible en esta versión."
       fr: "Ce panneau n'est pas disponible dans cette version."
+      pt-BR: "Este painel não está disponível nesta versão."
+      it: "Questo pannello non è disponibile in questa versione."
   Dialog:
     ok:
       es: "Aceptar"
       fr: "OK"
+      pt-BR: "OK"
+      it: "OK"
     cancel:
       es: "Cancelar"
       fr: "Annuler"
+      pt-BR: "Cancelar"
+      it: "Annulla"
   Command:
     placeholder:
       es: "Escribe un comando o busca..."
       fr: "Saisissez une commande ou recherchez..."
+      pt-BR: "Digite um comando ou pesquise..."
+      it: "Digita un comando o cerca..."
     empty:
       es: "No se encontraron resultados."
       fr: "Aucun résultat trouvé."
+      pt-BR: "Nenhum resultado encontrado."
+      it: "Nessun risultato trovato."
   List:
     search_placeholder:
       es: "Buscar..."
       fr: "Rechercher..."
+      pt-BR: "Pesquisar..."
+      it: "Cerca..."
   Input:
     Decrement:
       es: "Disminuir"
       fr: "Diminuer"
+      pt-BR: "Diminuir"
+      it: "Diminuisci"
     Increment:
       es: "Aumentar"
       fr: "Augmenter"
+      pt-BR: "Aumentar"
+      it: "Aumenta"
     Replace:
       es: "Reemplazar"
       fr: "Remplacer"
+      pt-BR: "Substituir"
+      it: "Sostituisci"
     Replace All:
       es: "Reemplazar todo"
       fr: "Tout remplacer"
+      pt-BR: "Substituir tudo"
+      it: "Sostituisci tutto"
     Clear:
       es: "Limpiar"
       fr: "Effacer"
+      pt-BR: "Limpar"
+      it: "Cancella"
     Cut:
       es: "Cortar"
       fr: "Couper"
+      pt-BR: "Recortar"
+      it: "Taglia"
     Copy:
       es: "Copiar"
       fr: "Copier"
+      pt-BR: "Copiar"
+      it: "Copia"
     Paste:
       es: "Pegar"
       fr: "Coller"
+      pt-BR: "Colar"
+      it: "Incolla"
     Select All:
       es: "Seleccionar todo"
       fr: "Tout sélectionner"
+      pt-BR: "Selecionar tudo"
+      it: "Seleziona tutto"
     No Guesses Found:
       es: "No se encontraron sugerencias"
       fr: "Aucune suggestion trouvée"
+      pt-BR: "Nenhuma sugestão encontrada"
+      it: "Nessun suggerimento trovato"
     Learn Spelling:
       es: "Aprender ortografía"
       fr: "Mémoriser l'orthographe"
+      pt-BR: "Aprender ortografia"
+      it: "Aggiungi al dizionario"
     Go to Definition:
       es: "Ir a la definición"
       fr: "Aller à la définition"
+      pt-BR: "Ir para a definição"
+      it: "Vai alla definizione"
     Show Code Actions:
       es: "Mostrar acciones de código"
       fr: "Afficher les actions de code"
+      pt-BR: "Mostrar ações de código"
+      it: "Mostra azioni codice"
     Show Password:
       es: "Mostrar contraseña"
       fr: "Afficher le mot de passe"
+      pt-BR: "Mostrar senha"
+      it: "Mostra password"
     Hide Password:
       es: "Ocultar contraseña"
       fr: "Masquer le mot de passe"
+      pt-BR: "Ocultar senha"
+      it: "Nascondi password"
   Settings:
     search_placeholder:
       es: "Buscar..."
       fr: "Rechercher..."
+      pt-BR: "Pesquisar..."
+      it: "Cerca..."
     no_results:
       es: "No hay configuraciones coincidentes"
       fr: "Aucun paramètre correspondant"
+      pt-BR: "Nenhuma configuração correspondente"
+      it: "Nessuna impostazione corrispondente"
     no_results_description:
       es: "Prueba con otra palabra clave."
       fr: "Essayez un autre mot-clé."
+      pt-BR: "Tente outra palavra-chave."
+      it: "Prova con un'altra parola chiave."
     Reset All:
       es: "Restablecer todo"
       fr: "Tout réinitialiser"
+      pt-BR: "Redefinir tudo"
+      it: "Ripristina tutto"
   Table:
     SortBy:
       es: "Ordenar por %{column}"
       fr: "Trier par %{column}"
+      pt-BR: "Ordenar por %{column}"
+      it: "Ordina per %{column}"
     SortPriority:
       ja: "%{column} で並べ替え（優先度 %{priority}）"
       es: "Ordenar por %{column}, prioridad %{priority}"
       fr: "Trier par %{column}, priorité %{priority}"
+      pt-BR: "Ordenar por %{column}, prioridade %{priority}"
+      it: "Ordina per %{column}, priorità %{priority}"
   Pagination:
     previous:
       es: "Anterior"
       fr: "Précédent"
+      pt-BR: "Anterior"
+      it: "Precedente"
     next:
       es: "Siguiente"
       fr: "Suivant"
+      pt-BR: "Próximo"
+      it: "Successivo"

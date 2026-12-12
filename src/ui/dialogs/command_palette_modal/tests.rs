@@ -203,7 +203,7 @@ fn test_japanese_locale_matches_both_japanese_and_english_queries() {
 
 #[test]
 fn test_all_non_english_locales_support_english_and_native_search() {
-    use crate::core::language::{LOCALE_ES, LOCALE_FR, LOCALE_JA, LOCALE_ZH_CN};
+    use crate::core::language::{LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
 
     let state = MenuEditorState {
         has_doc: true,
@@ -216,6 +216,8 @@ fn test_all_non_english_locales_support_english_and_native_search() {
         (LOCALE_ZH_CN, "文件: 保存", "保存"),
         (LOCALE_ES, "Archivo: Guardar", "Guardar"),
         (LOCALE_FR, "Fichier: Enregistrer", "Enregistrer"),
+        (LOCALE_PT_BR, "Arquivo: Salvar", "Salvar"),
+        (LOCALE_IT, "File: Salva", "Salva"),
     ] {
         let commands = crate::ui::menus::application_palette_commands_for_locale_with_scratches(locale, &[]);
 

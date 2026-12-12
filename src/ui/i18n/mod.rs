@@ -116,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn all_five_locales_are_registered_and_have_identical_keys_and_placeholders() {
+    fn all_supported_locales_are_registered_and_have_identical_keys_and_placeholders() {
         let available = rust_i18n::available_locales!();
         for locale in SUPPORTED_LOCALES {
             assert!(
@@ -131,8 +131,11 @@ mod tests {
             ("zh-CN", load_locale_map(include_str!("../../../locales/zh-CN.yml"))),
             ("es", load_locale_map(include_str!("../../../locales/es.yml"))),
             ("fr", load_locale_map(include_str!("../../../locales/fr.yml"))),
+            ("pt-BR", load_locale_map(include_str!("../../../locales/pt-BR.yml"))),
+            ("it", load_locale_map(include_str!("../../../locales/it.yml"))),
         ];
 
+        assert_eq!(others.len() + 1, SUPPORTED_LOCALES.len(), "all SUPPORTED_LOCALES must be validated");
         assert!(!en.is_empty(), "English locale file must not be empty");
 
         for (locale, map) in &others {
@@ -161,15 +164,27 @@ mod tests {
         // Test lookups directly against our application backend for gpui_component overrides
         assert_eq!(rust_i18n::t!("gpui_component.Dialog.cancel", locale = "es"), "Cancelar");
         assert_eq!(rust_i18n::t!("gpui_component.Dialog.cancel", locale = "fr"), "Annuler");
+        assert_eq!(rust_i18n::t!("gpui_component.Dialog.cancel", locale = "pt-BR"), "Cancelar");
+        assert_eq!(rust_i18n::t!("gpui_component.Dialog.cancel", locale = "it"), "Annulla");
         assert_eq!(
             rust_i18n::t!("gpui_component.Table.SortPriority", locale = "ja", column = "Name", priority = 1),
             "Name で並べ替え（優先度 1）"
         );
-        // Ensure basic app key works in all 5 locales
+        assert_eq!(
+            rust_i18n::t!("gpui_component.Table.SortPriority", locale = "pt-BR", column = "Name", priority = 1),
+            "Ordenar por Name, prioridade 1"
+        );
+        assert_eq!(
+            rust_i18n::t!("gpui_component.Table.SortPriority", locale = "it", column = "Name", priority = 1),
+            "Ordina per Name, priorità 1"
+        );
+        // Ensure basic app key works in all supported locales
         assert_eq!(rust_i18n::t!("language.system", locale = "en"), "Follow System");
         assert_eq!(rust_i18n::t!("language.system", locale = "ja"), "システム設定に従う");
         assert_eq!(rust_i18n::t!("language.system", locale = "zh-CN"), "跟随系统");
         assert_eq!(rust_i18n::t!("language.system", locale = "es"), "Seguir al sistema");
         assert_eq!(rust_i18n::t!("language.system", locale = "fr"), "Suivre le système");
+        assert_eq!(rust_i18n::t!("language.system", locale = "pt-BR"), "Seguir o sistema");
+        assert_eq!(rust_i18n::t!("language.system", locale = "it"), "Segui il sistema");
     }
 }
