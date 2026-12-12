@@ -7,7 +7,7 @@
 
 A cross-platform hex editor powered by Zed's GPUI.
 
-[English](README.md) | [日本語](README.ja.md)
+[English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Français](README.fr.md) | [Português (Brasil)](README.pt-BR.md) | [Italiano](README.it.md)
 
 <br />
 
@@ -17,7 +17,6 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
 [![GitHub License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust Edition](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
 [![GPUI Powered](https://img.shields.io/badge/powered%20by-GPUI-blueviolet.svg)](https://gpui.rs/)
-[![Repository](https://img.shields.io/badge/github-funap%2Fxvw-informational.svg)](https://github.com/funap/xvw)
 
 <br />
 
