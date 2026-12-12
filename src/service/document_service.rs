@@ -587,6 +587,21 @@ mod tests {
         assert!(Arc::ptr_eq(&opened.document, &second.document));
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_or_import_file_auto_detects_srec_with_hex_or_mot_hint() {
+        let srec_content = "S0030000FC\nS107100001020304DE\nS9030000FC\n";
+        let file = TestFile::create("import_auto.mot", srec_content.as_bytes());
+
+        let service = DocumentService::new();
+        let opened = service
+            .open_or_import_file(file.path().to_path_buf(), Some(FileFormat::HexOrMot))
+            .await
+            .expect("import srec file");
+
+        assert_eq!(opened.detected_format, FileFormat::MotorolaSrec);
+        assert_eq!(opened.document.read().unwrap().buffer.data(), &[1, 2, 3, 4]);
+    }
+
     #[test]
     fn test_retarget_document_cache_updates_keys() {
         let service = DocumentService::new();
