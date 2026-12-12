@@ -96,10 +96,10 @@ pub fn filter_commands(commands: &[PaletteCommand], query: &str, state: &MenuEdi
             (None, Vec::new())
         };
 
-        let Some(base_score) = (match (primary_score, alias_score) {
-            (Some(primary), Some(alias)) => Some(primary.max(alias)),
-            (Some(primary), None) => Some(primary),
-            (None, Some(alias)) => Some(alias),
+        let Some((base_score, matched_primary)) = (match (primary_score, alias_score) {
+            (Some(primary), Some(alias)) => Some((primary.max(alias), primary >= alias)),
+            (Some(primary), None) => Some((primary, true)),
+            (None, Some(alias)) => Some((alias, false)),
             (None, None) => None,
         }) else {
             continue;
@@ -107,7 +107,6 @@ pub fn filter_commands(commands: &[PaletteCommand], query: &str, state: &MenuEdi
 
         let bonus = if is_executable { 10 } else { -20 };
         let final_score = base_score + bonus;
-        let matched_primary = primary_score.is_some();
 
         scored.push((
             final_score,

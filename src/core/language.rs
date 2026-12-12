@@ -10,10 +10,14 @@ pub const LOCALE_ZH_CN: &str = "zh-CN";
 pub const LOCALE_ES: &str = "es";
 /// Canonical locale tag for French.
 pub const LOCALE_FR: &str = "fr";
+/// Canonical locale tag for Brazilian Portuguese.
+pub const LOCALE_PT_BR: &str = "pt-BR";
+/// Canonical locale tag for Italian.
+pub const LOCALE_IT: &str = "it";
 
 /// All supported concrete UI locale tags.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SUPPORTED_LOCALES: &[&str] = &[LOCALE_EN, LOCALE_JA, LOCALE_ZH_CN, LOCALE_ES, LOCALE_FR];
+pub const SUPPORTED_LOCALES: &[&str] = &[LOCALE_EN, LOCALE_JA, LOCALE_ZH_CN, LOCALE_ES, LOCALE_FR, LOCALE_PT_BR, LOCALE_IT];
 
 /// User-selectable application UI language.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,11 +37,16 @@ pub enum Language {
     Es,
     /// French (`fr`).
     Fr,
+    /// Brazilian Portuguese (`pt-BR`).
+    #[serde(rename = "pt-BR", alias = "pt-br", alias = "pt_BR", alias = "pt")]
+    PtBr,
+    /// Italian (`it`).
+    It,
 }
 
 impl Language {
     /// All selectable language options in display order.
-    pub const ALL: &'static [Self] = &[Self::System, Self::En, Self::Ja, Self::ZhCn, Self::Es, Self::Fr];
+    pub const ALL: &'static [Self] = &[Self::System, Self::En, Self::Ja, Self::ZhCn, Self::Es, Self::Fr, Self::PtBr, Self::It];
 
     /// Returns the fixed locale tag if an explicit language is chosen, or `None` for `System`.
     pub const fn explicit_locale(self) -> Option<&'static str> {
@@ -48,6 +57,8 @@ impl Language {
             Self::ZhCn => Some(LOCALE_ZH_CN),
             Self::Es => Some(LOCALE_ES),
             Self::Fr => Some(LOCALE_FR),
+            Self::PtBr => Some(LOCALE_PT_BR),
+            Self::It => Some(LOCALE_IT),
         }
     }
 
@@ -68,11 +79,13 @@ impl Language {
             Self::ZhCn => Some("简体中文"),
             Self::Es => Some("Español"),
             Self::Fr => Some("Français"),
+            Self::PtBr => Some("Português (Brasil)"),
+            Self::It => Some("Italiano"),
         }
     }
 }
 
-/// Maps an arbitrary BCP-47 / POSIX locale tag (e.g. `ja-JP`, `zh_CN.UTF-8`, `es-MX`, `fr_CA`)
+/// Maps an arbitrary BCP-47 / POSIX locale tag (e.g. `ja-JP`, `zh_CN.UTF-8`, `es-MX`, `fr_CA`, `pt_BR`, `it-IT`)
 /// to one of the supported application locales, falling back to English (`"en"`).
 pub fn match_supported_locale(tag: &str) -> &'static str {
     let trimmed = tag.trim();
@@ -90,6 +103,8 @@ pub fn match_supported_locale(tag: &str) -> &'static str {
         "zh" => LOCALE_ZH_CN,
         "es" => LOCALE_ES,
         "fr" => LOCALE_FR,
+        "pt" => LOCALE_PT_BR,
+        "it" => LOCALE_IT,
         "en" => LOCALE_EN,
         _ => LOCALE_EN,
     }
@@ -100,8 +115,8 @@ pub fn match_supported_locale(tag: &str) -> &'static str {
 ///
 /// Mirrors VS Code's `!Language.isDefaultVariant()` behavior: enabled for every supported
 /// non-English locale (including both IME languages such as Japanese / Simplified Chinese and
-/// non-IME languages such as Spanish / French) so users can always search by English command
-/// names from docs or without switching input methods.
+/// non-IME languages such as Spanish / French / Brazilian Portuguese / Italian) so users can
+/// always search by English command names from docs or without switching input methods.
 pub fn supports_english_command_alias(locale: &str) -> bool {
     match_supported_locale(locale) != LOCALE_EN
 }
@@ -125,6 +140,13 @@ mod tests {
         assert_eq!(match_supported_locale("fr"), LOCALE_FR);
         assert_eq!(match_supported_locale("fr-FR"), LOCALE_FR);
         assert_eq!(match_supported_locale("fr_CA@euro"), LOCALE_FR);
+        assert_eq!(match_supported_locale("pt"), LOCALE_PT_BR);
+        assert_eq!(match_supported_locale("pt-BR"), LOCALE_PT_BR);
+        assert_eq!(match_supported_locale("pt_BR.UTF-8"), LOCALE_PT_BR);
+        assert_eq!(match_supported_locale("pt-PT"), LOCALE_PT_BR);
+        assert_eq!(match_supported_locale("it"), LOCALE_IT);
+        assert_eq!(match_supported_locale("it-IT"), LOCALE_IT);
+        assert_eq!(match_supported_locale("it_CH.UTF-8"), LOCALE_IT);
         assert_eq!(match_supported_locale("en-US"), LOCALE_EN);
         assert_eq!(match_supported_locale("de-DE"), LOCALE_EN);
         assert_eq!(match_supported_locale("C"), LOCALE_EN);
@@ -146,14 +168,22 @@ mod tests {
         assert!(supports_english_command_alias("es-MX"));
         assert!(supports_english_command_alias(LOCALE_FR));
         assert!(supports_english_command_alias("fr-FR"));
+        assert!(supports_english_command_alias(LOCALE_PT_BR));
+        assert!(supports_english_command_alias("pt_BR.UTF-8"));
+        assert!(supports_english_command_alias(LOCALE_IT));
+        assert!(supports_english_command_alias("it-IT"));
     }
 
     #[test]
     fn resolve_locale_prefers_explicit_language_over_system() {
         assert_eq!(Language::System.resolve_locale(Some("ja-JP")), LOCALE_JA);
+        assert_eq!(Language::System.resolve_locale(Some("pt-BR")), LOCALE_PT_BR);
+        assert_eq!(Language::System.resolve_locale(Some("it-IT")), LOCALE_IT);
         assert_eq!(Language::System.resolve_locale(None), LOCALE_EN);
         assert_eq!(Language::Fr.resolve_locale(Some("ja-JP")), LOCALE_FR);
         assert_eq!(Language::ZhCn.resolve_locale(Some("en-US")), LOCALE_ZH_CN);
+        assert_eq!(Language::PtBr.resolve_locale(Some("en-US")), LOCALE_PT_BR);
+        assert_eq!(Language::It.resolve_locale(Some("en-US")), LOCALE_IT);
     }
 
     #[test]
@@ -173,6 +203,12 @@ mod tests {
         for alias in ["zh-CN", "zh-cn", "zh_CN", "zh"] {
             let parsed: Wrapper = toml::from_str(&format!("language = \"{alias}\"")).expect("deserialize zh alias");
             assert_eq!(parsed.language, Language::ZhCn);
+        }
+
+        // Verify legacy / lowercase aliases for pt-BR
+        for alias in ["pt-BR", "pt-br", "pt_BR", "pt"] {
+            let parsed: Wrapper = toml::from_str(&format!("language = \"{alias}\"")).expect("deserialize pt alias");
+            assert_eq!(parsed.language, Language::PtBr);
         }
     }
 }

@@ -2802,7 +2802,7 @@ mod tests {
 
     #[test]
     fn test_application_menus_for_locale_translates_all_supported_locales() {
-        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_JA, LOCALE_ZH_CN};
+        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
 
         let en_menus = super::application_menus_for_locale_with_scratches(LOCALE_EN, &[]);
         let en_count = super::collect_palette_commands(&en_menus).len();
@@ -2813,6 +2813,8 @@ mod tests {
             (LOCALE_ZH_CN, "文件"),
             (LOCALE_ES, "Archivo"),
             (LOCALE_FR, "Fichier"),
+            (LOCALE_PT_BR, "Arquivo"),
+            (LOCALE_IT, "File"),
         ] {
             let menus = super::application_menus_for_locale_with_scratches(locale, &[]);
             assert_eq!(menus.len(), en_menus.len(), "menu count mismatch for {locale}");
@@ -2854,13 +2856,13 @@ mod tests {
 
     #[test]
     fn test_application_palette_commands_for_locale_attaches_aliases_for_all_non_english_locales() {
-        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_JA, LOCALE_ZH_CN};
+        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
 
         let en_commands = super::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
         assert!(!en_commands.is_empty());
         assert!(en_commands.iter().all(|c| c.english_title.is_none()));
 
-        for locale in [LOCALE_JA, LOCALE_ZH_CN, LOCALE_ES, LOCALE_FR] {
+        for locale in [LOCALE_JA, LOCALE_ZH_CN, LOCALE_ES, LOCALE_FR, LOCALE_PT_BR, LOCALE_IT] {
             let commands = super::application_palette_commands_for_locale_with_scratches(locale, &[]);
             assert_eq!(commands.len(), en_commands.len(), "command count mismatch for {locale}");
             for (loc_cmd, en_cmd) in commands.iter().zip(en_commands.iter()) {
