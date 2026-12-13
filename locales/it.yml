@@ -853,7 +853,7 @@ settings:
     description: "Dimensione del font dell'editor in punti (8–72)"
   bytes_per_row:
     label: "Byte per riga"
-    description: "Numero di byte visualizzati per riga (1–64)"
+    description: "Numero di byte visualizzati per riga (1–255)"
   default_encoding:
     label: "Codifica predefinita"
     description: "Decodifica del testo iniziale usata per i file appena aperti"

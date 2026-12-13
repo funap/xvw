@@ -853,7 +853,7 @@ settings:
     description: "Taille de police de l'éditeur en points (8–72)"
   bytes_per_row:
     label: "Octets par ligne"
-    description: "Nombre d'octets affichés par ligne (1–64)"
+    description: "Nombre d'octets affichés par ligne (1–255)"
   default_encoding:
     label: "Encodage par défaut"
     description: "Décodage texte initial utilisé pour les fichiers nouvellement ouverts"

@@ -853,7 +853,7 @@ settings:
     description: "Editor font size in points (8–72)"
   bytes_per_row:
     label: "Bytes Per Row"
-    description: "Number of bytes displayed per row (1–64)"
+    description: "Number of bytes displayed per row (1–255)"
   default_encoding:
     label: "Default Encoding"
     description: "Initial text decoding used for newly opened files"

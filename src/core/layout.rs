@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 pub const DEFAULT_BYTES_PER_ROW: usize = 16;
 pub const MIN_BYTES_PER_ROW: usize = 1;
-pub const MAX_BYTES_PER_ROW: usize = 64;
+pub const MAX_BYTES_PER_ROW: usize = 255;
 pub const BYTES_PER_ROW: usize = DEFAULT_BYTES_PER_ROW;
 
 /// Application-wide setting for the number of bytes displayed per row.

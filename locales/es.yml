@@ -853,7 +853,7 @@ settings:
     description: "Tamaño de fuente del editor en puntos (8–72)"
   bytes_per_row:
     label: "Bytes por fila"
-    description: "Número de bytes mostrados por fila (1–64)"
+    description: "Número de bytes mostrados por fila (1–255)"
   default_encoding:
     label: "Codificación predeterminada"
     description: "Decodificación de texto inicial usada para archivos recién abiertos"

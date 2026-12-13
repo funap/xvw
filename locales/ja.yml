@@ -853,7 +853,7 @@ settings:
     description: "エディタのフォントサイズ（8–72 pt）"
   bytes_per_row:
     label: "1行あたりのバイト数"
-    description: "1行に表示するバイト数（1–64）"
+    description: "1行に表示するバイト数（1–255）"
   default_encoding:
     label: "デフォルトエンコーディング"
     description: "新しく開くファイルで使用する初期文字エンコーディング"

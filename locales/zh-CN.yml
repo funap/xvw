@@ -853,7 +853,7 @@ settings:
     description: "编辑器字号（8–72 pt）"
   bytes_per_row:
     label: "每行字节数"
-    description: "每行显示的字节数量（1–64）"
+    description: "每行显示的字节数量（1–255）"
   default_encoding:
     label: "默认编码"
     description: "新打开文件时使用的初始文本编码"
