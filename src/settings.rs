@@ -9,8 +9,8 @@ use crate::core::recent_history::{FileHistory, RecentFileEntry};
 pub use crate::core::scratch::ScratchpadMode;
 use crate::core::structure::DefinitionHistory;
 pub use crate::core::structure::{DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS, DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD, MAX_STRUCTURE_YAML_SHA_THRESHOLD};
-use gpui_kit::App;
 use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::{App, BorrowAppContext};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
@@ -296,6 +296,17 @@ impl RecentHistoryState {
         Self {
             definitions: DefinitionHistory::from_paths(settings.recent_definition_paths.clone()),
             files,
+        }
+    }
+
+    /// Records a file path and format in the global recent file history and persists settings.
+    pub fn record_file(path: PathBuf, format: Option<crate::core::format::FileFormat>, cx: &mut App) {
+        let canonical_path = path.canonicalize().unwrap_or(path);
+        if cx.has_global::<Self>() {
+            cx.update_global::<Self, _>(|state, _| {
+                state.files.record(canonical_path, format);
+            });
+            save_current(cx);
         }
     }
 }
@@ -691,6 +702,34 @@ mod tests {
         let loaded = Settings::load_from(&file.path).expect("load settings");
         assert_eq!(loaded.recent_files, settings.recent_files);
         assert_eq!(loaded.recent_file_paths, settings.recent_file_paths);
+    }
+
+    #[test]
+    fn recent_history_settings_keep_ten_entries() {
+        let file = TestSettingsFile::new("recent-ten");
+        let entries: Vec<RecentFileEntry> = (0..12)
+            .map(|i| RecentFileEntry::new(PathBuf::from(format!("file-{i}.bin")), Some(crate::core::format::FileFormat::Binary)))
+            .collect();
+        let definitions: Vec<PathBuf> = (0..12).map(|i| PathBuf::from(format!("def-{i}.ksy"))).collect();
+
+        let settings = Settings {
+            recent_files: entries,
+            recent_definition_paths: definitions,
+            ..Settings::default()
+        }
+        .sanitized();
+
+        assert_eq!(settings.recent_files.len(), 10);
+        assert_eq!(settings.recent_file_paths.len(), 10);
+        assert_eq!(settings.recent_definition_paths.len(), 10);
+        assert_eq!(settings.recent_files[0].path, PathBuf::from("file-0.bin"));
+        assert_eq!(settings.recent_files[9].path, PathBuf::from("file-9.bin"));
+
+        settings.save_to(&file.path).expect("save settings");
+        let loaded = Settings::load_from(&file.path).expect("load settings");
+        assert_eq!(loaded.recent_files.len(), 10);
+        assert_eq!(loaded.recent_definition_paths.len(), 10);
+        assert_eq!(loaded.recent_files, settings.recent_files);
     }
 
     #[test]
