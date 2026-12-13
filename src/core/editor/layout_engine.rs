@@ -9,6 +9,7 @@ use std::sync::Arc;
 struct LayoutCacheKey {
     layout_version: usize,
     bookmarks_version: u64,
+    pattern_breaks_version: u64,
     bytes_per_row: usize,
     total_size: usize,
     show_inline_structure_view: bool,
@@ -31,9 +32,11 @@ impl LayoutCacheKey {
         show_inline_structure_view: bool,
         is_parsing_structure: bool,
         collapsed_struct_ids: &HashSet<String>,
+        pattern_breaks_version: u64,
     ) -> bool {
         self.layout_version == doc.layout_version()
             && self.bookmarks_version == doc.metadata.bookmarks.version()
+            && self.pattern_breaks_version == pattern_breaks_version
             && self.bytes_per_row == bytes_per_row
             && self.total_size == doc.buffer.len()
             && self.show_inline_structure_view == show_inline_structure_view
@@ -167,28 +170,61 @@ impl LayoutEngine {
         None
     }
 
-    /// Returns true if the document layout deviates from standard fixed-width 16-byte rows.
+    /// Returns true if the inline structure view is active with a completed parse result.
+    #[inline]
+    fn is_structure_view_active(doc: &Document, show_inline_structure_view: bool, is_parsing_structure: bool) -> bool {
+        show_inline_structure_view && !is_parsing_structure && doc.metadata.parse_result.as_ref().is_some_and(|res| !res.is_live())
+    }
+
+    /// Returns true if the document layout deviates from standard fixed-width rows.
     pub fn has_custom_layout(doc: &Document, show_inline_structure_view: bool, is_parsing_structure: bool) -> bool {
+        Self::has_custom_layout_with_patterns(doc, show_inline_structure_view, is_parsing_structure, false)
+    }
+
+    /// Returns true if the document layout deviates from standard fixed-width rows,
+    /// accounting for dynamic pattern line breaks when Structure View is inactive.
+    pub fn has_custom_layout_with_patterns(doc: &Document, show_inline_structure_view: bool, is_parsing_structure: bool, has_pattern_breaks: bool) -> bool {
         let meta = &doc.metadata;
+        let structure_view_active = Self::is_structure_view_active(doc, show_inline_structure_view, is_parsing_structure);
         !meta.custom_layout.is_empty()
             || !meta.bookmarks.hidden_colors.is_empty()
             || !meta.bookmarks.hidden_ids.is_empty()
             || meta.bookmarks.hide_unbookmarked
-            || (show_inline_structure_view && !is_parsing_structure && meta.parse_result.as_ref().is_some_and(|res| !res.is_live()))
+            || structure_view_active
+            || (has_pattern_breaks && !structure_view_active)
             || doc.address_map.has_gaps()
     }
 
-    /// Computes or retrieves the cached line mapping for `doc`.
+    /// Computes or retrieves the cached line mapping for `doc` without pattern breaks.
     pub fn line_starts(&self, doc: &Document, show_inline_structure_view: bool, is_parsing_structure: bool, collapsed_struct_ids: &HashSet<String>) -> LineMap {
+        self.line_starts_with_patterns(doc, show_inline_structure_view, is_parsing_structure, collapsed_struct_ids, &[], 0)
+    }
+
+    /// Computes or retrieves the cached line mapping for `doc`, merging dynamic `pattern_breaks`
+    /// when inline Structure View is not active.
+    pub fn line_starts_with_patterns(
+        &self,
+        doc: &Document,
+        show_inline_structure_view: bool,
+        is_parsing_structure: bool,
+        collapsed_struct_ids: &HashSet<String>,
+        pattern_breaks: &[usize],
+        pattern_breaks_version: u64,
+    ) -> LineMap {
         let current_layout_version = doc.layout_version();
         let bytes_per_row = self.bytes_per_row.get();
         let total_size = doc.buffer.len();
 
-        let cache_hit = self
-            .cached_key
-            .borrow()
-            .as_ref()
-            .is_some_and(|key| key.matches(doc, bytes_per_row, show_inline_structure_view, is_parsing_structure, collapsed_struct_ids));
+        let cache_hit = self.cached_key.borrow().as_ref().is_some_and(|key| {
+            key.matches(
+                doc,
+                bytes_per_row,
+                show_inline_structure_view,
+                is_parsing_structure,
+                collapsed_struct_ids,
+                pattern_breaks_version,
+            )
+        });
 
         if cache_hit && let Some(cached) = self.cached_line_map.borrow().as_ref() {
             return cached.clone();
@@ -199,13 +235,14 @@ impl LayoutEngine {
         self.cached_layout_version.set(current_layout_version);
 
         let meta = &doc.metadata;
+        let structure_view_active = Self::is_structure_view_active(doc, show_inline_structure_view, is_parsing_structure);
+        let apply_pattern_breaks = !structure_view_active && !pattern_breaks.is_empty();
 
         // The parser prepares the default expanded structure layout before it
         // publishes the 100% result. Reuse it directly on the UI thread; the
         // dynamic builder below remains the compatibility path for custom
         // joins/breaks and collapsed structures.
-        let map = if show_inline_structure_view
-            && !is_parsing_structure
+        let map = if structure_view_active
             && collapsed_struct_ids.is_empty()
             && meta.custom_layout.is_empty()
             && meta.bookmarks.hidden_colors.is_empty()
@@ -213,21 +250,16 @@ impl LayoutEngine {
             && !meta.bookmarks.hide_unbookmarked
             && !doc.address_map.has_gaps()
             && let Some(parse_res) = &meta.parse_result
-            && !parse_res.is_live()
             && let Some(line_map) = &parse_res.structure_line_map
             && line_map.bytes_per_row() == bytes_per_row
             && line_map.total_size() == total_size
         {
             (**line_map).clone()
-        } else if !Self::has_custom_layout(doc, show_inline_structure_view, is_parsing_structure) {
+        } else if !Self::has_custom_layout_with_patterns(doc, show_inline_structure_view, is_parsing_structure, !pattern_breaks.is_empty()) {
             LineMap::Standard { total_size, bytes_per_row }
         } else {
             let mut folded_regions = (*doc.computed_folded_regions()).clone();
-            if show_inline_structure_view
-                && !is_parsing_structure
-                && let Some(parse_res) = &meta.parse_result
-                && !parse_res.is_live()
-            {
+            if structure_view_active && let Some(parse_res) = &meta.parse_result {
                 parse_res.collect_collapsed_ranges(collapsed_struct_ids, &mut folded_regions);
             }
             let mut segments = Vec::new();
@@ -253,17 +285,15 @@ impl LayoutEngine {
                 doc.address_map.collect_gap_lines(&mut empty_line_counts);
 
                 let mut field_breaks: Vec<usize> = Vec::new();
-                if show_inline_structure_view
-                    && !is_parsing_structure
-                    && let Some(parse_res) = &meta.parse_result
-                    && !parse_res.is_live()
-                {
+                if structure_view_active && let Some(parse_res) = &meta.parse_result {
                     parse_res.collect_field_breaks(&mut field_breaks, collapsed_struct_ids);
                     parse_res.collect_structure_header_lines(&mut empty_line_counts, collapsed_struct_ids);
                 }
 
-                let mut break_events: Vec<usize> =
-                    Vec::with_capacity(custom_breaks.len() + segment_breaks.len() + empty_line_counts.len() + folded_regions.len() * 2 + field_breaks.len());
+                let extra_pattern_len = if apply_pattern_breaks { pattern_breaks.len() } else { 0 };
+                let mut break_events: Vec<usize> = Vec::with_capacity(
+                    custom_breaks.len() + segment_breaks.len() + empty_line_counts.len() + folded_regions.len() * 2 + field_breaks.len() + extra_pattern_len,
+                );
                 break_events.extend(custom_breaks.iter().copied());
                 break_events.extend(segment_breaks.iter().copied());
                 break_events.extend(empty_line_counts.keys().copied());
@@ -276,6 +306,9 @@ impl LayoutEngine {
                     }
                 }
                 break_events.extend_from_slice(&field_breaks);
+                if apply_pattern_breaks {
+                    break_events.extend(pattern_breaks.iter().copied().filter(|&b| b > 0 && b < total_size));
+                }
                 break_events.sort_unstable();
                 break_events.dedup();
 
@@ -495,6 +528,7 @@ impl LayoutEngine {
         *self.cached_key.borrow_mut() = Some(LayoutCacheKey {
             layout_version: current_layout_version,
             bookmarks_version: doc.metadata.bookmarks.version(),
+            pattern_breaks_version,
             bytes_per_row,
             total_size,
             show_inline_structure_view,
@@ -663,5 +697,85 @@ mod tests {
 
         doc.metadata.bookmarks.set_hide_unbookmarked(true);
         assert_eq!(engine.line_starts(&doc, false, false, &HashSet::new()), vec![0, 32]);
+    }
+
+    #[test]
+    fn test_layout_engine_pattern_breaks_dynamic_and_structure_suppression() {
+        use crate::core::address_map::{AddressMap, MemorySegment};
+        use crate::core::bookmark::{BookmarkColor, BookmarkItem};
+        use crate::core::color::RgbaColor;
+        use crate::core::structure::{FieldValue, ParsedField};
+
+        let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(vec![0; 48]));
+        let engine = LayoutEngine::new(doc.layout_version());
+        let collapsed = HashSet::new();
+
+        // Standard layout initially
+        assert_eq!(engine.line_starts_with_patterns(&doc, false, false, &collapsed, &[], 0), vec![0, 16, 32]);
+        assert!(doc.metadata.custom_layout.is_empty());
+
+        // Apply dynamic pattern breaks at 6 and 20 -> [0, 6, 20, 36]
+        let pbreaks = vec![6, 20];
+        assert_eq!(
+            engine.line_starts_with_patterns(&doc, false, false, &collapsed, &pbreaks, 1),
+            vec![0, 6, 20, 36]
+        );
+        // Document's persistent custom_layout must remain completely untouched
+        assert!(doc.metadata.custom_layout.is_empty());
+
+        // Clearing pattern breaks restores exact standard layout immediately via cache key change
+        assert_eq!(engine.line_starts_with_patterns(&doc, false, false, &collapsed, &[], 2), vec![0, 16, 32]);
+
+        // Combine with custom break (10) and pattern break (20)
+        doc.metadata.custom_layout.breaks.insert(10);
+        doc.bump_layout_version();
+        assert_eq!(engine.line_starts_with_patterns(&doc, false, false, &collapsed, &[20], 3), vec![0, 10, 20, 36]);
+        doc.metadata.custom_layout.clear_all();
+        doc.bump_layout_version();
+
+        // When inline Structure View is active with a completed ParseResult, pattern breaks are suppressed
+        let field = ParsedField {
+            id: "hdr".into(),
+            field_type: "u8".into(),
+            offset: 0,
+            size: 8,
+            value: FieldValue::U64(0),
+            color: RgbaColor::default(),
+            description: None,
+            children: Vec::new(),
+            enum_label: None,
+            is_instance: false,
+        };
+        let parse_res = ParseResult::new("test".into(), vec![field], 8, Vec::new()).with_structure_line_map(48);
+        doc.metadata.parse_result = Some(Arc::new(parse_res));
+
+        // Structure view ON: pattern break at 20 is suppressed; only structure break at 8 applies
+        assert_eq!(engine.line_starts_with_patterns(&doc, true, false, &collapsed, &[20], 4), vec![0, 8, 24, 40]);
+        // Structure view OFF: pattern break at 20 automatically takes effect again
+        assert_eq!(engine.line_starts_with_patterns(&doc, false, false, &collapsed, &[20], 4), vec![0, 16, 20, 36]);
+
+        // Combine with folded bookmark [16..32) and address map gap at 32
+        doc.metadata.parse_result = None;
+        doc.metadata.bookmarks.add(BookmarkItem::new(16, 16, BookmarkColor::Red, "Folded"), 48);
+        doc.metadata.bookmarks.hide_color(BookmarkColor::Red);
+        doc.address_map = AddressMap::from_segments(vec![
+            MemorySegment {
+                buffer_offset: 0,
+                address: 0x1000,
+                length: 32,
+            },
+            MemorySegment {
+                buffer_offset: 32,
+                address: 0x2000,
+                length: 16,
+            },
+        ]);
+        doc.bump_layout_version();
+
+        // Pattern break at 6 splits [0..16) -> [0..6), [6..16); [16..32) is folded; gap line at 32; pattern break at 40 splits [32..48)
+        assert_eq!(
+            engine.line_starts_with_patterns(&doc, false, false, &collapsed, &[6, 20, 40], 5),
+            vec![0, 6, 16, 32, 32, 40]
+        );
     }
 }

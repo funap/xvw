@@ -658,11 +658,15 @@ mod tests {
             vec!["--diff", "a", "b", "--export-html", "o.html", "--diff-max-rows", "9999999"],
             vec!["--diff", "a", "b", "--export-html", "o.html", "--diff-encoding", "bogus-enc"],
             vec!["--diff", "a", "b", "--export-html", "o.html", "--diff-bytes-per-row", "0"],
-            vec!["--diff", "a", "b", "--export-html", "o.html", "--diff-bytes-per-row", "128"],
+            vec!["--diff", "a", "b", "--export-html", "o.html", "--diff-bytes-per-row", "256"],
         ];
         for case in invalid_cases {
             let parsed = LaunchArgs::parse_from_args(case);
             assert!(parsed.resolve_headless_diff_export(&settings).is_err());
         }
+
+        let max_bpr = LaunchArgs::parse_from_args(["--diff", "a", "b", "--export-html", "o.html", "--diff-bytes-per-row", "255"]);
+        let max_plan = max_bpr.resolve_headless_diff_export(&settings).unwrap().expect("plan");
+        assert_eq!(max_plan.config.display.bytes_per_row, 255);
     }
 }

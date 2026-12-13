@@ -75,6 +75,7 @@ pub struct HexView {
     ime_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     highlights_version: u64,
+    viewport_pattern_highlights: std::rc::Rc<std::cell::RefCell<ViewportPatternHighlightsCache>>,
     effective_highlights_cache: std::rc::Rc<std::cell::RefCell<EffectiveHighlightsCache>>,
     scrollbar_highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     scrollbar_highlights_version: u64,
@@ -128,6 +129,7 @@ pub struct HexView {
     _hex_case_subscription: Subscription,
     _show_unsaved_change_markers_subscription: Subscription,
     _language_subscription: Subscription,
+    _pattern_registry_subscription: Subscription,
 }
 
 impl EventEmitter<HexViewEvent> for HexView {}
@@ -312,6 +314,10 @@ impl HexView {
             cx.notify();
         });
 
+        let _pattern_registry_subscription = cx.observe_global::<crate::service::PatternRegistry>(|_, cx| {
+            cx.notify();
+        });
+
         Self {
             editor,
             focus_handle,
@@ -325,6 +331,7 @@ impl HexView {
             ime_anchor: std::rc::Rc::new(std::cell::Cell::new(None)),
             highlights: Arc::new(Vec::new()),
             highlights_version: 0,
+            viewport_pattern_highlights: std::rc::Rc::new(std::cell::RefCell::new(ViewportPatternHighlightsCache::default())),
             effective_highlights_cache,
             scrollbar_highlights: Arc::new(Vec::new()),
             scrollbar_highlights_version: 0,
@@ -378,6 +385,7 @@ impl HexView {
             _hex_case_subscription,
             _show_unsaved_change_markers_subscription,
             _language_subscription,
+            _pattern_registry_subscription,
         }
     }
 
@@ -1343,13 +1351,16 @@ impl HexView {
         let doc = editor.document.read().expect("document read lock");
         let total_size = doc.buffer.len();
         let layout_version = doc.layout_version();
-        let line_starts = editor.layout.line_starts(
+        let line_starts = editor.layout.line_starts_with_patterns(
             &doc,
             editor.structure.show_inline_structure_view,
             editor.structure.is_parse_in_progress(),
             &editor.structure.collapsed_struct_ids,
+            editor.pattern_state.breaks(),
+            editor.pattern_state.layout_version(),
         );
-        let (start_byte, end_byte) = Self::byte_range_for_rows(&line_starts, total_size, self.scroll.scroll_offset, self.viewport_visible_rows());
+        let clamped_top = self.scroll.scroll_offset.min(line_starts.len().saturating_sub(1));
+        let (start_byte, end_byte) = Self::byte_range_for_rows(&line_starts, total_size, clamped_top, self.viewport_visible_rows());
         (start_byte, end_byte, total_size, layout_version)
     }
 

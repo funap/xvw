@@ -3,6 +3,7 @@
 pub mod cursor;
 pub mod layout_engine;
 pub mod navigation_history;
+pub mod pattern_state;
 pub mod search_state;
 pub mod structure_state;
 pub mod view_options;
@@ -10,6 +11,7 @@ pub mod view_options;
 pub use cursor::{CursorModel, CursorState};
 pub use layout_engine::LayoutEngine;
 pub use navigation_history::NavigationHistory;
+pub use pattern_state::EditorPatternState;
 pub use search_state::SearchState;
 pub use structure_state::EditorStructureState;
 pub use view_options::{OverwriteDeleteBehavior, ViewOptions};
@@ -40,6 +42,7 @@ pub struct Editor {
     pub options: ViewOptions,
     pub search_state: SearchState,
     pub find_state: SearchState,
+    pub pattern_state: EditorPatternState,
     pub structure: EditorStructureState,
     pub nav_history: NavigationHistory,
     pub viewport_byte_range: Option<Range<usize>>,
@@ -401,6 +404,7 @@ impl Editor {
             options: ViewOptions::default(),
             search_state: SearchState::default(),
             find_state: SearchState::default(),
+            pattern_state: EditorPatternState::default(),
             structure: EditorStructureState::default(),
             nav_history: NavigationHistory::new(),
             viewport_byte_range: None,
@@ -884,21 +888,60 @@ impl Editor {
 
     pub fn line_starts(&self) -> LineMap {
         let doc = self.document.read().expect("document read lock");
-        self.layout.line_starts(
+        self.layout.line_starts_with_patterns(
             &doc,
             self.structure.show_inline_structure_view,
             self.structure.is_parse_in_progress(),
             &self.structure.collapsed_struct_ids,
+            self.pattern_state.breaks(),
+            self.pattern_state.layout_version(),
         )
     }
 
     pub fn has_custom_layout(&self) -> bool {
         let doc = self.document.read().expect("document read lock");
-        LayoutEngine::has_custom_layout(&doc, self.structure.show_inline_structure_view, self.structure.is_parse_in_progress())
+        LayoutEngine::has_custom_layout_with_patterns(
+            &doc,
+            self.structure.show_inline_structure_view,
+            self.structure.is_parse_in_progress(),
+            self.pattern_state.has_breaks(),
+        )
     }
 
     pub fn has_custom_layout_doc(&self, doc: &Document) -> bool {
-        LayoutEngine::has_custom_layout(doc, self.structure.show_inline_structure_view, self.structure.is_parse_in_progress())
+        LayoutEngine::has_custom_layout_with_patterns(
+            doc,
+            self.structure.show_inline_structure_view,
+            self.structure.is_parse_in_progress(),
+            self.pattern_state.has_breaks(),
+        )
+    }
+
+    /// Applies an asynchronous pattern break scan result and invalidates cached layout if changed.
+    pub fn apply_pattern_break_scan(&mut self, generation: u64, breaks: Vec<usize>, truncated: bool) -> bool {
+        let changed = self.pattern_state.apply_scan_result(generation, breaks, truncated);
+        if changed {
+            self.layout.invalidate();
+        }
+        changed
+    }
+
+    /// Directly replaces active pattern breaks and invalidates cached layout if changed.
+    pub fn set_pattern_breaks(&mut self, breaks: Vec<usize>, truncated: bool) -> bool {
+        let changed = self.pattern_state.set_breaks(breaks, truncated);
+        if changed {
+            self.layout.invalidate();
+        }
+        changed
+    }
+
+    /// Clears dynamic pattern breaks and invalidates cached layout if breaks were previously active.
+    pub fn clear_pattern_breaks(&mut self) -> bool {
+        let changed = self.pattern_state.clear_breaks();
+        if changed {
+            self.layout.invalidate();
+        }
+        changed
     }
     pub fn parse_result(&self) -> Option<Arc<ParseResult>> {
         self.document.read().expect("document read lock").metadata.parse_result.clone()

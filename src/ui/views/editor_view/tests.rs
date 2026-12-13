@@ -129,7 +129,10 @@ fn test_highlight_sync_state_skips_redundant_scroll_after_editor_refresh() {
         search_results_len: 12,
         find_generation: 1,
         has_search: true,
+        doc_generation: 1,
+        encoding: Encoding::Ascii,
         scroll_top_row: Some(128),
+        viewport_byte_range: Some((0x0800, 0x0A00)),
     };
 
     // Scrolled event arriving for the same scroll row and editor snapshot should not rescan.
@@ -139,9 +142,16 @@ fn test_highlight_sync_state_skips_redundant_scroll_after_editor_refresh() {
     // Scrolling to a new row with active search triggers a refresh.
     let mut moved_scroll = last;
     moved_scroll.scroll_top_row = Some(140);
+    moved_scroll.viewport_byte_range = Some((0x08C0, 0x0AC0));
     assert!(moved_scroll.needs_scroll_refresh(last));
 
-    // Moving cursor without active search only tracks cursor unless search changed.
+    // Resizing viewport taller while staying on row 128 triggers search highlight refresh.
+    let mut resized_viewport = last;
+    resized_viewport.viewport_byte_range = Some((0x0800, 0x0C00));
+    assert!(resized_viewport.needs_editor_refresh(last));
+    assert!(resized_viewport.needs_scroll_refresh(last));
+
+    // Moving cursor without active search does not trigger refresh.
     let mut no_search = last;
     no_search.has_search = false;
     let mut cursor_moved = no_search;

@@ -360,6 +360,7 @@ fn test_panel_activity_all_activities_mapping() {
     assert_eq!(Workspace::activity_to_tab(Activity::Map), LeftPanelTab::Map);
     assert_eq!(Workspace::activity_to_tab(Activity::Checksum), LeftPanelTab::Checksum);
     assert_eq!(Workspace::activity_to_tab(Activity::Bookmarks), LeftPanelTab::Bookmarks);
+    assert_eq!(Workspace::activity_to_tab(Activity::Patterns), LeftPanelTab::Patterns);
 }
 
 #[test]

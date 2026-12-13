@@ -16,11 +16,15 @@ pub(super) struct HighlightSyncState {
     pub(super) search_results_len: usize,
     pub(super) find_generation: usize,
     pub(super) has_search: bool,
+    pub(super) doc_generation: usize,
+    pub(super) encoding: Encoding,
     pub(super) scroll_top_row: Option<usize>,
+    pub(super) viewport_byte_range: Option<(usize, usize)>,
 }
 
 impl HighlightSyncState {
-    pub(super) fn from_snapshot(ed: &Editor, has_search: bool, scroll_top_row: Option<usize>) -> Self {
+    pub(super) fn from_snapshot(ed: &Editor, has_search: bool, scroll_top_row: Option<usize>, viewport_byte_range: Option<(usize, usize)>) -> Self {
+        let doc_generation = ed.document.read().map(|d| d.history.state_id()).unwrap_or(0);
         Self {
             cursor_offset: Some(ed.cursor.offset),
             search_generation: ed.search_state.generation,
@@ -28,7 +32,10 @@ impl HighlightSyncState {
             search_results_len: ed.search_state.results.len(),
             find_generation: ed.find_state.generation,
             has_search,
+            doc_generation,
+            encoding: ed.options.encoding,
             scroll_top_row,
+            viewport_byte_range,
         }
     }
 
@@ -39,7 +46,9 @@ impl HighlightSyncState {
         let find_changed = self.find_generation != last.find_generation;
         let cursor_changed_with_search = self.has_search && self.cursor_offset != last.cursor_offset;
         let search_visibility_changed = self.has_search != last.has_search;
-        cursor_changed_with_search || search_changed || find_changed || search_visibility_changed
+        let search_context_changed = self.has_search
+            && (self.doc_generation != last.doc_generation || self.encoding != last.encoding || self.viewport_byte_range != last.viewport_byte_range);
+        cursor_changed_with_search || search_changed || find_changed || search_visibility_changed || search_context_changed
     }
 
     pub(super) fn needs_scroll_refresh(self, last: Self) -> bool {

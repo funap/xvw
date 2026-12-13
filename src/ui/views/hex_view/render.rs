@@ -6,14 +6,14 @@ use super::row_cache::*;
 use super::types::*;
 
 use crate::actions::{
-    AddCustomBreak, BookmarkBlue, BookmarkCyan, BookmarkGreen, BookmarkOrange, BookmarkPink, BookmarkPurple, BookmarkRed, BookmarkYellow, ClearAllBookmarks,
-    ClearAllCustomBreaks, ClearBookmark, ClearStructureDefinition, Copy, CopyAsBase64, CopyAsBinary, CopyAsCppArray, CopyAsEscapedString, CopyAsHexDump,
-    CopyAsHexSpaces, CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, DecompressSelection, ExportBookmarks, FillSelection,
-    HideAllBookmarks, ImportBookmarks, JoinLine, LoadStructureDefinition, Paste, Redo, RemoveCustomBreaksInRange, SelectAll as AppSelectAll, ShowAllBookmarks,
-    ShowBookmarksTab, ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan, ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange, ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple,
-    ShowOnlyBookmarkRed, ShowOnlyBookmarkYellow, ShowStructureTab, ToggleBookmarkBlue, ToggleBookmarkCyan, ToggleBookmarkGreen, ToggleBookmarkOrange,
-    ToggleBookmarkPink, ToggleBookmarkPurple, ToggleBookmarkRed, ToggleBookmarkYellow, ToggleHideUnbookmarked, ToggleInlineStructureView, ToggleSearch, Undo,
-    UnfoldBookmarkAtCursor,
+    AddCustomBreak, AddSelectionToPatterns, BookmarkBlue, BookmarkCyan, BookmarkGreen, BookmarkOrange, BookmarkPink, BookmarkPurple, BookmarkRed,
+    BookmarkYellow, ClearAllBookmarks, ClearAllCustomBreaks, ClearBookmark, ClearStructureDefinition, Copy, CopyAsBase64, CopyAsBinary, CopyAsCppArray,
+    CopyAsEscapedString, CopyAsHexDump, CopyAsHexSpaces, CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, DecompressSelection,
+    ExportBookmarks, FillSelection, HideAllBookmarks, ImportBookmarks, JoinLine, LoadStructureDefinition, Paste, Redo, RemoveCustomBreaksInRange,
+    SelectAll as AppSelectAll, ShowAllBookmarks, ShowBookmarksTab, ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan, ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange,
+    ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple, ShowOnlyBookmarkRed, ShowOnlyBookmarkYellow, ShowStructureTab, ToggleBookmarkBlue, ToggleBookmarkCyan,
+    ToggleBookmarkGreen, ToggleBookmarkOrange, ToggleBookmarkPink, ToggleBookmarkPurple, ToggleBookmarkRed, ToggleBookmarkYellow, ToggleHideUnbookmarked,
+    ToggleInlineStructureView, ToggleSearch, Undo, UnfoldBookmarkAtCursor,
 };
 use crate::app_state::InsertModeState;
 use crate::core::compression::CompressionAlgorithm;
@@ -141,7 +141,7 @@ impl Render for HexView {
                 if editor.is_folded(line_offset) {
                     None
                 } else {
-                    let chunk_len = next_offset.saturating_sub(line_offset).min(64);
+                    let chunk_len = next_offset.saturating_sub(line_offset).min(crate::core::layout::MAX_BYTES_PER_ROW.max(64));
                     editor.document.read().ok().map(|doc| {
                         let source = build_hex_text_source(
                             doc.buffer.get_range(line_offset, chunk_len),
@@ -1288,6 +1288,7 @@ impl Render for HexView {
                 let low_nibble_offset = self.input.low_nibble_offset();
                 let highlights = self.highlights.clone();
                 let highlights_version = self.highlights_version;
+                let viewport_pattern_highlights = self.viewport_pattern_highlights.clone();
                 let effective_highlights_cache = self.effective_highlights_cache.clone();
                 let scrollbar_highlights = self.scrollbar_highlights.clone();
                 let scrollbar_highlights_version = self.scrollbar_highlights_version;
@@ -1310,11 +1311,16 @@ impl Render for HexView {
 
                 canvas(
                     move |bounds, _window, cx| {
-                        list_bounds_view.update(cx, |this, _cx| {
-                            let changed = this.list_bounds.get() != Some(bounds);
+                        list_bounds_view.update(cx, |this, cx| {
+                            let prev = this.list_bounds.get();
+                            let changed = prev != Some(bounds);
+                            let height_changed = prev.map(|b| b.size.height) != Some(bounds.size.height);
                             this.list_bounds.set(Some(bounds));
                             if changed {
-                                _cx.notify();
+                                cx.notify();
+                                if height_changed {
+                                    cx.emit(HexViewEvent::Scrolled(this.scroll.scroll_offset));
+                                }
                             }
                         });
                     },
@@ -1365,6 +1371,7 @@ impl Render for HexView {
                             parse_result,
                             collapsed_structs,
                             structure_layout_version,
+                            pattern_layout_version,
                             is_parsing_structure,
                             bookmark_items,
                             bookmark_version,
@@ -1388,6 +1395,7 @@ impl Render for HexView {
                                 },
                                 editor.structure.collapsed_struct_ids.clone(),
                                 editor.structure.layout_version(),
+                                editor.pattern_state.layout_version(),
                                 editor.structure.is_parse_in_progress(),
                                 editor.bookmarks().snapshot_arc(),
                                 editor.bookmarks().version(),
@@ -1414,8 +1422,46 @@ impl Render for HexView {
                         } else {
                             total_size
                         };
+                        let mut pat_cache = viewport_pattern_highlights.borrow_mut();
+                        let (pattern_highlights_version, pattern_highlights) = {
+                            let reg = cx.try_global::<crate::service::PatternRegistry>();
+                            let (collection, revision) = reg.map(|r| (Some(&r.collection), r.revision)).unwrap_or((None, 0));
+                            pat_cache.ensure_updated(
+                                collection,
+                                revision,
+                                doc.history.state_id(),
+                                doc.layout_version(),
+                                pattern_layout_version,
+                                structure_layout_version,
+                                doc.buffer.data(),
+                                encoding,
+                                vp_start,
+                                vp_end,
+                                || {
+                                    collect_visible_pattern_scan_ranges(
+                                        &doc,
+                                        &line_starts,
+                                        top_row,
+                                        end_row,
+                                        total_size,
+                                        vp_start,
+                                        vp_end,
+                                        has_folded_bookmarks,
+                                        !collapsed_structs.is_empty(),
+                                    )
+                                },
+                                || doc.address_map.segment_ranges(),
+                            )
+                        };
                         let mut hl_cache = effective_highlights_cache.borrow_mut();
-                        hl_cache.ensure_updated(bookmark_version, &bookmark_items, highlights_version, &highlights);
+                        hl_cache.ensure_updated(
+                            bookmark_version,
+                            &bookmark_items,
+                            highlights_version,
+                            &highlights,
+                            pattern_highlights_version,
+                            pattern_highlights,
+                        );
                         let mut hl_sweep = hl_cache.viewport_sweep(vp_start, vp_end);
                         let category_palette = custom_category_palette.unwrap_or_else(|| {
                             let colors = *cx.global::<ByteCategoryColors>();
@@ -1463,6 +1509,7 @@ impl Render for HexView {
                         cache_borrow.validate(RowRenderCacheKey {
                             generation: doc.history.state_id(),
                             layout_version: doc.layout_version(),
+                            pattern_layout_version,
                             bytes_per_row: line_starts.bytes_per_row(),
                             structure_layout_version,
                             is_parsing_structure,
@@ -1749,6 +1796,13 @@ impl Render for HexView {
                             )
                         })
                         .separator()
+                        .menu_with_icon_and_disabled(
+                            t!("view.hex.menu_add_selection_to_patterns").into_owned(),
+                            IconName::Highlighter,
+                            Box::new(AddSelectionToPatterns),
+                            state.add_selection_to_patterns_disabled(),
+                        )
+                        .separator()
                         .submenu(t!("menu.edit.bookmark").into_owned(), window, cx, move |menu, _window, _cx| {
                             let add_disabled = state.add_bookmark_disabled();
                             let clear_disabled = state.clear_bookmark_disabled();
@@ -1974,6 +2028,10 @@ impl HexContextMenuState {
         self.is_diff_pane || !self.has_non_empty_doc
     }
 
+    const fn add_selection_to_patterns_disabled(&self) -> bool {
+        self.is_diff_pane || !self.has_selection
+    }
+
     const fn add_bookmark_disabled(&self) -> bool {
         !self.has_non_empty_doc
     }
@@ -2086,6 +2144,7 @@ mod context_menu_tests {
         assert!(diff_state.import_bookmarks_disabled());
         assert!(diff_state.structure_action_disabled());
         assert!(diff_state.clear_structure_disabled());
+        assert!(diff_state.add_selection_to_patterns_disabled());
         assert!(!diff_state.inline_structure_checked());
     }
 
@@ -2097,6 +2156,7 @@ mod context_menu_tests {
         };
 
         assert!(empty.decompress_selection_disabled());
+        assert!(empty.add_selection_to_patterns_disabled());
         assert!(!empty.send_offset_to_scratchpad_disabled());
         assert!(empty.send_bytes_to_scratchpad_disabled());
         assert!(empty.add_bookmark_disabled());

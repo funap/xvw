@@ -485,3 +485,11 @@ pub fn format_scratch_service_error(err: &crate::service::scratch_service::Scrat
         crate::service::scratch_service::ScratchServiceError::Io(io) => io.to_string(),
     }
 }
+
+/// Formats a [`crate::service::pattern_service::PatternServiceError`] into a localized UI error message.
+pub fn format_pattern_service_error(err: &crate::service::pattern_service::PatternServiceError) -> String {
+    match err {
+        crate::service::pattern_service::PatternServiceError::Io(io) => io.to_string(),
+        crate::service::pattern_service::PatternServiceError::Codec(codec) => codec.to_string(),
+    }
+}

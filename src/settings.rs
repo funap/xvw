@@ -777,8 +777,14 @@ mod tests {
         let settings = Settings::load_from(&file.path).expect("load settings");
         assert_eq!(settings.bytes_per_row, DEFAULT_BYTES_PER_ROW);
 
+        let file_max = TestSettingsFile::new("sanitize-bytes-max");
+        fs::write(&file_max.path, "bytes_per_row = 255\n").expect("write settings");
+
+        let settings_max = Settings::load_from(&file_max.path).expect("load settings");
+        assert_eq!(settings_max.bytes_per_row, MAX_BYTES_PER_ROW);
+
         let file_high = TestSettingsFile::new("sanitize-bytes-high");
-        fs::write(&file_high.path, "bytes_per_row = 100\n").expect("write settings");
+        fs::write(&file_high.path, "bytes_per_row = 256\n").expect("write settings");
 
         let settings_high = Settings::load_from(&file_high.path).expect("load settings");
         assert_eq!(settings_high.bytes_per_row, DEFAULT_BYTES_PER_ROW);

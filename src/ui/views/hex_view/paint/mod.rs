@@ -11,9 +11,12 @@ mod tests;
 
 #[cfg(test)]
 pub use changes::{compute_ascii_row_change_markers, compute_hex_row_change_markers, gutter_bar_bounds};
+pub use color::{
+    HIGHLIGHT_PRIORITY_BOOKMARK, HIGHLIGHT_PRIORITY_OVERLAY, HighlightStyle, SearchHighlightColors, UnsavedChangeColors, blend_opaque, ensure_contrast,
+    selection_background_color,
+};
 #[cfg(test)]
-pub use color::highlight_color_for_range;
-pub use color::{SearchHighlightColors, UnsavedChangeColors, blend_opaque, ensure_contrast, selection_background_color};
+pub use color::{highlight_color_for_range, highlight_style_for_range};
 #[cfg(test)]
 pub use description::resolve_structure_row_flags;
 pub use description::{CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, calculate_description_indent_level};

@@ -630,6 +630,18 @@ pub struct ExportBookmarks;
 #[derive(Clone, PartialEq, Action)]
 pub struct ImportBookmarks;
 
+#[derive(Clone, PartialEq, Action)]
+pub struct ShowPatternsTab;
+
+#[derive(Clone, PartialEq, Action)]
+pub struct AddSelectionToPatterns;
+
+#[derive(Clone, PartialEq, Action)]
+pub struct ExportPatterns;
+
+#[derive(Clone, PartialEq, Action)]
+pub struct ImportPatterns;
+
 /// Imports a Motorola S-Record or Intel HEX file.
 #[derive(Clone, PartialEq, Action)]
 pub struct ImportHexOrMot;

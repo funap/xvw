@@ -208,8 +208,9 @@ fn test_settings_input_validators() {
     assert!(validate_font_size("abc").is_err());
 
     assert_eq!(validate_bytes_per_row("16"), Ok(16));
+    assert_eq!(validate_bytes_per_row("255"), Ok(255));
     assert!(validate_bytes_per_row("0").is_err());
-    assert!(validate_bytes_per_row("128").is_err());
+    assert!(validate_bytes_per_row("256").is_err());
     assert!(validate_bytes_per_row("-4").is_err());
 
     assert_eq!(validate_yaml_sha_threshold("0"), Ok(0));

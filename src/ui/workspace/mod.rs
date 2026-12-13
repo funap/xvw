@@ -222,7 +222,7 @@ impl Workspace {
         })
         .detach();
 
-        let (handles, bookmark_panel, struct_tree) = {
+        let (handles, bookmark_panel, pattern_panel, struct_tree) = {
             let left_read = left_panel.read(cx);
             (
                 [
@@ -236,8 +236,10 @@ impl Workspace {
                     left_read.checksum_panel.read(cx).focus_handle(cx),
                     left_read.checksum_panel.read(cx).compare_input.read(cx).focus_handle(cx),
                     left_read.bookmark_panel.read(cx).focus_handle(cx),
+                    left_read.pattern_panel.read(cx).focus_handle(cx),
                 ],
                 left_read.bookmark_panel.clone(),
+                left_read.pattern_panel.clone(),
                 left_read.struct_tree.clone(),
             )
         };
@@ -265,6 +267,28 @@ impl Workspace {
                         editor_view.update(cx, |view, cx| {
                             let len = (*size).max(1);
                             view.scroll_to_range_if_needed(*offset..offset.saturating_add(len), cx);
+                        });
+                    }
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &pattern_panel,
+            window,
+            |this, _, event: &crate::ui::panels::pattern_panel::PatternPanelEvent, window, cx| match event {
+                crate::ui::panels::pattern_panel::PatternPanelEvent::Export => {
+                    this.on_action_export_patterns(&crate::actions::ExportPatterns, window, cx);
+                }
+                crate::ui::panels::pattern_panel::PatternPanelEvent::Import => {
+                    this.on_action_import_patterns(&crate::actions::ImportPatterns, window, cx);
+                }
+                crate::ui::panels::pattern_panel::PatternPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let span = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(span), cx);
                         });
                     }
                 }
@@ -1738,6 +1762,7 @@ impl Workspace {
                     LeftPanelTab::Map => activity_bar.set_activity(Some(Activity::Map), cx),
                     LeftPanelTab::Checksum => activity_bar.set_activity(Some(Activity::Checksum), cx),
                     LeftPanelTab::Bookmarks => activity_bar.set_activity(Some(Activity::Bookmarks), cx),
+                    LeftPanelTab::Patterns => activity_bar.set_activity(Some(Activity::Patterns), cx),
                 }
             } else {
                 activity_bar.set_activity(None, cx);

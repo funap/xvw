@@ -1143,6 +1143,10 @@ fn build_view_menu(locale: &str) -> MenuDef {
                         rust_i18n::t!("menu.view.panel_bookmarks", locale = locale).into_owned(),
                         crate::actions::ShowBookmarksTab,
                     ),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_patterns", locale = locale).into_owned(),
+                        crate::actions::ShowPatternsTab,
+                    ),
                 ],
             ),
             MenuItemDef::separator(),

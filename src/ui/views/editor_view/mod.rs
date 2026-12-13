@@ -121,9 +121,13 @@ pub struct EditorView {
     last_highlight_sync: HighlightSyncState,
     cached_search_pattern: CachedSearchPattern,
     cached_find_pattern: CachedSearchPattern,
+    pattern_break_task: Option<Task<()>>,
+    pattern_break_cancel: Option<Arc<AtomicBool>>,
+    last_pattern_break_sync: (u64, usize, crate::core::encoding::Encoding),
     _appearance_subscription: Subscription,
     _bytes_per_row_subscription: Subscription,
     _theme_subscription: Subscription,
+    _pattern_registry_subscription: Subscription,
     _editor_subscription: Subscription,
     _document_lease: Option<EditorDocumentLease>,
 }
@@ -237,7 +241,8 @@ impl EditorView {
         // Subscribe to HexView scroll and escape events
         cx.subscribe(&hex_view, |this, _, event: &crate::ui::views::hex_view::HexViewEvent, cx| match event {
             crate::ui::views::hex_view::HexViewEvent::Scrolled(scroll_row) => {
-                let current = this.capture_highlight_sync_state(this.editor.read(cx), Some(*scroll_row), cx);
+                let viewport_range = Some(this.hex_view.read(cx).viewport_byte_range(cx));
+                let current = this.capture_highlight_sync_state(this.editor.read(cx), Some(*scroll_row), viewport_range, cx);
                 if current.needs_scroll_refresh(this.last_highlight_sync) {
                     this.update_highlights(cx);
                 }
@@ -304,12 +309,18 @@ impl EditorView {
             cx.notify();
         });
 
+        let _pattern_registry_subscription = cx.observe_global::<crate::service::PatternRegistry>(|this, cx| {
+            this.schedule_pattern_break_scan(0, cx);
+            cx.notify();
+        });
+
         let _editor_subscription = cx.observe(&editor, |this, editor, cx| {
             let (current, pending_reparse, is_read_only, find_generation) = {
                 let ed = editor.read(cx);
                 let scroll_top_row = Some(this.hex_view.read(cx).current_scroll_top_row());
+                let viewport_range = ed.viewport_byte_range.as_ref().map(|r| (r.start, r.end));
                 (
-                    this.capture_highlight_sync_state(ed, scroll_top_row, cx),
+                    this.capture_highlight_sync_state(ed, scroll_top_row, viewport_range, cx),
                     ed.pending_structure_reparse(),
                     ed.is_read_only(),
                     ed.find_state.generation,
@@ -335,6 +346,12 @@ impl EditorView {
                 this.last_highlight_sync.cursor_offset = current.cursor_offset;
             }
 
+            let pattern_revision = cx.try_global::<crate::service::PatternRegistry>().map(|reg| reg.revision).unwrap_or(0);
+            let break_key = (pattern_revision, current.doc_generation, current.encoding);
+            if break_key != this.last_pattern_break_sync {
+                this.schedule_pattern_break_scan(150, cx);
+            }
+
             if let Some((_, generation)) = pending_reparse {
                 this.schedule_structure_reparse(generation, cx);
             }
@@ -355,9 +372,11 @@ impl EditorView {
             }
         });
 
-        let last_highlight_sync = {
+        let pattern_revision = cx.try_global::<crate::service::PatternRegistry>().map(|reg| reg.revision).unwrap_or(0);
+        let (last_highlight_sync, initial_break_sync) = {
             let ed = editor.read(cx);
-            HighlightSyncState::from_snapshot(ed, !ed.search_state.query.is_empty(), None)
+            let sync = HighlightSyncState::from_snapshot(ed, !ed.search_state.query.is_empty(), None, None);
+            (sync, (pattern_revision, sync.doc_generation, sync.encoding))
         };
 
         let mut view = Self {
@@ -380,12 +399,18 @@ impl EditorView {
             last_highlight_sync,
             cached_search_pattern: CachedSearchPattern::default(),
             cached_find_pattern: CachedSearchPattern::default(),
+            pattern_break_task: None,
+            pattern_break_cancel: None,
+            last_pattern_break_sync: initial_break_sync,
             _appearance_subscription,
             _bytes_per_row_subscription,
             _theme_subscription,
+            _pattern_registry_subscription,
             _editor_subscription,
             _document_lease: document_lease,
         };
+        view.update_highlights(cx);
+        view.schedule_pattern_break_scan(0, cx);
         view.update_scrollbar_search_marks(cx);
         view
     }
@@ -868,9 +893,92 @@ impl EditorView {
             || !editor.search_state.query.is_empty()
     }
 
-    fn capture_highlight_sync_state(&self, editor: &Editor, scroll_top_row: Option<usize>, cx: &App) -> HighlightSyncState {
+    fn capture_highlight_sync_state(
+        &self,
+        editor: &Editor,
+        scroll_top_row: Option<usize>,
+        viewport_byte_range: Option<(usize, usize)>,
+        cx: &App,
+    ) -> HighlightSyncState {
         let has_search = self.has_active_search(editor, cx);
-        HighlightSyncState::from_snapshot(editor, has_search, scroll_top_row)
+        HighlightSyncState::from_snapshot(editor, has_search, scroll_top_row, viewport_byte_range)
+    }
+
+    /// Conditionally schedules an asynchronous full-file scan ONLY when at least one active pattern
+    /// rule enables logical line breaks. When no line-break rules are active, clears any existing
+    /// dynamic breaks immediately without spawning background work.
+    fn schedule_pattern_break_scan(&mut self, debounce_ms: u64, cx: &mut Context<Self>) {
+        if let Some(prev_cancel) = self.pattern_break_cancel.take() {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        self.pattern_break_task = None;
+
+        let Some((collection, revision)) = cx
+            .try_global::<crate::service::PatternRegistry>()
+            .map(|reg| (reg.collection.clone(), reg.revision))
+        else {
+            return;
+        };
+
+        let (doc_gen, encoding) = {
+            let ed = self.editor.read(cx);
+            let doc_gen = ed.document.read().map(|d| d.history.state_id()).unwrap_or(0);
+            (doc_gen, ed.options.encoding)
+        };
+        self.last_pattern_break_sync = (revision, doc_gen, encoding);
+
+        if !collection.has_active_line_break_rules() {
+            self.editor.update(cx, |ed, cx| {
+                if ed.clear_pattern_breaks() {
+                    cx.notify();
+                }
+            });
+            return;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pattern_break_cancel = Some(cancel.clone());
+        let editor = self.editor.clone();
+        let pattern_service = AppState::global(cx).pattern_service.clone();
+
+        let task = cx.spawn(async move |this, cx| {
+            if debounce_ms > 0 {
+                cx.background_executor().timer(std::time::Duration::from_millis(debounce_ms)).await;
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+            }
+
+            let scan_inputs = editor.update(cx, |ed, _cx| {
+                let generation = ed.pattern_state.begin_scan();
+                let doc = ed.document.read().ok()?;
+                Some((generation, doc.buffer.clone(), doc.address_map.segment_ranges(), ed.options.encoding))
+            });
+
+            let Some((generation, buffer, segments, current_encoding)) = scan_inputs else {
+                return;
+            };
+
+            let scan_task = cx.update(|cx| pattern_service.scan_line_breaks(buffer, segments, collection, current_encoding, cancel.clone(), cx));
+
+            let result = scan_task.await;
+            if result.cancelled || cancel.load(Ordering::Relaxed) {
+                return;
+            }
+
+            editor.update(cx, |ed, cx| {
+                let changed = ed.apply_pattern_break_scan(generation, result.breaks, result.truncated);
+                if changed || ed.pattern_state.breaks_truncated != result.truncated {
+                    cx.notify();
+                }
+            });
+            let _ = this.update(cx, |view, cx| {
+                view.update_highlights(cx);
+                cx.notify();
+            });
+        });
+
+        self.pattern_break_task = Some(task);
     }
 
     fn active_find_current_range(&self, editor: &Editor) -> Option<Range<usize>> {
@@ -917,8 +1025,9 @@ impl EditorView {
 
     fn update_highlights(&mut self, cx: &mut Context<Self>) {
         let scroll_top_row = Some(self.hex_view.read(cx).current_scroll_top_row());
+        let (start, end) = self.hex_view.read(cx).viewport_byte_range(cx);
         let editor = self.editor.read(cx);
-        let sync_state = self.capture_highlight_sync_state(editor, scroll_top_row, cx);
+        let sync_state = self.capture_highlight_sync_state(editor, scroll_top_row, Some((start, end)), cx);
         self.last_highlight_sync = sync_state;
 
         if !sync_state.has_search {
@@ -929,7 +1038,6 @@ impl EditorView {
         }
 
         let (search_highlights, find_highlights) = {
-            let (start, end) = self.hex_view.read(cx).viewport_byte_range(cx);
             let editor = self.editor.read(cx);
             let encoding = editor.options.encoding;
             let search_compiled =

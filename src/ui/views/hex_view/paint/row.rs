@@ -1,7 +1,9 @@
 use super::super::layout::*;
 use super::super::row_cache::*;
 use super::super::types::*;
-use super::color::{ascii_item_text_color_with, darken_cursor_color, ensure_contrast, hex_item_text_color_with, highlight_color_for_range, pixel_midpoint};
+use super::color::{
+    HighlightStyle, ascii_item_text_color_with, darken_cursor_color, ensure_contrast, hex_item_text_color_with, highlight_style_for_range, pixel_midpoint,
+};
 use super::description::{
     CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, build_continuation_field_runs, build_leaf_field_runs, build_structure_header_runs,
     calculate_description_indent_level, resolve_structure_row_flags, shaped_byte_span_x,
@@ -94,7 +96,7 @@ pub struct RowPaintParams<'a> {
     pub insert_cursor_offset: usize,
     pub min_sel: usize,
     pub max_sel: usize,
-    pub highlights: &'a [(Range<usize>, Hsla)],
+    pub highlights: &'a [(Range<usize>, HighlightStyle)],
     pub bookmark_comments: &'a [RowCommentRef<'a>],
     pub show_offset: bool,
     pub show_ascii: bool,
@@ -955,18 +957,21 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
             false
         };
 
-        let current_hl_color = highlight_color_for_range(item_start_offset, item_end_offset, active_row_highlights);
+        let current_hl_style = highlight_style_for_range(item_start_offset, item_end_offset, active_row_highlights);
+        let current_hl_bg = current_hl_style.and_then(|s| s.bg);
+        let current_hl_fg = current_hl_style.and_then(|s| s.fg);
         let text_color = hex_item_text_color_with(
             is_cursor && params.is_focused,
             is_selected,
-            current_hl_color,
+            current_hl_bg,
+            current_hl_fg,
             item_slice,
             &params.category_palette,
             fg_color,
             |fg, bg| contrast_cache.get_or_compute(fg, bg, |f, b| ensure_contrast(f, b, 4.5)),
         );
 
-        params.scratch.group_visuals.push((current_hl_color, is_selected, is_cursor));
+        params.scratch.group_visuals.push((current_hl_bg, is_selected, is_cursor));
         params.scratch.group_text_colors.push(text_color);
     }
 
@@ -1299,8 +1304,10 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                 for j in 0..chunk.len() {
                     let byte_pos = offset + j;
                     let in_selected_group = j >= sel_start_j && j < sel_end_j;
-                    let current_hl_color = highlight_color_for_range(byte_pos, byte_pos.saturating_add(1), active_row_highlights);
-                    hl_tracker.push(j, current_hl_color, &mut paint_ascii_hl);
+                    let current_hl_style = highlight_style_for_range(byte_pos, byte_pos.saturating_add(1), active_row_highlights);
+                    let current_hl_bg = current_hl_style.and_then(|s| s.bg);
+                    let current_hl_fg = current_hl_style.and_then(|s| s.fg);
+                    hl_tracker.push(j, current_hl_bg, &mut paint_ascii_hl);
 
                     if has_ascii_glyphs {
                         while cells.get(cell_cursor).is_some_and(|c| c.cell_idx < j) {
@@ -1309,7 +1316,8 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                         if let Some(cell) = cells.get(cell_cursor).filter(|c| c.cell_idx == j) {
                             let text_color = ascii_item_text_color_with(
                                 in_selected_group,
-                                current_hl_color,
+                                current_hl_bg,
+                                current_hl_fg,
                                 cell.byte,
                                 cell.is_printable,
                                 &params.category_palette,
