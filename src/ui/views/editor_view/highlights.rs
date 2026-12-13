@@ -1,7 +1,8 @@
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
+use crate::core::pattern::{CompiledPatternRule, PatternCollection, compile_active_rules, scan_viewport_highlights};
 use crate::core::search::{CompiledSearch, SearchLimit, SearchMode, TextSearchFlags, compile_search, find_ranges_segmented};
-use crate::ui::views::hex_view::{ScrollbarSearchMarksInput, SearchHighlightColors};
+use crate::ui::views::hex_view::{HighlightStyle, ScrollbarSearchMarksInput, SearchHighlightColors};
 use gpui_kit::Hsla;
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,11 +17,16 @@ pub(super) struct HighlightSyncState {
     pub(super) search_results_len: usize,
     pub(super) find_generation: usize,
     pub(super) has_search: bool,
+    pub(super) pattern_revision: u64,
+    pub(super) has_patterns: bool,
+    pub(super) doc_generation: usize,
+    pub(super) encoding: Encoding,
     pub(super) scroll_top_row: Option<usize>,
 }
 
 impl HighlightSyncState {
-    pub(super) fn from_snapshot(ed: &Editor, has_search: bool, scroll_top_row: Option<usize>) -> Self {
+    pub(super) fn from_snapshot(ed: &Editor, has_search: bool, pattern_revision: u64, has_patterns: bool, scroll_top_row: Option<usize>) -> Self {
+        let doc_generation = ed.document.read().map(|d| d.history.state_id()).unwrap_or(0);
         Self {
             cursor_offset: Some(ed.cursor.offset),
             search_generation: ed.search_state.generation,
@@ -28,6 +34,10 @@ impl HighlightSyncState {
             search_results_len: ed.search_state.results.len(),
             find_generation: ed.find_state.generation,
             has_search,
+            pattern_revision,
+            has_patterns,
+            doc_generation,
+            encoding: ed.options.encoding,
             scroll_top_row,
         }
     }
@@ -39,12 +49,58 @@ impl HighlightSyncState {
         let find_changed = self.find_generation != last.find_generation;
         let cursor_changed_with_search = self.has_search && self.cursor_offset != last.cursor_offset;
         let search_visibility_changed = self.has_search != last.has_search;
-        cursor_changed_with_search || search_changed || find_changed || search_visibility_changed
+        let pattern_changed = self.pattern_revision != last.pattern_revision
+            || self.has_patterns != last.has_patterns
+            || ((self.has_patterns || self.has_search) && (self.doc_generation != last.doc_generation || self.encoding != last.encoding));
+        cursor_changed_with_search || search_changed || find_changed || search_visibility_changed || pattern_changed
     }
 
     pub(super) fn needs_scroll_refresh(self, last: Self) -> bool {
-        self.has_search && self != last
+        (self.has_search || self.has_patterns) && self != last
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct CachedPatternRules {
+    revision: Option<u64>,
+    encoding: Encoding,
+    compiled: Vec<CompiledPatternRule>,
+}
+
+impl CachedPatternRules {
+    pub(super) fn resolve_compiled(&mut self, collection: &PatternCollection, revision: u64, encoding: Encoding) -> &[CompiledPatternRule] {
+        if self.revision != Some(revision) || self.encoding != encoding {
+            self.revision = Some(revision);
+            self.encoding = encoding;
+            self.compiled = if collection.has_active_visual_rules() {
+                compile_active_rules(collection, encoding)
+            } else {
+                Vec::new()
+            };
+        }
+        &self.compiled
+    }
+}
+
+/// Scans only the visible viewport for active pattern rules and converts matched spans to `HighlightStyle`.
+pub(super) fn scan_viewport_pattern_highlights(
+    data: &[u8],
+    compiled_rules: &[CompiledPatternRule],
+    segments: &[Range<usize>],
+    start: usize,
+    end: usize,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if compiled_rules.is_empty() || start >= end {
+        return Vec::new();
+    }
+    scan_viewport_highlights(data, compiled_rules, segments, start..end)
+        .into_iter()
+        .map(|span| {
+            let bg = span.bg_color.resolve_bg().map(Hsla::from);
+            let fg = span.fg_color.resolve_fg().map(Hsla::from);
+            (span.range, HighlightStyle::pattern(bg, fg))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default)]

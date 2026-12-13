@@ -3,7 +3,72 @@ use crate::core::radix::{byte_category, group_category};
 use gpui_kit::*;
 use std::ops::Range;
 
+/// Priority tier for viewport pattern matching highlights (below bookmarks and search overlays).
+pub const HIGHLIGHT_PRIORITY_PATTERN: u8 = 0;
+/// Priority tier for manual user bookmarks (above patterns, below temporary search/diff overlays).
+pub const HIGHLIGHT_PRIORITY_BOOKMARK: u8 = 1;
+/// Priority tier for temporary search, find, and diff overlays (highest highlight tier below selection/cursor).
+pub const HIGHLIGHT_PRIORITY_OVERLAY: u8 = 2;
+
+/// Styled highlight applied to a byte range, supporting independent background fill,
+/// explicit foreground text color, and deterministic layer precedence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HighlightStyle {
+    pub bg: Option<Hsla>,
+    pub fg: Option<Hsla>,
+    pub priority: u8,
+}
+
+impl HighlightStyle {
+    #[inline]
+    pub const fn bg(color: Hsla, priority: u8) -> Self {
+        Self {
+            bg: Some(color),
+            fg: None,
+            priority,
+        }
+    }
+
+    #[inline]
+    pub const fn pattern(bg: Option<Hsla>, fg: Option<Hsla>) -> Self {
+        Self {
+            bg,
+            fg,
+            priority: HIGHLIGHT_PRIORITY_PATTERN,
+        }
+    }
+}
+
+/// Return the winning highlight style for `[item_start, item_end)`.
+/// Higher `priority` always wins (`Overlay > Bookmark > Pattern`); within the same priority,
+/// the smallest covering range wins (`<=` tie-breaking matches existing nested bookmark behavior).
+#[inline]
+pub fn highlight_style_for_range(item_start: usize, item_end: usize, active_highlights: &[(Range<usize>, HighlightStyle)]) -> Option<HighlightStyle> {
+    let mut best_priority = 0u8;
+    let mut smallest_len = usize::MAX;
+    let mut best: Option<HighlightStyle> = None;
+
+    for &(ref range, style) in active_highlights {
+        if range.start < item_end && range.end > item_start {
+            let len = range.end.saturating_sub(range.start);
+            let wins = match best {
+                None => true,
+                Some(_) if style.priority > best_priority => true,
+                Some(_) if style.priority == best_priority && len <= smallest_len => true,
+                _ => false,
+            };
+            if wins {
+                best_priority = style.priority;
+                smallest_len = len;
+                best = Some(style);
+            }
+        }
+    }
+    best
+}
+
 /// Return the smallest matching highlight for the specified range.
+#[cfg(test)]
 #[inline]
 pub fn highlight_color_for_range(item_start: usize, item_end: usize, active_highlights: &[(Range<usize>, Hsla)]) -> Option<Hsla> {
     let mut smallest_len = usize::MAX;
@@ -154,17 +219,21 @@ impl SearchHighlightColors {
 
 /// Computes the text color for a hex group item using a supplied contrast resolver.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hex_item_text_color_with(
     is_cursor_focused: bool,
     is_selected: bool,
-    hl_color: Option<Hsla>,
+    hl_bg_color: Option<Hsla>,
+    hl_fg_color: Option<Hsla>,
     item_slice: &[u8],
     palette: &ByteCategoryPalette,
     fg_color: Hsla,
     resolve_contrast: impl FnOnce(Hsla, Hsla) -> Hsla,
 ) -> Hsla {
-    if let Some(hl) = hl_color {
-        resolve_contrast(fg_color, hl)
+    if let Some(custom_fg) = hl_fg_color {
+        custom_fg
+    } else if let Some(hl_bg) = hl_bg_color {
+        resolve_contrast(fg_color, hl_bg)
     } else if is_cursor_focused || is_selected {
         fg_color
     } else {
@@ -185,7 +254,7 @@ pub fn hex_item_text_color(
     palette: &ByteCategoryPalette,
     fg_color: Hsla,
 ) -> Hsla {
-    hex_item_text_color_with(is_cursor_focused, is_selected, hl_color, item_slice, palette, fg_color, |fg, bg| {
+    hex_item_text_color_with(is_cursor_focused, is_selected, hl_color, None, item_slice, palette, fg_color, |fg, bg| {
         ensure_contrast(fg, bg, 4.5)
     })
 }
@@ -195,7 +264,8 @@ pub fn hex_item_text_color(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ascii_item_text_color_with(
     in_selected_group: bool,
-    hl_color: Option<Hsla>,
+    hl_bg_color: Option<Hsla>,
+    hl_fg_color: Option<Hsla>,
     byte: u8,
     is_printable: bool,
     palette: &ByteCategoryPalette,
@@ -203,9 +273,11 @@ pub(super) fn ascii_item_text_color_with(
     muted_color: Hsla,
     resolve_contrast: impl FnOnce(Hsla, Hsla) -> Hsla,
 ) -> Hsla {
-    if let Some(hl) = hl_color {
+    if let Some(custom_fg) = hl_fg_color {
+        custom_fg
+    } else if let Some(hl_bg) = hl_bg_color {
         let base = if !is_printable { muted_color } else { fg_color };
-        resolve_contrast(base, hl)
+        resolve_contrast(base, hl_bg)
     } else if in_selected_group {
         if !is_printable { muted_color } else { fg_color }
     } else {
@@ -235,9 +307,17 @@ pub fn ascii_item_text_color(
     fg_color: Hsla,
     muted_color: Hsla,
 ) -> Hsla {
-    ascii_item_text_color_with(in_selected_group, hl_color, byte, is_printable, palette, fg_color, muted_color, |fg, bg| {
-        ensure_contrast(fg, bg, 4.5)
-    })
+    ascii_item_text_color_with(
+        in_selected_group,
+        hl_color,
+        None,
+        byte,
+        is_printable,
+        palette,
+        fg_color,
+        muted_color,
+        |fg, bg| ensure_contrast(fg, bg, 4.5),
+    )
 }
 
 #[inline]

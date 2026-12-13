@@ -28,7 +28,7 @@ pub use layout::{
 #[cfg(test)]
 pub use layout::{hex_grid_width, hex_grid_x};
 pub use paint::{
-    CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, ScrollbarSearchMarksInput, SearchHighlightColors, blend_opaque,
+    CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, HighlightStyle, ScrollbarSearchMarksInput, SearchHighlightColors, blend_opaque,
     calculate_description_indent_level, ensure_contrast,
 };
 pub use types::*;
@@ -75,6 +75,8 @@ pub struct HexView {
     ime_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     highlights_version: u64,
+    pattern_highlights: Arc<Vec<(Range<usize>, paint::HighlightStyle)>>,
+    pattern_highlights_version: u64,
     effective_highlights_cache: std::rc::Rc<std::cell::RefCell<EffectiveHighlightsCache>>,
     scrollbar_highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     scrollbar_highlights_version: u64,
@@ -325,6 +327,8 @@ impl HexView {
             ime_anchor: std::rc::Rc::new(std::cell::Cell::new(None)),
             highlights: Arc::new(Vec::new()),
             highlights_version: 0,
+            pattern_highlights: Arc::new(Vec::new()),
+            pattern_highlights_version: 0,
             effective_highlights_cache,
             scrollbar_highlights: Arc::new(Vec::new()),
             scrollbar_highlights_version: 0,
@@ -1246,6 +1250,16 @@ impl HexView {
         }
         self.highlights = highlights;
         self.highlights_version = self.highlights_version.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn set_pattern_highlights(&mut self, mut highlights: Vec<(Range<usize>, paint::HighlightStyle)>, cx: &mut Context<Self>) {
+        highlights.sort_by_key(|(range, _)| range.start);
+        if self.pattern_highlights.as_ref() == &highlights {
+            return;
+        }
+        self.pattern_highlights = Arc::new(highlights);
+        self.pattern_highlights_version = self.pattern_highlights_version.wrapping_add(1);
         cx.notify();
     }
 

@@ -3,6 +3,7 @@ use crate::core::editor::{Editor, LineMap};
 use crate::core::encoding::Encoding;
 use crate::core::radix::{ByteGroupSize, DisplayRadix, HexCase};
 use crate::ui::color::BookmarkColorExt;
+use crate::ui::views::hex_view::paint::{HIGHLIGHT_PRIORITY_BOOKMARK, HIGHLIGHT_PRIORITY_OVERLAY, HighlightStyle};
 use crate::ui::views::hex_view::types::HexTextSource;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -348,6 +349,7 @@ pub struct RowPaintCaches<'a> {
 pub struct RowRenderCacheKey<'a> {
     pub generation: usize,
     pub layout_version: usize,
+    pub pattern_layout_version: u64,
     pub bytes_per_row: usize,
     pub structure_layout_version: u64,
     pub is_parsing_structure: bool,
@@ -370,6 +372,7 @@ pub struct RowRenderCacheKey<'a> {
 pub struct RowRenderCache {
     generation: usize,
     layout_version: usize,
+    pattern_layout_version: u64,
     bytes_per_row: usize,
     structure_layout_version: u64,
     is_parsing_structure: bool,
@@ -431,6 +434,7 @@ impl RowRenderCache {
         }
         if self.generation != key.generation
             || self.layout_version != key.layout_version
+            || self.pattern_layout_version != key.pattern_layout_version
             || self.bytes_per_row != key.bytes_per_row
             || self.structure_layout_version != key.structure_layout_version
             || self.is_parsing_structure != key.is_parsing_structure
@@ -449,6 +453,7 @@ impl RowRenderCache {
         {
             self.generation = key.generation;
             self.layout_version = key.layout_version;
+            self.pattern_layout_version = key.pattern_layout_version;
             self.bytes_per_row = key.bytes_per_row;
             self.structure_layout_version = key.structure_layout_version;
             self.is_parsing_structure = key.is_parsing_structure;
@@ -527,44 +532,26 @@ impl RowRenderCache {
     }
 }
 
-/// Merges sorted bookmark highlights and overlay highlights (search/diff) by range.
-/// On identical ranges, bookmarks are emitted before overlays so `<=` tie-breaking in
-/// `highlight_color_for_range` lets search/diff overlays stay visible on top of bookmarks.
-fn merge_sorted_highlights(bookmark_items: &[BookmarkItem], highlights: &[(Range<usize>, Hsla)], out: &mut Vec<(Range<usize>, Hsla)>) {
-    if highlights.is_empty() {
-        out.reserve(bookmark_items.len());
-        for b in bookmark_items {
-            out.push((b.range(), b.rgba_color().into()));
-        }
-        return;
+/// Merges sorted pattern highlights, bookmark highlights, and overlay highlights (search/diff)
+/// into a single range-sorted stream carrying explicit layer priority (`Overlay > Bookmark > Pattern`).
+fn merge_sorted_highlights(
+    bookmark_items: &[BookmarkItem],
+    highlights: &[(Range<usize>, Hsla)],
+    pattern_highlights: &[(Range<usize>, HighlightStyle)],
+    out: &mut Vec<(Range<usize>, HighlightStyle)>,
+) {
+    out.reserve(bookmark_items.len() + highlights.len() + pattern_highlights.len());
+    for (pr, ps) in pattern_highlights {
+        out.push((pr.clone(), *ps));
     }
-
-    out.reserve(bookmark_items.len() + highlights.len());
-    let mut b_iter = bookmark_items.iter().peekable();
-    let mut h_iter = highlights.iter().peekable();
-
-    while let (Some(&b), Some((hr, hc))) = (b_iter.peek(), h_iter.peek()) {
-        let br = b.range();
-        if br.start < hr.start {
-            out.push((br, b.rgba_color().into()));
-            b_iter.next();
-        } else if hr.start < br.start {
-            out.push((hr.clone(), *hc));
-            h_iter.next();
-        } else if br.end <= hr.end {
-            out.push((br, b.rgba_color().into()));
-            b_iter.next();
-        } else {
-            out.push((hr.clone(), *hc));
-            h_iter.next();
-        }
+    for b in bookmark_items {
+        out.push((b.range(), HighlightStyle::bg(b.rgba_color().into(), HIGHLIGHT_PRIORITY_BOOKMARK)));
     }
-    for b in b_iter {
-        out.push((b.range(), b.rgba_color().into()));
+    for (hr, hc) in highlights {
+        out.push((hr.clone(), HighlightStyle::bg(*hc, HIGHLIGHT_PRIORITY_OVERLAY)));
     }
-    for (hr, hc) in h_iter {
-        out.push((hr.clone(), *hc));
-    }
+    // Sort by (start, end, priority) so higher-priority styles appear after equal ranges.
+    out.sort_by_key(|(r, s)| (r.start, r.end, s.priority));
 }
 
 /// Caches merged highlight ranges and maintains block-level max-end bounds for fast viewport queries.
@@ -573,33 +560,53 @@ pub struct EffectiveHighlightsCache {
     initialized: bool,
     bookmark_version: u64,
     highlights_version: u64,
-    items: Vec<(Range<usize>, Hsla)>,
+    pattern_highlights_version: u64,
+    items: Vec<(Range<usize>, HighlightStyle)>,
     block_max_end: Vec<usize>,
-    viewport_scratch: Vec<(Range<usize>, Hsla)>,
-    sweep_active_scratch: Vec<(Range<usize>, Hsla)>,
+    viewport_scratch: Vec<(Range<usize>, HighlightStyle)>,
+    sweep_active_scratch: Vec<(Range<usize>, HighlightStyle)>,
 }
 
 impl EffectiveHighlightsCache {
     const BLOCK_SIZE: usize = 64;
 
-    pub fn ensure_updated(&mut self, bookmark_version: u64, bookmark_items: &[BookmarkItem], highlights_version: u64, highlights: &[(Range<usize>, Hsla)]) {
-        if self.initialized && self.bookmark_version == bookmark_version && self.highlights_version == highlights_version {
+    pub fn ensure_updated(
+        &mut self,
+        bookmark_version: u64,
+        bookmark_items: &[BookmarkItem],
+        highlights_version: u64,
+        highlights: &[(Range<usize>, Hsla)],
+        pattern_highlights_version: u64,
+        pattern_highlights: &[(Range<usize>, HighlightStyle)],
+    ) {
+        if self.initialized
+            && self.bookmark_version == bookmark_version
+            && self.highlights_version == highlights_version
+            && self.pattern_highlights_version == pattern_highlights_version
+        {
             return;
         }
         self.initialized = true;
         self.bookmark_version = bookmark_version;
         self.highlights_version = highlights_version;
+        self.pattern_highlights_version = pattern_highlights_version;
         self.items.clear();
         self.block_max_end.clear();
 
-        merge_sorted_highlights(bookmark_items, highlights, &mut self.items);
+        merge_sorted_highlights(bookmark_items, highlights, pattern_highlights, &mut self.items);
         for chunk in self.items.chunks(Self::BLOCK_SIZE) {
             let max_end = chunk.iter().map(|(r, _)| r.end).max().unwrap_or(0);
             self.block_max_end.push(max_end);
         }
     }
 
-    fn collect_viewport_into(items: &[(Range<usize>, Hsla)], block_max_end: &[usize], vp_start: usize, vp_end: usize, out: &mut Vec<(Range<usize>, Hsla)>) {
+    fn collect_viewport_into(
+        items: &[(Range<usize>, HighlightStyle)],
+        block_max_end: &[usize],
+        vp_start: usize,
+        vp_end: usize,
+        out: &mut Vec<(Range<usize>, HighlightStyle)>,
+    ) {
         out.clear();
         if items.is_empty() || vp_end <= vp_start {
             return;
@@ -615,16 +622,16 @@ impl EffectiveHighlightsCache {
             }
             let start = block_idx * Self::BLOCK_SIZE;
             let end = (start + Self::BLOCK_SIZE).min(end_idx);
-            for (range, color) in &items[start..end] {
+            for (range, style) in &items[start..end] {
                 if range.end > vp_start {
-                    out.push((range.clone(), *color));
+                    out.push((range.clone(), *style));
                 }
             }
         }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn collect_viewport(&self, vp_start: usize, vp_end: usize, out: &mut Vec<(Range<usize>, Hsla)>) {
+    pub fn collect_viewport(&self, vp_start: usize, vp_end: usize, out: &mut Vec<(Range<usize>, HighlightStyle)>) {
         Self::collect_viewport_into(&self.items, &self.block_max_end, vp_start, vp_end, out);
     }
 
@@ -642,27 +649,27 @@ impl EffectiveHighlightsCache {
 
 /// Incremental sweep cursor yielding the active highlights for consecutive rows within a viewport.
 pub struct HighlightSweep<'a> {
-    viewport: &'a [(Range<usize>, Hsla)],
+    viewport: &'a [(Range<usize>, HighlightStyle)],
     cursor: usize,
-    active: &'a mut Vec<(Range<usize>, Hsla)>,
+    active: &'a mut Vec<(Range<usize>, HighlightStyle)>,
 }
 
 impl<'a> HighlightSweep<'a> {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn new(viewport: &'a [(Range<usize>, Hsla)], active: &'a mut Vec<(Range<usize>, Hsla)>) -> Self {
+    pub fn new(viewport: &'a [(Range<usize>, HighlightStyle)], active: &'a mut Vec<(Range<usize>, HighlightStyle)>) -> Self {
         active.clear();
         Self { viewport, cursor: 0, active }
     }
 
     #[inline]
-    pub fn advance_to(&mut self, offset: usize, next_offset: usize) -> &[(Range<usize>, Hsla)] {
+    pub fn advance_to(&mut self, offset: usize, next_offset: usize) -> &[(Range<usize>, HighlightStyle)] {
         self.active.retain(|(r, _)| r.end > offset);
-        while let Some((r, c)) = self.viewport.get(self.cursor) {
+        while let Some((r, s)) = self.viewport.get(self.cursor) {
             if r.start >= next_offset {
                 break;
             }
             if r.end > offset {
-                self.active.push((r.clone(), *c));
+                self.active.push((r.clone(), *s));
             }
             self.cursor += 1;
         }
@@ -723,13 +730,22 @@ mod tests {
 
     #[test]
     fn effective_highlights_cache_and_sweep_match_brute_force() {
+        use crate::ui::views::hex_view::paint::{HIGHLIGHT_PRIORITY_BOOKMARK, HIGHLIGHT_PRIORITY_OVERLAY, HighlightStyle, highlight_style_for_range};
+
         let mut bookmarks: Vec<BookmarkItem> = (0..200).map(|i| BookmarkItem::new(i * 32 + 4, 4, BookmarkColor::Orange, "")).collect();
         // Prepend a giant spanning bookmark across the entire range (tests block max-end skip correctness)
         bookmarks.insert(0, BookmarkItem::new(0, 20_000, BookmarkColor::Blue, ""));
         let search_hl: Vec<(std::ops::Range<usize>, Hsla)> = vec![(0..4, hsla(0.2, 0.5, 0.5, 1.0)), (4_000..4_008, hsla(0.5, 0.5, 0.5, 1.0))];
+        let pattern_hl: Vec<(std::ops::Range<usize>, HighlightStyle)> = vec![
+            (
+                3_970..3_974,
+                HighlightStyle::pattern(Some(hsla(0.8, 0.6, 0.5, 0.4)), Some(hsla(0.0, 0.0, 1.0, 1.0))),
+            ),
+            (4_000..4_004, HighlightStyle::pattern(Some(hsla(0.1, 0.6, 0.5, 0.4)), None)),
+        ];
 
         let mut cache = EffectiveHighlightsCache::default();
-        cache.ensure_updated(1, &bookmarks, 1, &search_hl);
+        cache.ensure_updated(1, &bookmarks, 1, &search_hl, 1, &pattern_hl);
 
         let vp_start = 3_968;
         let vp_end = 4_064;
@@ -763,15 +779,35 @@ mod tests {
 
         // Calling again with same versions must preserve cached items without rebuilding
         let ptr_before = cache.items.as_ptr();
-        cache.ensure_updated(1, &[], 1, &[]);
+        cache.ensure_updated(1, &[], 1, &[], 1, &[]);
         assert_eq!(cache.items.as_ptr(), ptr_before);
 
-        // Exact-range overlay highlights stay ordered after equal bookmark items so search highlights win ties.
-        let tied_bookmark = BookmarkItem::new(16, 4, BookmarkColor::Blue, "");
+        // Priority test: Overlay (Search) > Bookmark > Pattern regardless of range lengths
+        let tied_bookmark = BookmarkItem::new(16, 8, BookmarkColor::Blue, "");
         let tied_search_color = hsla(0.5, 0.8, 0.5, 1.0);
+        let pattern_style = HighlightStyle::pattern(Some(hsla(0.9, 0.8, 0.5, 0.4)), Some(hsla(0.0, 0.0, 1.0, 1.0)));
         let mut tied_cache = EffectiveHighlightsCache::default();
-        tied_cache.ensure_updated(2, std::slice::from_ref(&tied_bookmark), 2, &[(16..20, tied_search_color)]);
-        assert_eq!(tied_cache.items, vec![(16..20, tied_bookmark.rgba_color().into()), (16..20, tied_search_color)]);
+        tied_cache.ensure_updated(
+            2,
+            std::slice::from_ref(&tied_bookmark),
+            2,
+            &[(18..22, tied_search_color)],
+            2,
+            &[(16..18, pattern_style), (18..20, pattern_style), (24..26, pattern_style)],
+        );
+
+        // At 16..17: Bookmark (len 8, priority 1) beats shorter Pattern (len 2, priority 0)
+        assert_eq!(
+            highlight_style_for_range(16, 17, &tied_cache.items),
+            Some(HighlightStyle::bg(tied_bookmark.rgba_color().into(), HIGHLIGHT_PRIORITY_BOOKMARK))
+        );
+        // At 18..19: Overlay Search (priority 2) beats both Bookmark and Pattern
+        assert_eq!(
+            highlight_style_for_range(18, 19, &tied_cache.items),
+            Some(HighlightStyle::bg(tied_search_color, HIGHLIGHT_PRIORITY_OVERLAY))
+        );
+        // At 24..25: Pattern applies cleanly where neither bookmark nor overlay covers
+        assert_eq!(highlight_style_for_range(24, 25, &tied_cache.items), Some(pattern_style));
     }
 
     #[test]

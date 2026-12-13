@@ -817,6 +817,7 @@ fn check_row_render_cache() {
     let base_key = RowRenderCacheKey {
         generation: 1,
         layout_version: 1,
+        pattern_layout_version: 0,
         bytes_per_row: 16,
         structure_layout_version: 0,
         is_parsing_structure: false,
@@ -926,6 +927,7 @@ fn check_bytes_per_row_lifecycle() {
     let make_key = |bpr: usize| RowRenderCacheKey {
         generation: 1,
         layout_version: 1,
+        pattern_layout_version: 0,
         bytes_per_row: bpr,
         structure_layout_version: 0,
         is_parsing_structure: false,
@@ -1358,6 +1360,7 @@ fn test_row_render_cache_invalidates_on_in_place_struct_collapse_toggle() {
         cache.validate(RowRenderCacheKey {
             generation: doc.history.state_id(),
             layout_version: doc.layout_version(),
+            pattern_layout_version: editor.pattern_state.layout_version(),
             bytes_per_row: editor.line_starts().bytes_per_row(),
             structure_layout_version: editor.structure.layout_version(),
             is_parsing_structure: editor.structure.is_parse_in_progress(),

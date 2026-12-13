@@ -1288,6 +1288,8 @@ impl Render for HexView {
                 let low_nibble_offset = self.input.low_nibble_offset();
                 let highlights = self.highlights.clone();
                 let highlights_version = self.highlights_version;
+                let pattern_highlights = self.pattern_highlights.clone();
+                let pattern_highlights_version = self.pattern_highlights_version;
                 let effective_highlights_cache = self.effective_highlights_cache.clone();
                 let scrollbar_highlights = self.scrollbar_highlights.clone();
                 let scrollbar_highlights_version = self.scrollbar_highlights_version;
@@ -1365,6 +1367,7 @@ impl Render for HexView {
                             parse_result,
                             collapsed_structs,
                             structure_layout_version,
+                            pattern_layout_version,
                             is_parsing_structure,
                             bookmark_items,
                             bookmark_version,
@@ -1388,6 +1391,7 @@ impl Render for HexView {
                                 },
                                 editor.structure.collapsed_struct_ids.clone(),
                                 editor.structure.layout_version(),
+                                editor.pattern_state.layout_version(),
                                 editor.structure.is_parse_in_progress(),
                                 editor.bookmarks().snapshot_arc(),
                                 editor.bookmarks().version(),
@@ -1415,7 +1419,14 @@ impl Render for HexView {
                             total_size
                         };
                         let mut hl_cache = effective_highlights_cache.borrow_mut();
-                        hl_cache.ensure_updated(bookmark_version, &bookmark_items, highlights_version, &highlights);
+                        hl_cache.ensure_updated(
+                            bookmark_version,
+                            &bookmark_items,
+                            highlights_version,
+                            &highlights,
+                            pattern_highlights_version,
+                            &pattern_highlights,
+                        );
                         let mut hl_sweep = hl_cache.viewport_sweep(vp_start, vp_end);
                         let category_palette = custom_category_palette.unwrap_or_else(|| {
                             let colors = *cx.global::<ByteCategoryColors>();
@@ -1463,6 +1474,7 @@ impl Render for HexView {
                         cache_borrow.validate(RowRenderCacheKey {
                             generation: doc.history.state_id(),
                             layout_version: doc.layout_version(),
+                            pattern_layout_version,
                             bytes_per_row: line_starts.bytes_per_row(),
                             structure_layout_version,
                             is_parsing_structure,
