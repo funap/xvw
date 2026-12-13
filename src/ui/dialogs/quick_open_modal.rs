@@ -1,3 +1,5 @@
+use std::collections::{HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -41,29 +43,48 @@ const IGNORED_DIR_NAMES: &[&str] = &[
 ];
 
 /// Maximum directory depth for workspace file collection.
-const MAX_DIRECTORY_DEPTH: usize = 6;
+const MAX_DIRECTORY_DEPTH: usize = 16;
 
-/// Walks the workspace directory recursively up to `max_files`, ignoring VCS, common bulky directories,
+/// Default maximum number of workspace files scanned for Quick Open.
+pub const MAX_WORKSPACE_FILES: usize = 10_000;
+
+/// Walks the workspace directory breadth-first up to `max_files`, ignoring VCS, common bulky directories,
 /// and gitignored files. Returns a vector of `(absolute_path, relative_path, file_name)`.
 pub fn collect_workspace_files(root: &Path, max_files: usize) -> Vec<(PathBuf, String, String)> {
     let mut results = Vec::new();
-    let ignorer = Ignorer::new(&root.to_string_lossy());
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    if max_files == 0 {
+        return results;
+    }
 
-    while let Some((dir, depth)) = stack.pop() {
+    let ignorer = Ignorer::new(&root.to_string_lossy());
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0usize)]);
+    let mut visited_dirs = HashSet::new();
+    visited_dirs.insert(root.canonicalize().unwrap_or_else(|_| root.to_path_buf()));
+
+    while let Some((dir, depth)) = queue.pop_front() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(_) => continue,
         };
 
-        let mut subdirs = Vec::new();
-        for entry in entries.flatten() {
+        let mut dir_entries: Vec<_> = entries.flatten().collect();
+        dir_entries.sort_by_key(|entry| entry.file_name());
+
+        for entry in dir_entries {
             let file_type = match entry.file_type() {
                 Ok(ft) => ft,
                 Err(_) => continue,
             };
-            let is_dir = file_type.is_dir();
-            let is_file = file_type.is_file();
+
+            let path = entry.path();
+            let (is_dir, is_file) = if file_type.is_symlink() {
+                match std::fs::metadata(&path) {
+                    Ok(meta) => (meta.is_dir(), meta.is_file()),
+                    Err(_) => continue,
+                }
+            } else {
+                (file_type.is_dir(), file_type.is_file())
+            };
             if !is_dir && !is_file {
                 continue;
             }
@@ -87,7 +108,6 @@ pub fn collect_workspace_files(root: &Path, max_files: usize) -> Vec<(PathBuf, S
                 continue;
             }
 
-            let path = entry.path();
             let relative_path = path.strip_prefix(root).unwrap_or(&path);
             let rel_str = relative_path.to_string_lossy();
 
@@ -97,7 +117,10 @@ pub fn collect_workspace_files(root: &Path, max_files: usize) -> Vec<(PathBuf, S
 
             if is_dir {
                 if depth < MAX_DIRECTORY_DEPTH {
-                    subdirs.push((path, depth + 1));
+                    let canonical_dir = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    if visited_dirs.insert(canonical_dir) {
+                        queue.push_back((path, depth + 1));
+                    }
                 }
             } else {
                 let relative_path_str = rel_str.into_owned();
@@ -107,12 +130,60 @@ pub fn collect_workspace_files(root: &Path, max_files: usize) -> Vec<(PathBuf, S
                 }
             }
         }
-        for sub in subdirs.into_iter().rev() {
-            stack.push(sub);
-        }
     }
 
     results
+}
+
+/// Returns the parent directory portion of a path string (without trailing separator,
+/// except `"/"` for root), or an empty string for root-level file names.
+pub fn parent_dir_of_path(path: &str) -> &str {
+    match path.rfind(['/', '\\']) {
+        Some(0) => &path[..1],
+        Some(idx) => &path[..idx],
+        None => "",
+    }
+}
+
+/// Computes the folder description shown next to a recent file in Quick Open.
+///
+/// For files inside `workspace_root`, returns the parent directory relative to the workspace
+/// (or empty string if at the workspace root). For files outside the workspace, returns the
+/// file's parent directory path.
+pub fn recent_file_detail(path: &Path, canonical_path: &Path, workspace_root: Option<&Path>, canonical_root: Option<&Path>) -> String {
+    if let Some(root) = workspace_root
+        && let Some(rel) = path
+            .strip_prefix(root)
+            .ok()
+            .or_else(|| canonical_root.and_then(|cr| canonical_path.strip_prefix(cr).ok()))
+    {
+        return rel.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    }
+
+    path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Converts scanned workspace files into [`QuickOpenCandidate::WorkspaceFile`] entries,
+/// omitting only exact files already present in `seen_recent` while preserving distinct
+/// files that share the same filename in different folders.
+pub fn deduplicate_workspace_files(files: Vec<(PathBuf, String, String)>, seen_recent: &HashSet<PathBuf>) -> Vec<QuickOpenCandidate> {
+    let seen_file_names: HashSet<OsString> = seen_recent.iter().filter_map(|p| p.file_name().map(OsString::from)).collect();
+
+    let mut ws_candidates = Vec::with_capacity(files.len());
+    for (path, rel_path, file_name) in files {
+        if seen_recent.contains(&path) {
+            continue;
+        }
+        if seen_file_names.contains(OsStr::new(&file_name)) && path.canonicalize().ok().is_some_and(|canonical| seen_recent.contains(&canonical)) {
+            continue;
+        }
+        ws_candidates.push(QuickOpenCandidate::WorkspaceFile {
+            path,
+            file_name,
+            relative_path: rel_path,
+        });
+    }
+    ws_candidates
 }
 
 /// Input candidate for Quick Open.
@@ -769,9 +840,13 @@ impl Render for QuickOpenModal {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{QuickOpenCandidate, QuickOpenItem, collect_workspace_files, filter_items, filter_items_from_scratches, format_relative_time};
+    use super::{
+        QuickOpenCandidate, QuickOpenItem, collect_workspace_files, deduplicate_workspace_files, filter_items, filter_items_from_scratches,
+        format_relative_time, parent_dir_of_path, recent_file_detail,
+    };
     use crate::core::format::FileFormat;
     use crate::service::scratch_service::ScratchEntry;
+    use std::collections::HashSet;
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
@@ -962,5 +1037,100 @@ pub(crate) mod tests {
         assert!(!names.contains(&"config".to_string()));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_collect_workspace_files_preserves_same_name_across_folders_and_depth() {
+        let temp_dir = std::env::temp_dir().join(format!("xvw_test_quick_open_dup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let deep_dir = temp_dir.join("a/b/c/d/e/f/g/h");
+        std::fs::create_dir_all(temp_dir.join("dir_a")).unwrap();
+        std::fs::create_dir_all(temp_dir.join("dir_b")).unwrap();
+        std::fs::create_dir_all(&deep_dir).unwrap();
+
+        std::fs::write(temp_dir.join("dir_a/config.bin"), "a").unwrap();
+        std::fs::write(temp_dir.join("dir_b/config.bin"), "b").unwrap();
+        std::fs::write(deep_dir.join("config.bin"), "deep").unwrap();
+
+        let files = collect_workspace_files(&temp_dir, 100);
+        let rel_paths: Vec<String> = files.into_iter().map(|(_, rel, _)| rel.replace('\\', "/")).collect();
+        assert_eq!(rel_paths.len(), 3);
+        assert!(rel_paths.contains(&"dir_a/config.bin".to_string()));
+        assert!(rel_paths.contains(&"dir_b/config.bin".to_string()));
+        assert!(rel_paths.contains(&"a/b/c/d/e/f/g/h/config.bin".to_string()));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_collect_workspace_files_bfs_reaches_sibling_folders_before_deep_subtree() {
+        let temp_dir = std::env::temp_dir().join(format!("xvw_test_quick_open_bfs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(temp_dir.join("a_folder/nested/deeper")).unwrap();
+        std::fs::create_dir_all(temp_dir.join("z_folder")).unwrap();
+
+        std::fs::write(temp_dir.join("a_folder/shared.bin"), "a").unwrap();
+        for i in 0..5 {
+            std::fs::write(temp_dir.join(format!("a_folder/nested/deeper/deep_{i}.bin")), "d").unwrap();
+        }
+        std::fs::write(temp_dir.join("z_folder/shared.bin"), "z").unwrap();
+
+        // With BFS and max_files = 2, both shallow sibling files are found before deeper files.
+        let files = collect_workspace_files(&temp_dir, 2);
+        let rel_paths: Vec<String> = files.into_iter().map(|(_, rel, _)| rel.replace('\\', "/")).collect();
+        assert_eq!(rel_paths, vec!["a_folder/shared.bin".to_string(), "z_folder/shared.bin".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_deduplicate_workspace_files_keeps_same_name_in_different_folders() {
+        let temp_dir = std::env::temp_dir().join(format!("xvw_test_quick_open_dedup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(temp_dir.join("dir_a")).unwrap();
+        std::fs::create_dir_all(temp_dir.join("dir_b")).unwrap();
+
+        let file_a = temp_dir.join("dir_a/data.bin");
+        let file_b = temp_dir.join("dir_b/data.bin");
+        std::fs::write(&file_a, "a").unwrap();
+        std::fs::write(&file_b, "b").unwrap();
+
+        let canonical_a = file_a.canonicalize().unwrap();
+        let mut seen_recent = HashSet::new();
+        seen_recent.insert(canonical_a);
+
+        let files = collect_workspace_files(&temp_dir, 100);
+        let ws_candidates = deduplicate_workspace_files(files, &seen_recent);
+        assert_eq!(ws_candidates.len(), 1);
+        match &ws_candidates[0] {
+            QuickOpenCandidate::WorkspaceFile { file_name, relative_path, .. } => {
+                assert_eq!(file_name, "data.bin");
+                assert_eq!(relative_path.replace('\\', "/"), "dir_b/data.bin");
+            }
+            _ => panic!("expected workspace file"),
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parent_dir_of_path_and_recent_file_detail() {
+        assert_eq!(parent_dir_of_path("main.rs"), "");
+        assert_eq!(parent_dir_of_path("src/ui/dialogs/quick_open_modal.rs"), "src/ui/dialogs");
+        assert_eq!(parent_dir_of_path(r"src\ui\mod.rs"), r"src\ui");
+        assert_eq!(parent_dir_of_path("/hosts"), "/");
+
+        let root = PathBuf::from("/workspace");
+        let nested = PathBuf::from("/workspace/src/ui/mod.rs");
+        let at_root = PathBuf::from("/workspace/Cargo.toml");
+        let outside = PathBuf::from("/other/dir/sample.bin");
+
+        assert_eq!(recent_file_detail(&nested, &nested, Some(&root), Some(&root)).replace('\\', "/"), "src/ui");
+        assert_eq!(recent_file_detail(&at_root, &at_root, Some(&root), Some(&root)), "");
+        assert_eq!(
+            recent_file_detail(&outside, &outside, Some(&root), Some(&root)).replace('\\', "/"),
+            "/other/dir"
+        );
+        assert_eq!(recent_file_detail(&outside, &outside, None, None).replace('\\', "/"), "/other/dir");
     }
 }
