@@ -6,14 +6,14 @@ use super::row_cache::*;
 use super::types::*;
 
 use crate::actions::{
-    AddCustomBreak, BookmarkBlue, BookmarkCyan, BookmarkGreen, BookmarkOrange, BookmarkPink, BookmarkPurple, BookmarkRed, BookmarkYellow, ClearAllBookmarks,
-    ClearAllCustomBreaks, ClearBookmark, ClearStructureDefinition, Copy, CopyAsBase64, CopyAsBinary, CopyAsCppArray, CopyAsEscapedString, CopyAsHexDump,
-    CopyAsHexSpaces, CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, DecompressSelection, ExportBookmarks, FillSelection,
-    HideAllBookmarks, ImportBookmarks, JoinLine, LoadStructureDefinition, Paste, Redo, RemoveCustomBreaksInRange, SelectAll as AppSelectAll, ShowAllBookmarks,
-    ShowBookmarksTab, ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan, ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange, ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple,
-    ShowOnlyBookmarkRed, ShowOnlyBookmarkYellow, ShowStructureTab, ToggleBookmarkBlue, ToggleBookmarkCyan, ToggleBookmarkGreen, ToggleBookmarkOrange,
-    ToggleBookmarkPink, ToggleBookmarkPurple, ToggleBookmarkRed, ToggleBookmarkYellow, ToggleHideUnbookmarked, ToggleInlineStructureView, ToggleSearch, Undo,
-    UnfoldBookmarkAtCursor,
+    AddCustomBreak, AddSelectionToPatterns, BookmarkBlue, BookmarkCyan, BookmarkGreen, BookmarkOrange, BookmarkPink, BookmarkPurple, BookmarkRed,
+    BookmarkYellow, ClearAllBookmarks, ClearAllCustomBreaks, ClearBookmark, ClearStructureDefinition, Copy, CopyAsBase64, CopyAsBinary, CopyAsCppArray,
+    CopyAsEscapedString, CopyAsHexDump, CopyAsHexSpaces, CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, DecompressSelection,
+    ExportBookmarks, FillSelection, HideAllBookmarks, ImportBookmarks, JoinLine, LoadStructureDefinition, Paste, Redo, RemoveCustomBreaksInRange,
+    SelectAll as AppSelectAll, ShowAllBookmarks, ShowBookmarksTab, ShowOnlyBookmarkBlue, ShowOnlyBookmarkCyan, ShowOnlyBookmarkGreen, ShowOnlyBookmarkOrange,
+    ShowOnlyBookmarkPink, ShowOnlyBookmarkPurple, ShowOnlyBookmarkRed, ShowOnlyBookmarkYellow, ShowStructureTab, ToggleBookmarkBlue, ToggleBookmarkCyan,
+    ToggleBookmarkGreen, ToggleBookmarkOrange, ToggleBookmarkPink, ToggleBookmarkPurple, ToggleBookmarkRed, ToggleBookmarkYellow, ToggleHideUnbookmarked,
+    ToggleInlineStructureView, ToggleSearch, Undo, UnfoldBookmarkAtCursor,
 };
 use crate::app_state::InsertModeState;
 use crate::core::compression::CompressionAlgorithm;
@@ -1761,6 +1761,13 @@ impl Render for HexView {
                             )
                         })
                         .separator()
+                        .menu_with_icon_and_disabled(
+                            t!("view.hex.menu_add_selection_to_patterns").into_owned(),
+                            IconName::Highlighter,
+                            Box::new(AddSelectionToPatterns),
+                            state.add_selection_to_patterns_disabled(),
+                        )
+                        .separator()
                         .submenu(t!("menu.edit.bookmark").into_owned(), window, cx, move |menu, _window, _cx| {
                             let add_disabled = state.add_bookmark_disabled();
                             let clear_disabled = state.clear_bookmark_disabled();
@@ -1986,6 +1993,10 @@ impl HexContextMenuState {
         self.is_diff_pane || !self.has_non_empty_doc
     }
 
+    const fn add_selection_to_patterns_disabled(&self) -> bool {
+        self.is_diff_pane || !self.has_selection
+    }
+
     const fn add_bookmark_disabled(&self) -> bool {
         !self.has_non_empty_doc
     }
@@ -2098,6 +2109,7 @@ mod context_menu_tests {
         assert!(diff_state.import_bookmarks_disabled());
         assert!(diff_state.structure_action_disabled());
         assert!(diff_state.clear_structure_disabled());
+        assert!(diff_state.add_selection_to_patterns_disabled());
         assert!(!diff_state.inline_structure_checked());
     }
 
@@ -2109,6 +2121,7 @@ mod context_menu_tests {
         };
 
         assert!(empty.decompress_selection_disabled());
+        assert!(empty.add_selection_to_patterns_disabled());
         assert!(!empty.send_offset_to_scratchpad_disabled());
         assert!(empty.send_bytes_to_scratchpad_disabled());
         assert!(empty.add_bookmark_disabled());

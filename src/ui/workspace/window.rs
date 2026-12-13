@@ -21,6 +21,7 @@ pub(super) fn resolve_cli_panel(panel_name: &str) -> Option<(LeftPanelTab, Optio
         "map" | "visual_map" => Some((LeftPanelTab::Map, None)),
         "checksum" => Some((LeftPanelTab::Checksum, None)),
         "bookmarks" => Some((LeftPanelTab::Bookmarks, None)),
+        "patterns" | "pattern" => Some((LeftPanelTab::Patterns, None)),
         _ => None,
     }
 }
@@ -397,6 +398,26 @@ pub fn init(cx: &mut App) {
     cx.on_action::<ShowBookmarksTab>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_show_bookmarks_tab(&ShowBookmarksTab, window, cx);
+        });
+    });
+    cx.on_action::<ShowPatternsTab>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_show_patterns_tab(&ShowPatternsTab, window, cx);
+        });
+    });
+    cx.on_action::<AddSelectionToPatterns>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_add_selection_to_patterns(&AddSelectionToPatterns, window, cx);
+        });
+    });
+    cx.on_action::<ExportPatterns>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_export_patterns(&ExportPatterns, window, cx);
+        });
+    });
+    cx.on_action::<ImportPatterns>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_import_patterns(&ImportPatterns, window, cx);
         });
     });
     cx.on_action::<crate::actions::LoadStructureDefinitionFromHistory>(|action, cx| {

@@ -6,6 +6,7 @@ use crate::ui::panels::checksum_panel::{ChecksumPanel, ChecksumPanelEvent};
 use crate::ui::panels::compression_panel::{CompressionPanel, CompressionPanelEvent};
 use crate::ui::panels::data_inspector_panel::DataInspectorPanel;
 use crate::ui::panels::file_tree_panel::{FileTreePanel, FileTreePanelEvent};
+use crate::ui::panels::pattern_panel::PatternPanel;
 use crate::ui::panels::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::ui::panels::strings_panel::{StringsPanel, StringsPanelEvent};
 use crate::ui::panels::struct_tree_panel::StructTreePanel;
@@ -23,6 +24,7 @@ pub enum LeftPanelTab {
     Map,
     Checksum,
     Bookmarks,
+    Patterns,
 }
 
 pub struct LeftPanel {
@@ -35,6 +37,7 @@ pub struct LeftPanel {
     pub visual_map: Entity<VisualMapPanel>,
     pub checksum_panel: Entity<ChecksumPanel>,
     pub bookmark_panel: Entity<BookmarkPanel>,
+    pub pattern_panel: Entity<PatternPanel>,
     pub active_tab: LeftPanelTab,
     is_panel_visible: bool,
 }
@@ -56,6 +59,7 @@ impl LeftPanel {
         let visual_map = cx.new(|cx| VisualMapPanel::new(None, cx));
         let checksum_panel = cx.new(|cx| ChecksumPanel::new(None, window, cx));
         let bookmark_panel = cx.new(|cx| BookmarkPanel::new(None, window, cx));
+        let pattern_panel = cx.new(|cx| PatternPanel::new(None, window, cx));
 
         cx.subscribe(&file_tree, |_, _, event: &FileTreePanelEvent, cx| match event {
             FileTreePanelEvent::OpenFile { path, format, record_recent } => cx.emit(FileTreePanelEvent::OpenFile {
@@ -101,6 +105,7 @@ impl LeftPanel {
             visual_map,
             checksum_panel,
             bookmark_panel,
+            pattern_panel,
             active_tab: LeftPanelTab::Files,
             is_panel_visible: true,
         };
@@ -131,6 +136,9 @@ impl LeftPanel {
             panel.set_editor(editor.clone(), cx);
         });
         self.bookmark_panel.update(cx, |panel, cx| {
+            panel.set_editor(editor.clone(), cx);
+        });
+        self.pattern_panel.update(cx, |panel, cx| {
             panel.set_editor(editor, cx);
         });
     }
@@ -178,6 +186,9 @@ impl LeftPanel {
         self.bookmark_panel.update(cx, |panel, cx| {
             panel.set_panel_active(visible && active_tab == LeftPanelTab::Bookmarks, cx);
         });
+        self.pattern_panel.update(cx, |panel, cx| {
+            panel.set_panel_active(visible && active_tab == LeftPanelTab::Patterns, cx);
+        });
     }
 
     pub fn set_tab(&mut self, tab: LeftPanelTab, cx: &mut Context<Self>) {
@@ -206,6 +217,7 @@ impl Render for LeftPanel {
                 LeftPanelTab::Map => self.visual_map.clone().into_any_element(),
                 LeftPanelTab::Checksum => self.checksum_panel.clone().into_any_element(),
                 LeftPanelTab::Bookmarks => self.bookmark_panel.clone().into_any_element(),
+                LeftPanelTab::Patterns => self.pattern_panel.clone().into_any_element(),
             })
     }
 }
@@ -222,6 +234,7 @@ impl Focusable for LeftPanel {
             LeftPanelTab::Map => self.visual_map.read(cx).focus_handle(cx),
             LeftPanelTab::Checksum => self.checksum_panel.read(cx).focus_handle(cx),
             LeftPanelTab::Bookmarks => self.bookmark_panel.read(cx).focus_handle(cx),
+            LeftPanelTab::Patterns => self.pattern_panel.read(cx).focus_handle(cx),
         }
     }
 }

@@ -1591,6 +1591,34 @@ impl Workspace {
         self.select_activity(Activity::Bookmarks, window, cx);
     }
 
+    pub(crate) fn on_action_show_patterns_tab(&mut self, _: &ShowPatternsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_activity(Activity::Patterns, window, cx);
+    }
+
+    pub(crate) fn on_action_add_selection_to_patterns(&mut self, _: &AddSelectionToPatterns, window: &mut Window, cx: &mut Context<Self>) {
+        let selected_bytes: Option<Vec<u8>> = self.active_editor(cx).and_then(|editor| {
+            let ed = editor.read(cx);
+            let range = ed.selection_range()?;
+            if range.is_empty() {
+                return None;
+            }
+            let doc = ed.document.read().ok()?;
+            let len = range.len().min(crate::ui::panels::pattern_panel::model::MAX_SELECTION_PATTERN_BYTES);
+            Some(doc.buffer.get_range(range.start, len).to_vec())
+        });
+        let Some(bytes) = selected_bytes else {
+            return;
+        };
+        if bytes.is_empty() {
+            return;
+        }
+        self.select_activity(Activity::Patterns, window, cx);
+        let pattern_panel = self.left_panel.read(cx).pattern_panel.clone();
+        pattern_panel.update(cx, |panel, cx| {
+            panel.start_new_pattern_from_bytes(&bytes, window, cx);
+        });
+    }
+
     pub(crate) fn activity_to_tab(activity: Activity) -> LeftPanelTab {
         match activity {
             Activity::Files => LeftPanelTab::Files,
@@ -1602,6 +1630,7 @@ impl Workspace {
             Activity::Map => LeftPanelTab::Map,
             Activity::Checksum => LeftPanelTab::Checksum,
             Activity::Bookmarks => LeftPanelTab::Bookmarks,
+            Activity::Patterns => LeftPanelTab::Patterns,
         }
     }
 

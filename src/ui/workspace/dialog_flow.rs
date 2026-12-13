@@ -426,6 +426,88 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn on_action_export_patterns(&mut self, _: &ExportPatterns, window: &mut Window, cx: &mut Context<Self>) {
+        let parent_dir = self
+            .active_editor(cx)
+            .and_then(|ed| {
+                ed.read(cx)
+                    .document
+                    .read()
+                    .ok()
+                    .and_then(|d| d.path().parent().filter(|p| p.exists()).map(|p| p.to_path_buf()))
+            })
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+
+        let prompt_path = cx.prompt_for_new_path(&parent_dir, Some("patterns.toml"));
+        cx.spawn_in(window, async move |_, window| {
+            if let Some(mut path) = prompt_path.await.ok().and_then(|r| r.ok()).flatten() {
+                if path.extension().is_none() {
+                    path.set_extension("toml");
+                }
+                window
+                    .update(|window, cx| {
+                        let collection = cx
+                            .try_global::<crate::service::PatternRegistry>()
+                            .map(|reg| reg.collection.clone())
+                            .unwrap_or_default();
+                        let count = collection.total_rules();
+                        match crate::service::PatternService::export_to_file(&path, &collection) {
+                            Ok(()) => {
+                                window.push_notification(
+                                    notification::info(rust_i18n::t!("workspace.notify_exported_patterns", count = count).into_owned()),
+                                    cx,
+                                );
+                            }
+                            Err(e) => {
+                                let detail = crate::ui::i18n::errors::format_pattern_service_error(&e);
+                                eprintln!("Failed to export patterns: {detail}");
+                                window.push_notification(
+                                    notification::error(rust_i18n::t!("workspace.notify_failed_export_patterns", detail = detail).into_owned()),
+                                    cx,
+                                );
+                            }
+                        }
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn on_action_import_patterns(&mut self, _: &ImportPatterns, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt_path = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(rust_i18n::t!("workspace.prompt_select_patterns_import").into_owned().into()),
+        });
+
+        cx.spawn_in(window, async move |_, window| {
+            if let Some(path) = prompt_path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut v| v.pop()) {
+                window
+                    .update(|window, cx| match crate::service::PatternService::import_from_file(&path) {
+                        Ok(imported) => {
+                            let count = crate::service::PatternRegistry::mutate(cx, |col| col.merge_imported(imported));
+                            window.push_notification(
+                                notification::info(rust_i18n::t!("workspace.notify_imported_patterns", count = count).into_owned()),
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            let detail = crate::ui::i18n::errors::format_pattern_service_error(&e);
+                            eprintln!("Failed to import patterns: {detail}");
+                            window.push_notification(
+                                notification::error(rust_i18n::t!("workspace.notify_failed_import_patterns", detail = detail).into_owned()),
+                                cx,
+                            );
+                        }
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn import_file_from_path(
         &mut self,
         path: PathBuf,
