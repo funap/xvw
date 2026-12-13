@@ -776,7 +776,7 @@ impl Render for CompressionPanel {
 
         let scan_button = if self.is_scanning {
             Button::new("cancel-compression-scan")
-                .label(t!("panel.common.cancel_search").into_owned())
+                .label(t!("panel.common.cancel_scan").into_owned())
                 .danger()
                 .with_size(Size::Small)
                 .w_full()
@@ -786,7 +786,7 @@ impl Render for CompressionPanel {
                 }))
         } else {
             Button::new("search-compression")
-                .label(t!("panel.compression.search_btn").into_owned())
+                .label(t!("panel.common.scan_btn").into_owned())
                 .icon(IconName::Search)
                 .primary()
                 .with_size(Size::Small)
@@ -831,7 +831,7 @@ impl Render for CompressionPanel {
             .into_any_element()
         } else if self.is_scanning {
             let cancel_btn = Button::new("empty-cancel-compression-scan")
-                .label(t!("panel.common.cancel_search").into_owned())
+                .label(t!("panel.common.cancel_scan").into_owned())
                 .ghost()
                 .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {

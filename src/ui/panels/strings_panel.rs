@@ -12,7 +12,7 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::theme::Theme;
-use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -941,9 +941,10 @@ impl Render for StringsPanel {
 
         let scan_button = if self.is_scanning {
             Button::new("cancel-strings-scan")
-                .label(t!("common.cancel").into_owned())
+                .label(t!("panel.common.cancel_scan").into_owned())
                 .danger()
                 .with_size(Size::Small)
+                .w_full()
                 .tooltip(t!("panel.strings.cancel_tooltip").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.invalidate_scan();
@@ -952,25 +953,27 @@ impl Render for StringsPanel {
                 }))
         } else {
             Button::new("scan-strings")
-                .label(t!("panel.strings.scan_btn").into_owned())
+                .label(t!("panel.common.scan_btn").into_owned())
+                .icon(IconName::Search)
                 .primary()
                 .with_size(Size::Small)
+                .w_full()
                 .disabled(!has_editor || !minimum_length_is_valid)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.trigger_scan(cx);
                 }))
         };
 
-        let scan_controls = h_flex()
-            .p_2()
-            .gap_2()
+        let min_chars_row = h_flex()
+            .w_full()
             .flex_wrap()
-            .border_b_1()
-            .border_color(theme.border)
+            .justify_between()
             .items_center()
+            .gap_2()
             .child(
                 div()
                     .text_xs()
+                    .font_medium()
                     .text_color(theme.muted_foreground)
                     .whitespace_nowrap()
                     .child(t!("panel.strings.min_chars").into_owned()),
@@ -981,8 +984,15 @@ impl Render for StringsPanel {
                         .with_size(Size::Small)
                         .disabled(!has_editor || self.is_scanning),
                 ),
-            )
-            .child(scan_button);
+            );
+
+        let scan_controls = v_flex()
+            .p_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(min_chars_row)
+            .child(div().w_full().min_w_0().child(scan_button));
 
         let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
             div()
@@ -1018,7 +1028,7 @@ impl Render for StringsPanel {
             .into_any_element()
         } else if self.is_scanning {
             let cancel_btn = Button::new("empty-cancel-strings-scan")
-                .label(t!("panel.strings.cancel_scan").into_owned())
+                .label(t!("panel.common.cancel_scan").into_owned())
                 .ghost()
                 .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
