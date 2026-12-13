@@ -21,6 +21,7 @@ pub mod radix;
 // Search, navigation & annotations
 pub mod bookmark;
 pub mod fuzzy_matcher;
+pub mod fuzzy_scorer;
 pub mod goto;
 pub mod offset_link;
 pub mod recent_history;

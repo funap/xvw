@@ -1501,12 +1501,15 @@ impl Workspace {
 
         self.active_palette = None;
 
-        use crate::ui::dialogs::quick_open_modal::{QuickOpenCandidate, QuickOpenEvent, QuickOpenModal, collect_workspace_files};
+        use crate::ui::dialogs::quick_open_modal::{
+            MAX_WORKSPACE_FILES, QuickOpenCandidate, QuickOpenEvent, QuickOpenModal, collect_workspace_files, deduplicate_workspace_files, recent_file_detail,
+        };
 
         let mut candidates = Vec::new();
         let mut seen_paths = std::collections::HashSet::new();
 
         let workspace_root = self.left_panel.read(cx).file_tree.read(cx).root_path().cloned();
+        let canonical_root = workspace_root.as_deref().and_then(|root| root.canonicalize().ok());
 
         // 1. Recent Files
         for entry in self.recent_file_history.entries() {
@@ -1525,15 +1528,7 @@ impl Workspace {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.to_string_lossy().to_string());
 
-            let detail = if let Some(ref root) = workspace_root {
-                if let Ok(rel) = path.strip_prefix(root) {
-                    rel.to_string_lossy().to_string()
-                } else {
-                    path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
-                }
-            } else {
-                path.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
-            };
+            let detail = recent_file_detail(path, &canonical, workspace_root.as_deref(), canonical_root.as_deref());
 
             candidates.push(QuickOpenCandidate::RecentFile {
                 path: path.clone(),
@@ -1586,20 +1581,12 @@ impl Workspace {
             let modal_weak = modal.downgrade();
             let seen_recent = seen_paths;
             cx.spawn_in(window, async move |_, window| {
-                let files = tokio::task::spawn_blocking(move || collect_workspace_files(&root, 3000))
-                    .await
-                    .unwrap_or_default();
-
-                let mut ws_candidates = Vec::with_capacity(files.len());
-                for (path, rel_path, file_name) in files {
-                    if !seen_recent.contains(&path) {
-                        ws_candidates.push(QuickOpenCandidate::WorkspaceFile {
-                            path,
-                            file_name,
-                            relative_path: rel_path,
-                        });
-                    }
-                }
+                let ws_candidates = tokio::task::spawn_blocking(move || {
+                    let files = collect_workspace_files(&root, MAX_WORKSPACE_FILES);
+                    deduplicate_workspace_files(files, &seen_recent)
+                })
+                .await
+                .unwrap_or_default();
 
                 let _ = window.update(|_, cx| {
                     if let Some(modal) = modal_weak.upgrade() {
