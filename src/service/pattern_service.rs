@@ -66,19 +66,10 @@ impl From<PatternCodecError> for PatternServiceError {
 }
 
 /// Application-wide reactive registry holding the persisted `PatternCollection` and its revision.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PatternRegistry {
     pub collection: PatternCollection,
     pub revision: u64,
-}
-
-impl Default for PatternRegistry {
-    fn default() -> Self {
-        Self {
-            collection: PatternCollection::default(),
-            revision: 0,
-        }
-    }
 }
 
 impl Global for PatternRegistry {}
@@ -272,7 +263,7 @@ impl PatternService {
         default_encoding: Encoding,
         from_offset: usize,
         cx: &App,
-    ) -> Task<Result<Option<(Range<usize>, bool)>, SearchParseError>> {
+    ) -> Task<PatternJumpResult> {
         cx.background_executor()
             .spawn(async move { find_next_rule_match(buffer.data(), &rule, default_encoding, from_offset, &segments) })
     }
@@ -286,11 +277,14 @@ impl PatternService {
         default_encoding: Encoding,
         before_offset: usize,
         cx: &App,
-    ) -> Task<Result<Option<(Range<usize>, bool)>, SearchParseError>> {
+    ) -> Task<PatternJumpResult> {
         cx.background_executor()
             .spawn(async move { find_prev_rule_match(buffer.data(), &rule, default_encoding, before_offset, &segments) })
     }
 }
+
+/// Result of a single-shot next/previous pattern jump search (`Some((range, wrapped))`).
+pub type PatternJumpResult = Result<Option<(Range<usize>, bool)>, SearchParseError>;
 
 #[cfg(test)]
 mod tests {

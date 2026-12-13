@@ -341,6 +341,7 @@ impl Default for PatternRule {
 }
 
 impl PatternRule {
+    #[cfg(test)]
     pub fn new(name: impl Into<String>, mode: PatternMode, query: impl Into<String>) -> Self {
         Self {
             id: generate_rule_id(),

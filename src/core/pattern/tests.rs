@@ -210,7 +210,6 @@ fn test_single_shot_next_and_prev_navigation() {
 #[test]
 fn test_toml_codec_roundtrip_and_resilience() {
     let mut col = PatternCollection::default();
-    col.master_enabled = true;
     let g2 = col.add_group("Frames");
 
     let mut r1 = PatternRule::new("Sync", PatternMode::Hex, "AA 55 ??");
