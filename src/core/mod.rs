@@ -24,6 +24,7 @@ pub mod fuzzy_matcher;
 pub mod fuzzy_scorer;
 pub mod goto;
 pub mod offset_link;
+pub mod pattern;
 pub mod recent_history;
 pub mod scratch;
 pub mod search;
