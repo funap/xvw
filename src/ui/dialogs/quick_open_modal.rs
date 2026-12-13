@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::core::format::FileFormat;
-use crate::core::fuzzy_matcher::{ItemFuzzyScorer, PreparedQuery, ScoredItemKey, compare_scored_items};
+use crate::core::fuzzy_scorer::{ItemFuzzyScorer, PreparedQuery, ScoredItemKey, compare_scored_items};
 use crate::service::scratch_service::ScratchEntry;
 use crate::ui::dialogs::common::{PALETTE_LIST_HEIGHT, PALETTE_WIDTH, render_highlighted_text, render_palette_empty_message, render_palette_footer_hints};
 use crate::ui::icon::IconName;
@@ -963,7 +963,7 @@ pub(crate) mod tests {
                 entry, score, title_matches, ..
             } => {
                 assert_eq!(entry.title.as_deref(), Some("file_management_tool"));
-                assert_eq!(*score, crate::core::fuzzy_matcher::LABEL_SCORE_THRESHOLD + 22);
+                assert_eq!(*score, crate::core::fuzzy_scorer::LABEL_SCORE_THRESHOLD + 22);
                 assert!(!title_matches.is_empty());
             }
             _ => panic!("expected note"),
@@ -973,7 +973,7 @@ pub(crate) mod tests {
                 entry, score, title_matches, ..
             } => {
                 assert_eq!(entry.title.as_deref(), Some("FastMessageThread"));
-                assert_eq!(*score, crate::core::fuzzy_matcher::LABEL_SCORE_THRESHOLD + 19);
+                assert_eq!(*score, crate::core::fuzzy_scorer::LABEL_SCORE_THRESHOLD + 19);
                 assert!(!title_matches.is_empty());
             }
             _ => panic!("expected note"),
@@ -983,7 +983,7 @@ pub(crate) mod tests {
                 entry, score, title_matches, ..
             } => {
                 assert_eq!(entry.title.as_deref(), Some("format_table"));
-                assert_eq!(*score, crate::core::fuzzy_matcher::LABEL_SCORE_THRESHOLD + 18);
+                assert_eq!(*score, crate::core::fuzzy_scorer::LABEL_SCORE_THRESHOLD + 18);
                 assert!(!title_matches.is_empty());
             }
             _ => panic!("expected note"),
