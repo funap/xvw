@@ -439,13 +439,6 @@ impl Default for PatternCollection {
 }
 
 impl PatternCollection {
-    pub fn empty() -> Self {
-        Self {
-            master_enabled: true,
-            groups: Vec::new(),
-        }
-    }
-
     /// Ensures at least one group exists and returns the ID of the first group.
     pub fn ensure_default_group(&mut self) -> String {
         if self.groups.is_empty() {
@@ -477,19 +470,6 @@ impl PatternCollection {
     /// Returns true if any active rule requests a logical line break.
     pub fn has_active_line_break_rules(&self) -> bool {
         self.active_rules().any(PatternRule::has_line_break)
-    }
-
-    pub fn find_rule(&self, rule_id: &str) -> Option<&PatternRule> {
-        self.groups.iter().flat_map(|g| g.rules.iter()).find(|r| r.id == rule_id)
-    }
-
-    pub fn find_rule_with_group(&self, rule_id: &str) -> Option<(&PatternGroup, &PatternRule)> {
-        for group in &self.groups {
-            if let Some(rule) = group.rules.iter().find(|r| r.id == rule_id) {
-                return Some((group, rule));
-            }
-        }
-        None
     }
 
     pub fn find_rule_mut(&mut self, rule_id: &str) -> Option<&mut PatternRule> {

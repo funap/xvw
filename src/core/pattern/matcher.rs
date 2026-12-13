@@ -19,7 +19,6 @@ pub const PATTERN_REGEX_VIEWPORT_PAD: usize = 256;
 /// Compiled representation of a single pattern rule.
 #[derive(Clone, Debug)]
 pub struct CompiledPatternRule {
-    pub rule_id: String,
     pub compiled: CompiledSearch,
     pub bg_color: PatternColor,
     pub fg_color: PatternColor,
@@ -50,7 +49,6 @@ pub struct PatternBreakScanResult {
 pub fn compile_pattern_rule(rule: &PatternRule, default_encoding: Encoding) -> Result<CompiledPatternRule, SearchParseError> {
     let compiled = compile_rule_query(rule.mode, &rule.query, rule.case_insensitive, rule.encoding.unwrap_or(default_encoding))?;
     Ok(CompiledPatternRule {
-        rule_id: rule.id.clone(),
         compiled,
         bg_color: rule.bg_color,
         fg_color: rule.fg_color,

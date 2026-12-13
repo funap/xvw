@@ -5,8 +5,6 @@
 //! Full-file background scans are ONLY spawned when at least one active rule enables logical
 //! line breaks; color-only rules scan only the visible viewport on demand.
 
-#![allow(dead_code)]
-
 use crate::core::buffer::Buffer;
 use crate::core::encoding::Encoding;
 use crate::core::pattern::{
