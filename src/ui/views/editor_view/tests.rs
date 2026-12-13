@@ -129,11 +129,10 @@ fn test_highlight_sync_state_skips_redundant_scroll_after_editor_refresh() {
         search_results_len: 12,
         find_generation: 1,
         has_search: true,
-        pattern_revision: 1,
-        has_patterns: false,
         doc_generation: 1,
         encoding: Encoding::Ascii,
         scroll_top_row: Some(128),
+        viewport_byte_range: Some((0x0800, 0x0A00)),
     };
 
     // Scrolled event arriving for the same scroll row and editor snapshot should not rescan.
@@ -143,28 +142,22 @@ fn test_highlight_sync_state_skips_redundant_scroll_after_editor_refresh() {
     // Scrolling to a new row with active search triggers a refresh.
     let mut moved_scroll = last;
     moved_scroll.scroll_top_row = Some(140);
+    moved_scroll.viewport_byte_range = Some((0x08C0, 0x0AC0));
     assert!(moved_scroll.needs_scroll_refresh(last));
 
-    // Moving cursor without active search or patterns does not trigger refresh.
+    // Resizing viewport taller while staying on row 128 triggers search highlight refresh.
+    let mut resized_viewport = last;
+    resized_viewport.viewport_byte_range = Some((0x0800, 0x0C00));
+    assert!(resized_viewport.needs_editor_refresh(last));
+    assert!(resized_viewport.needs_scroll_refresh(last));
+
+    // Moving cursor without active search does not trigger refresh.
     let mut no_search = last;
     no_search.has_search = false;
     let mut cursor_moved = no_search;
     cursor_moved.cursor_offset = Some(0x2010);
     assert!(!cursor_moved.needs_editor_refresh(no_search));
     assert!(!cursor_moved.needs_scroll_refresh(no_search));
-
-    // Scrolling with active patterns (even without search) refreshes viewport highlights.
-    let mut with_patterns = no_search;
-    with_patterns.has_patterns = true;
-    let mut pattern_scrolled = with_patterns;
-    pattern_scrolled.scroll_top_row = Some(140);
-    assert!(pattern_scrolled.needs_scroll_refresh(with_patterns));
-    assert!(!pattern_scrolled.needs_editor_refresh(with_patterns));
-
-    // Pattern revision bump triggers immediate editor refresh.
-    let mut rev_bumped = with_patterns;
-    rev_bumped.pattern_revision = 2;
-    assert!(rev_bumped.needs_editor_refresh(with_patterns));
 }
 
 #[test]

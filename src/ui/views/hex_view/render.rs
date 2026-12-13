@@ -141,7 +141,7 @@ impl Render for HexView {
                 if editor.is_folded(line_offset) {
                     None
                 } else {
-                    let chunk_len = next_offset.saturating_sub(line_offset).min(64);
+                    let chunk_len = next_offset.saturating_sub(line_offset).min(crate::core::layout::MAX_BYTES_PER_ROW.max(64));
                     editor.document.read().ok().map(|doc| {
                         let source = build_hex_text_source(
                             doc.buffer.get_range(line_offset, chunk_len),
@@ -1288,8 +1288,7 @@ impl Render for HexView {
                 let low_nibble_offset = self.input.low_nibble_offset();
                 let highlights = self.highlights.clone();
                 let highlights_version = self.highlights_version;
-                let pattern_highlights = self.pattern_highlights.clone();
-                let pattern_highlights_version = self.pattern_highlights_version;
+                let viewport_pattern_highlights = self.viewport_pattern_highlights.clone();
                 let effective_highlights_cache = self.effective_highlights_cache.clone();
                 let scrollbar_highlights = self.scrollbar_highlights.clone();
                 let scrollbar_highlights_version = self.scrollbar_highlights_version;
@@ -1312,11 +1311,16 @@ impl Render for HexView {
 
                 canvas(
                     move |bounds, _window, cx| {
-                        list_bounds_view.update(cx, |this, _cx| {
-                            let changed = this.list_bounds.get() != Some(bounds);
+                        list_bounds_view.update(cx, |this, cx| {
+                            let prev = this.list_bounds.get();
+                            let changed = prev != Some(bounds);
+                            let height_changed = prev.map(|b| b.size.height) != Some(bounds.size.height);
                             this.list_bounds.set(Some(bounds));
                             if changed {
-                                _cx.notify();
+                                cx.notify();
+                                if height_changed {
+                                    cx.emit(HexViewEvent::Scrolled(this.scroll.scroll_offset));
+                                }
                             }
                         });
                     },
@@ -1418,6 +1422,37 @@ impl Render for HexView {
                         } else {
                             total_size
                         };
+                        let mut pat_cache = viewport_pattern_highlights.borrow_mut();
+                        let (pattern_highlights_version, pattern_highlights) = {
+                            let reg = cx.try_global::<crate::service::PatternRegistry>();
+                            let (collection, revision) = reg.map(|r| (Some(&r.collection), r.revision)).unwrap_or((None, 0));
+                            pat_cache.ensure_updated(
+                                collection,
+                                revision,
+                                doc.history.state_id(),
+                                doc.layout_version(),
+                                pattern_layout_version,
+                                structure_layout_version,
+                                doc.buffer.data(),
+                                encoding,
+                                vp_start,
+                                vp_end,
+                                || {
+                                    collect_visible_pattern_scan_ranges(
+                                        &doc,
+                                        &line_starts,
+                                        top_row,
+                                        end_row,
+                                        total_size,
+                                        vp_start,
+                                        vp_end,
+                                        has_folded_bookmarks,
+                                        !collapsed_structs.is_empty(),
+                                    )
+                                },
+                                || doc.address_map.segment_ranges(),
+                            )
+                        };
                         let mut hl_cache = effective_highlights_cache.borrow_mut();
                         hl_cache.ensure_updated(
                             bookmark_version,
@@ -1425,7 +1460,7 @@ impl Render for HexView {
                             highlights_version,
                             &highlights,
                             pattern_highlights_version,
-                            &pattern_highlights,
+                            pattern_highlights,
                         );
                         let mut hl_sweep = hl_cache.viewport_sweep(vp_start, vp_end);
                         let category_palette = custom_category_palette.unwrap_or_else(|| {

@@ -28,7 +28,7 @@ pub use layout::{
 #[cfg(test)]
 pub use layout::{hex_grid_width, hex_grid_x};
 pub use paint::{
-    CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, HighlightStyle, ScrollbarSearchMarksInput, SearchHighlightColors, blend_opaque,
+    CHEVRON_ICON_GAP, CHEVRON_ICON_SIZE, DescriptionPalette, ScrollbarSearchMarksInput, SearchHighlightColors, blend_opaque,
     calculate_description_indent_level, ensure_contrast,
 };
 pub use types::*;
@@ -75,8 +75,7 @@ pub struct HexView {
     ime_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     highlights_version: u64,
-    pattern_highlights: Arc<Vec<(Range<usize>, paint::HighlightStyle)>>,
-    pattern_highlights_version: u64,
+    viewport_pattern_highlights: std::rc::Rc<std::cell::RefCell<ViewportPatternHighlightsCache>>,
     effective_highlights_cache: std::rc::Rc<std::cell::RefCell<EffectiveHighlightsCache>>,
     scrollbar_highlights: Arc<Vec<(Range<usize>, Hsla)>>,
     scrollbar_highlights_version: u64,
@@ -130,6 +129,7 @@ pub struct HexView {
     _hex_case_subscription: Subscription,
     _show_unsaved_change_markers_subscription: Subscription,
     _language_subscription: Subscription,
+    _pattern_registry_subscription: Subscription,
 }
 
 impl EventEmitter<HexViewEvent> for HexView {}
@@ -314,6 +314,10 @@ impl HexView {
             cx.notify();
         });
 
+        let _pattern_registry_subscription = cx.observe_global::<crate::service::PatternRegistry>(|_, cx| {
+            cx.notify();
+        });
+
         Self {
             editor,
             focus_handle,
@@ -327,8 +331,7 @@ impl HexView {
             ime_anchor: std::rc::Rc::new(std::cell::Cell::new(None)),
             highlights: Arc::new(Vec::new()),
             highlights_version: 0,
-            pattern_highlights: Arc::new(Vec::new()),
-            pattern_highlights_version: 0,
+            viewport_pattern_highlights: std::rc::Rc::new(std::cell::RefCell::new(ViewportPatternHighlightsCache::default())),
             effective_highlights_cache,
             scrollbar_highlights: Arc::new(Vec::new()),
             scrollbar_highlights_version: 0,
@@ -382,6 +385,7 @@ impl HexView {
             _hex_case_subscription,
             _show_unsaved_change_markers_subscription,
             _language_subscription,
+            _pattern_registry_subscription,
         }
     }
 
@@ -1253,16 +1257,6 @@ impl HexView {
         cx.notify();
     }
 
-    pub fn set_pattern_highlights(&mut self, mut highlights: Vec<(Range<usize>, paint::HighlightStyle)>, cx: &mut Context<Self>) {
-        highlights.sort_by_key(|(range, _)| range.start);
-        if self.pattern_highlights.as_ref() == &highlights {
-            return;
-        }
-        self.pattern_highlights = Arc::new(highlights);
-        self.pattern_highlights_version = self.pattern_highlights_version.wrapping_add(1);
-        cx.notify();
-    }
-
     pub fn set_scrollbar_highlights_arc(&mut self, highlights: Arc<Vec<(Range<usize>, Hsla)>>, cx: &mut Context<Self>) {
         if Arc::ptr_eq(&self.scrollbar_highlights, &highlights) || self.scrollbar_highlights.as_ref() == highlights.as_ref() {
             return;
@@ -1357,13 +1351,16 @@ impl HexView {
         let doc = editor.document.read().expect("document read lock");
         let total_size = doc.buffer.len();
         let layout_version = doc.layout_version();
-        let line_starts = editor.layout.line_starts(
+        let line_starts = editor.layout.line_starts_with_patterns(
             &doc,
             editor.structure.show_inline_structure_view,
             editor.structure.is_parse_in_progress(),
             &editor.structure.collapsed_struct_ids,
+            editor.pattern_state.breaks(),
+            editor.pattern_state.layout_version(),
         );
-        let (start_byte, end_byte) = Self::byte_range_for_rows(&line_starts, total_size, self.scroll.scroll_offset, self.viewport_visible_rows());
+        let clamped_top = self.scroll.scroll_offset.min(line_starts.len().saturating_sub(1));
+        let (start_byte, end_byte) = Self::byte_range_for_rows(&line_starts, total_size, clamped_top, self.viewport_visible_rows());
         (start_byte, end_byte, total_size, layout_version)
     }
 
