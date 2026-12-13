@@ -129,6 +129,7 @@ fn init_app(cx: &mut App) {
     theme::init(cx);
     theme::apply_settings(&settings, None, cx);
     settings::register_quit_handler(cx);
+    service::pattern_service::register_quit_handler(cx);
     keybindings::init(cx);
     ui::init(cx);
 }
