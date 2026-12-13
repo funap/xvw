@@ -247,29 +247,7 @@ impl PatternColor {
         }
     }
 
-    /// Resolves an opaque swatch preview color for UI badges/tiles.
-    pub fn swatch_rgba(self) -> Option<RgbaColor> {
-        match self {
-            Self::None => None,
-            Self::Preset(preset) => Some(preset.to_swatch_rgba()),
-            Self::Custom(rgba) => Some(RgbaColor::rgb(rgba.r, rgba.g, rgba.b)),
-        }
-    }
-
-    /// Parses a user-entered hex string (`#RRGGBB` or `#RRGGBBAA`) into `PatternColor::Custom`.
-    /// When `default_bg_alpha` is `true` and a 6-digit hex string is given, applies a translucent
-    /// background alpha (`0x73` ~= 45%) so text and cursor remain comfortable to read.
-    pub fn parse_custom_hex(input: &str, default_bg_alpha: bool) -> Option<Self> {
-        let trimmed = input.trim();
-        let raw = trimmed.strip_prefix('#').unwrap_or(trimmed);
-        let mut rgba = RgbaColor::from_hex(raw)?;
-        if default_bg_alpha && raw.len() == 6 {
-            rgba.a = 0x73;
-        }
-        Some(Self::Custom(rgba))
-    }
-
-    /// Formats a custom or preset color into a compact hex string for editing.
+    /// Formats a custom or preset color into a compact hex string for display.
     pub fn to_hex_input(self) -> String {
         match self {
             Self::None => String::new(),

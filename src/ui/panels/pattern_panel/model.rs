@@ -74,26 +74,6 @@ pub fn pattern_line_break_badge(lb: PatternLineBreak) -> Option<String> {
     }
 }
 
-/// Localized tooltip label for a [`PatternPaletteColor`].
-pub fn pattern_palette_color_name(color: PatternPaletteColor) -> String {
-    match color {
-        PatternPaletteColor::Red => t!("panel.pattern.color_red").into_owned(),
-        PatternPaletteColor::Orange => t!("panel.pattern.color_orange").into_owned(),
-        PatternPaletteColor::Amber => t!("panel.pattern.color_amber").into_owned(),
-        PatternPaletteColor::Yellow => t!("panel.pattern.color_yellow").into_owned(),
-        PatternPaletteColor::Green => t!("panel.pattern.color_green").into_owned(),
-        PatternPaletteColor::Teal => t!("panel.pattern.color_teal").into_owned(),
-        PatternPaletteColor::Cyan => t!("panel.pattern.color_cyan").into_owned(),
-        PatternPaletteColor::Blue => t!("panel.pattern.color_blue").into_owned(),
-        PatternPaletteColor::Indigo => t!("panel.pattern.color_indigo").into_owned(),
-        PatternPaletteColor::Purple => t!("panel.pattern.color_purple").into_owned(),
-        PatternPaletteColor::Pink => t!("panel.pattern.color_pink").into_owned(),
-        PatternPaletteColor::Gray => t!("panel.pattern.color_gray").into_owned(),
-        PatternPaletteColor::White => t!("panel.pattern.color_white").into_owned(),
-        PatternPaletteColor::Black => t!("panel.pattern.color_black").into_owned(),
-    }
-}
-
 /// Returns true if `rule` matches the case-insensitive filter string by name, query, mode badge, or group name.
 pub fn pattern_rule_matches_filter(rule: &PatternRule, group_name: &str, filter: &str) -> bool {
     let q = filter.trim();

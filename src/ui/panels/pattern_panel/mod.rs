@@ -6,7 +6,7 @@ pub mod model;
 #[cfg(test)]
 mod tests;
 
-use self::color_palette::{ColorTarget, render_color_palette_section};
+use self::color_palette::{ColorTarget, pattern_color_from_picker, picker_hsla_for, render_color_picker_row};
 use self::model::{
     MAX_SELECTION_PATTERN_BYTES, PatternFormDraft, format_pattern_encoding_label, format_selection_bytes_as_hex, next_pattern_encoding,
     pattern_line_break_badge, pattern_line_break_label, pattern_mode_badge, pattern_mode_label, pattern_rule_matches_filter, validate_pattern_query,
@@ -24,6 +24,7 @@ use crate::ui::i18n::errors::format_search_parse_error;
 use crate::ui::icon::IconName;
 use crate::ui::notification;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{self, Input, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
@@ -65,8 +66,8 @@ pub struct PatternPanel {
     form_draft: Option<PatternFormDraft>,
     name_input: Entity<InputState>,
     query_input: Entity<InputState>,
-    bg_hex_input: Entity<InputState>,
-    fg_hex_input: Entity<InputState>,
+    bg_color_picker: Entity<ColorPickerState>,
+    fg_color_picker: Entity<ColorPickerState>,
     // Scoped inline group rename session (fresh InputState instance per edited group)
     group_rename: Option<GroupRenameSession>,
     // Single-shot next/prev jump background task
@@ -84,8 +85,8 @@ impl PatternPanel {
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.pattern.filter_placeholder").into_owned()));
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.pattern.name_placeholder").into_owned()));
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.pattern.query_placeholder_hex").into_owned()));
-        let bg_hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
-        let fg_hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
+        let bg_color_picker = cx.new(|cx| ColorPickerState::new(window, cx));
+        let fg_color_picker = cx.new(|cx| ColorPickerState::new(window, cx));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&filter_input, window, |_this, _, event: &input::InputEvent, _window, cx| {
@@ -105,15 +106,13 @@ impl PatternPanel {
                 _ => {}
             }),
         );
-        subscriptions.push(cx.subscribe_in(&bg_hex_input, window, |this, _, event: &input::InputEvent, window, cx| {
-            if let input::InputEvent::PressEnter { .. } = event {
-                this.apply_draft_custom_hex(ColorTarget::Background, window, cx);
-            }
+        subscriptions.push(cx.subscribe_in(&bg_color_picker, window, |this, _, event: &ColorPickerEvent, _window, cx| {
+            let ColorPickerEvent::Change(color) = event;
+            this.handle_color_picker_change(ColorTarget::Background, *color, cx);
         }));
-        subscriptions.push(cx.subscribe_in(&fg_hex_input, window, |this, _, event: &input::InputEvent, window, cx| {
-            if let input::InputEvent::PressEnter { .. } = event {
-                this.apply_draft_custom_hex(ColorTarget::Foreground, window, cx);
-            }
+        subscriptions.push(cx.subscribe_in(&fg_color_picker, window, |this, _, event: &ColorPickerEvent, _window, cx| {
+            let ColorPickerEvent::Change(color) = event;
+            this.handle_color_picker_change(ColorTarget::Foreground, *color, cx);
         }));
         subscriptions.push(cx.observe_global::<PatternRegistry>(|_, cx| {
             cx.notify();
@@ -147,8 +146,8 @@ impl PatternPanel {
             form_draft: None,
             name_input,
             query_input,
-            bg_hex_input,
-            fg_hex_input,
+            bg_color_picker,
+            fg_color_picker,
             group_rename: None,
             jump_task: None,
             is_panel_active: false,
@@ -231,16 +230,32 @@ impl PatternPanel {
         });
     }
 
+    fn sync_color_picker(picker: &Entity<ColorPickerState>, target: ColorTarget, color: PatternColor, window: &mut Window, cx: &mut Context<Self>) {
+        picker.update(cx, |state, cx| {
+            state.set_open(false, cx);
+            if let Some(hsla) = picker_hsla_for(target, color) {
+                state.set_value(hsla, window, cx);
+            } else {
+                state.clear_value(window, cx);
+            }
+        });
+    }
+
+    fn close_color_pickers(&self, cx: &mut Context<Self>) {
+        self.bg_color_picker.update(cx, |state, cx| state.set_open(false, cx));
+        self.fg_color_picker.update(cx, |state, cx| state.set_open(false, cx));
+    }
+
     fn open_form_with_values(&mut self, draft: PatternFormDraft, name: String, query: String, window: &mut Window, cx: &mut Context<Self>) {
         self.group_rename = None;
-        let bg_hex = draft.bg_color.to_hex_input();
-        let fg_hex = draft.fg_color.to_hex_input();
+        let bg_color = draft.bg_color;
+        let fg_color = draft.fg_color;
         let mode = draft.mode;
         self.form_draft = Some(draft);
         self.name_input.update(cx, |input, cx| input.set_value(name, window, cx));
         self.query_input.update(cx, |input, cx| input.set_value(query, window, cx));
-        self.bg_hex_input.update(cx, |input, cx| input.set_value(bg_hex, window, cx));
-        self.fg_hex_input.update(cx, |input, cx| input.set_value(fg_hex, window, cx));
+        Self::sync_color_picker(&self.bg_color_picker, ColorTarget::Background, bg_color, window, cx);
+        Self::sync_color_picker(&self.fg_color_picker, ColorTarget::Foreground, fg_color, window, cx);
         self.update_query_placeholder(mode, window, cx);
         cx.notify();
     }
@@ -259,45 +274,46 @@ impl PatternPanel {
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_color_pickers(cx);
         self.form_draft = None;
         self.group_rename = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
-    pub(super) fn set_draft_color(&mut self, target: ColorTarget, color: PatternColor, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_color_picker_change(&mut self, target: ColorTarget, color: Option<Hsla>, cx: &mut Context<Self>) {
         let Some(draft) = self.form_draft.as_mut() else {
             return;
         };
-        let hex_text = color.to_hex_input();
+        let resolved = pattern_color_from_picker(target, color);
         match target {
-            ColorTarget::Background => {
-                draft.bg_color = color;
-                self.bg_hex_input.update(cx, |input, cx| input.set_value(hex_text, window, cx));
-            }
-            ColorTarget::Foreground => {
-                draft.fg_color = color;
-                self.fg_hex_input.update(cx, |input, cx| input.set_value(hex_text, window, cx));
-            }
+            ColorTarget::Background => draft.bg_color = resolved,
+            ColorTarget::Foreground => draft.fg_color = resolved,
         }
         cx.notify();
     }
 
-    pub(super) fn apply_draft_custom_hex(&mut self, target: ColorTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = match target {
-            ColorTarget::Background => self.bg_hex_input.read(cx).value().to_string(),
-            ColorTarget::Foreground => self.fg_hex_input.read(cx).value().to_string(),
-        };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            self.set_draft_color(target, PatternColor::None, window, cx);
+    pub(super) fn clear_draft_color(&mut self, target: ColorTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.form_draft.as_mut() else {
             return;
+        };
+        match target {
+            ColorTarget::Background => {
+                draft.bg_color = PatternColor::None;
+                self.bg_color_picker.update(cx, |state, cx| {
+                    state.set_open(false, cx);
+                    state.clear_value(window, cx);
+                });
+            }
+            ColorTarget::Foreground => {
+                draft.fg_color = PatternColor::None;
+                self.fg_color_picker.update(cx, |state, cx| {
+                    state.set_open(false, cx);
+                    state.clear_value(window, cx);
+                });
+            }
         }
-        if let Some(color) = PatternColor::parse_custom_hex(trimmed, target.is_background()) {
-            self.set_draft_color(target, color, window, cx);
-        } else {
-            window.push_notification(notification::warning(t!("panel.pattern.invalid_color_hex").into_owned()), cx);
-        }
+        cx.notify();
     }
 
     fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,6 +353,7 @@ impl PatternPanel {
             }
         });
 
+        self.close_color_pickers(cx);
         self.form_draft = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
@@ -349,6 +366,7 @@ impl PatternPanel {
     }
 
     fn start_rename_group(&mut self, group_id: &str, current_name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_color_pickers(cx);
         self.form_draft = None;
         let target_gid = group_id.to_string();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.pattern.group_name_placeholder").into_owned()));
@@ -642,20 +660,24 @@ impl PatternPanel {
                     .child(Input::new(&self.query_input).xsmall().cleanable(true))
                     .when_some(validation_err, |el, msg| el.child(div().text_xs().text_color(theme.danger).child(msg))),
             )
-            .child(render_color_palette_section(
-                ColorTarget::Background,
-                t!("panel.pattern.field_bg_color").into_owned(),
-                draft.bg_color,
-                &self.bg_hex_input,
-                cx,
-            ))
-            .child(render_color_palette_section(
-                ColorTarget::Foreground,
-                t!("panel.pattern.field_fg_color").into_owned(),
-                draft.fg_color,
-                &self.fg_hex_input,
-                cx,
-            ))
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(render_color_picker_row(
+                        ColorTarget::Background,
+                        t!("panel.pattern.field_bg_color").into_owned(),
+                        draft.bg_color,
+                        &self.bg_color_picker,
+                        cx,
+                    ))
+                    .child(render_color_picker_row(
+                        ColorTarget::Foreground,
+                        t!("panel.pattern.field_fg_color").into_owned(),
+                        draft.fg_color,
+                        &self.fg_color_picker,
+                        cx,
+                    )),
+            )
             .child(
                 v_flex()
                     .gap_1()

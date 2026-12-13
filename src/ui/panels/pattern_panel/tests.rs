@@ -51,3 +51,42 @@ fn test_pattern_form_draft_from_rule_preserves_fields() {
     assert_eq!(draft.fg_color, PatternColor::Preset(PatternPaletteColor::Black));
     assert_eq!(draft.line_break, PatternLineBreak::After);
 }
+
+#[test]
+fn test_color_picker_conversions_and_featured_swatches() {
+    use super::color_palette::{ColorTarget, featured_colors_for, pattern_color_from_picker, picker_hsla_for};
+    use crate::core::color::RgbaColor;
+    use gpui_kit::Hsla;
+
+    // Featured swatches stay bounded to 12 to fit gpui_kit's ColorPicker popover row.
+    assert_eq!(featured_colors_for(ColorTarget::Background).len(), 12);
+    assert_eq!(featured_colors_for(ColorTarget::Foreground).len(), 12);
+
+    // Preset round-trips cleanly through Hsla for both background and foreground.
+    let bg_preset = PatternColor::Preset(PatternPaletteColor::Blue);
+    let bg_hsla = picker_hsla_for(ColorTarget::Background, bg_preset).expect("bg hsla");
+    assert_eq!(pattern_color_from_picker(ColorTarget::Background, Some(bg_hsla)), bg_preset);
+
+    let fg_preset = PatternColor::Preset(PatternPaletteColor::Green);
+    let fg_hsla = picker_hsla_for(ColorTarget::Foreground, fg_preset).expect("fg hsla");
+    assert_eq!(pattern_color_from_picker(ColorTarget::Foreground, Some(fg_hsla)), fg_preset);
+
+    // Custom colors preserve RGBA for background and opaque RGB for foreground.
+    let custom_bg = RgbaColor::new(0x12, 0x34, 0x56, 0x80);
+    assert_eq!(
+        pattern_color_from_picker(ColorTarget::Background, Some(Hsla::from(custom_bg))),
+        PatternColor::Custom(custom_bg)
+    );
+    assert_eq!(
+        pattern_color_from_picker(ColorTarget::Foreground, Some(Hsla::from(custom_bg))),
+        PatternColor::Custom(RgbaColor::rgb(0x12, 0x34, 0x56))
+    );
+
+    // None and fully transparent map to PatternColor::None.
+    assert_eq!(picker_hsla_for(ColorTarget::Background, PatternColor::None), None);
+    assert_eq!(pattern_color_from_picker(ColorTarget::Background, None), PatternColor::None);
+    assert_eq!(
+        pattern_color_from_picker(ColorTarget::Background, Some(Hsla::from(RgbaColor::transparent()))),
+        PatternColor::None
+    );
+}

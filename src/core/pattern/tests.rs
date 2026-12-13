@@ -17,17 +17,17 @@ fn test_pattern_color_presets_and_custom_hex() {
     assert_eq!(PatternColor::None.resolve_bg(), None);
     assert_eq!(PatternColor::None.resolve_fg(), None);
 
-    let custom_bg = PatternColor::parse_custom_hex("#112233", true).expect("custom 6-digit bg");
-    assert_eq!(custom_bg, PatternColor::Custom(RgbaColor::new(0x11, 0x22, 0x33, 0x73)));
+    let custom_bg = PatternColor::Custom(RgbaColor::new(0x11, 0x22, 0x33, 0x80));
+    assert_eq!(custom_bg.resolve_bg(), Some(RgbaColor::new(0x11, 0x22, 0x33, 0x80)));
+    assert_eq!(custom_bg.resolve_fg(), Some(RgbaColor::rgb(0x11, 0x22, 0x33)));
+    assert_eq!(custom_bg.to_hex_input(), "#11223380");
 
-    let custom_fg = PatternColor::parse_custom_hex("445566", false).expect("custom 6-digit fg");
-    assert_eq!(custom_fg, PatternColor::Custom(RgbaColor::rgb(0x44, 0x55, 0x66)));
+    let custom_fg = PatternColor::Custom(RgbaColor::rgb(0x44, 0x55, 0x66));
+    assert_eq!(custom_fg.to_hex_input(), "#445566");
 
-    let custom_rgba = PatternColor::parse_custom_hex("#11223380", true).expect("custom 8-digit");
-    assert_eq!(custom_rgba, PatternColor::Custom(RgbaColor::new(0x11, 0x22, 0x33, 0x80)));
-
-    assert_eq!(PatternColor::parse_custom_hex("あいう", true), None);
-    assert_eq!(PatternColor::parse_custom_hex("#ZZZZZZ", false), None);
+    let transparent = PatternColor::Custom(RgbaColor::transparent());
+    assert_eq!(transparent.resolve_bg(), None);
+    assert_eq!(transparent.resolve_fg(), None);
 }
 
 #[test]
