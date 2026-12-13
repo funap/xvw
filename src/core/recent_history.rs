@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// The maximum number of entries kept in recent path histories.
-pub const MAX_RECENT_PATHS: usize = 5;
+pub const MAX_RECENT_PATHS: usize = 10;
 /// The number of binary files kept in the recent history.
 pub const MAX_RECENT_FILES: usize = MAX_RECENT_PATHS;
 
@@ -45,7 +45,7 @@ impl RecentPathHistory {
     }
 }
 
-/// An entry representing a recently opened or imported file.
+/// An entry representing a recently opened, imported, or saved file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentFileEntry {
     pub path: PathBuf,
@@ -68,7 +68,7 @@ impl From<PathBuf> for RecentFileEntry {
     }
 }
 
-/// Stores the most recently opened binary or imported files and their formats.
+/// Stores the most recently opened, imported, or saved files and their formats.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileHistory {
     entries: Vec<RecentFileEntry>,
@@ -156,15 +156,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_five_unique_paths_in_most_recent_order() {
+    fn keeps_ten_unique_paths_in_most_recent_order() {
+        assert_eq!(MAX_RECENT_PATHS, 10);
         let mut history = RecentPathHistory::default();
         for index in 0..=MAX_RECENT_PATHS {
             history.record(PathBuf::from(format!("item-{index}.bin")));
         }
 
         assert_eq!(history.paths().len(), MAX_RECENT_PATHS);
-        assert_eq!(history.paths().first(), Some(&PathBuf::from("item-5.bin")));
+        assert_eq!(history.paths().first(), Some(&PathBuf::from(format!("item-{MAX_RECENT_PATHS}.bin"))));
         assert!(!history.paths().contains(&PathBuf::from("item-0.bin")));
+    }
+
+    #[test]
+    fn file_history_keeps_ten_unique_entries_in_most_recent_order() {
+        assert_eq!(MAX_RECENT_FILES, 10);
+        let mut history = FileHistory::default();
+        for index in 0..=MAX_RECENT_FILES {
+            history.record(PathBuf::from(format!("file-{index}.bin")), Some(FileFormat::Binary));
+        }
+
+        assert_eq!(history.entries().len(), MAX_RECENT_FILES);
+        assert_eq!(
+            history.entries().first(),
+            Some(&RecentFileEntry::new(
+                PathBuf::from(format!("file-{MAX_RECENT_FILES}.bin")),
+                Some(FileFormat::Binary)
+            ))
+        );
+        assert!(!history.paths().contains(&PathBuf::from("file-0.bin")));
     }
 
     #[test]

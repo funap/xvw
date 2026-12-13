@@ -469,6 +469,11 @@ impl Workspace {
         })
         .detach();
 
+        cx.observe_global::<crate::settings::RecentHistoryState>(|this, cx| {
+            this.sync_recent_history_from_global(cx);
+        })
+        .detach();
+
         let file_tree = left_panel.read(cx).file_tree.clone();
         cx.observe(&file_tree, |this, _, cx| {
             this.sync_native_menus(cx);
@@ -1141,6 +1146,28 @@ impl Workspace {
     pub(crate) fn record_recent_file(&mut self, path: PathBuf, format: Option<crate::core::format::FileFormat>, cx: &mut Context<Self>) {
         self.recent_file_history.record(path, format);
         self.publish_recent_history(cx);
+    }
+
+    pub(crate) fn sync_recent_history_from_global(&mut self, cx: &mut Context<Self>) {
+        let recent_history = cx.global::<crate::settings::RecentHistoryState>().clone();
+        let definitions_changed = self.recent_definition_history != recent_history.definitions;
+        let files_changed = self.recent_file_history != recent_history.files;
+        if !definitions_changed && !files_changed {
+            return;
+        }
+        self.recent_definition_history = recent_history.definitions;
+        self.recent_file_history = recent_history.files;
+        let definition_paths = self.recent_definition_history.paths().to_vec();
+        let file_entries = self.recent_file_history.entries().to_vec();
+        self.left_panel.update(cx, |panel, cx| {
+            if definitions_changed {
+                panel.set_structure_definition_history(&definition_paths, cx);
+            }
+            if files_changed {
+                panel.set_file_history(&file_entries, cx);
+            }
+        });
+        cx.notify();
     }
 
     pub(crate) fn sync_active_editor(&self, window: &mut Window, cx: &mut Context<Self>) {

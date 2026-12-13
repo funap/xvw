@@ -975,7 +975,7 @@ impl Workspace {
         let Some(editor) = self.active_document_editor(cx) else {
             return;
         };
-        let (document, state_id, is_read_only, path) = {
+        let (document, state_id, is_read_only, path, doc_format) = {
             let editor_read = editor.read(cx);
             let document = editor_read.document.clone();
             let document_read = document.read().expect("document read lock");
@@ -984,6 +984,7 @@ impl Workspace {
                 document_read.history.state_id(),
                 document_read.is_read_only(),
                 document_read.path().to_path_buf(),
+                document_read.format,
             )
         };
         if is_read_only {
@@ -1001,10 +1002,12 @@ impl Workspace {
         cx.spawn_in(window, async move |_, window| {
             let result = task.await;
             let _ = window.update(|window, cx| {
-                workspace.update(cx, |_, cx| {
+                workspace.update(cx, |this, cx| {
                     match result {
                         Ok(()) => {
                             let _ = service.finalize_save_state(&document, state_id, cx);
+                            let recent_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                            this.record_recent_file(recent_path, Some(doc_format), cx);
                             let file_name = path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
@@ -1135,7 +1138,7 @@ impl Workspace {
         let Some(editor) = self.active_document_editor(cx) else {
             return;
         };
-        let (document, state_id, default_name, parent_dir, default_ext) = {
+        let (document, state_id, default_name, parent_dir, default_ext, doc_format) = {
             let editor_read = editor.read(cx);
             let document = editor_read.document.clone();
             let document_read = document.read().expect("document read lock");
@@ -1163,7 +1166,14 @@ impl Workspace {
                 .filter(|p| p.exists())
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")));
-            (document.clone(), document_read.history.state_id(), default_name, parent_dir, default_ext)
+            (
+                document.clone(),
+                document_read.history.state_id(),
+                default_name,
+                parent_dir,
+                default_ext,
+                document_read.format,
+            )
         };
         let prompt = cx.prompt_for_new_path(&parent_dir, Some(&default_name));
         let workspace = cx.entity().clone();
@@ -1176,6 +1186,7 @@ impl Workspace {
             if path.extension().is_none() {
                 path.set_extension(default_ext);
             }
+            let saved_format = crate::service::document_service::determine_export_format(&path, doc_format);
             let task = window.update(|_, cx| service.save_document_to_path(document.clone(), path.clone(), cx)).ok();
             let Some(task) = task else {
                 return;
@@ -1186,6 +1197,8 @@ impl Workspace {
                     match result {
                         Ok(()) => {
                             service.finalize_save_as_state(&document, path.clone(), state_id, cx);
+                            let recent_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                            this.record_recent_file(recent_path, Some(saved_format), cx);
                             let file_name = path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
@@ -1473,12 +1486,12 @@ async fn save_single_dirty_document(
     doc: Arc<RwLock<crate::core::document::Document>>,
     title: &str,
 ) -> Result<(), ()> {
-    let (path, state_id) = {
+    let (path, state_id, doc_format) = {
         let doc_read = match doc.read() {
             Ok(guard) => guard,
             Err(p) => p.into_inner(),
         };
-        (doc_read.path().to_path_buf(), doc_read.history.state_id())
+        (doc_read.path().to_path_buf(), doc_read.history.state_id(), doc_read.format)
     };
 
     if !path.exists() {
@@ -1503,6 +1516,7 @@ async fn save_single_dirty_document(
             new_path.set_extension(ext);
         }
 
+        let saved_format = crate::service::document_service::determine_export_format(&new_path, doc_format);
         let Some(save_task) = window.update(|_, cx| service.save_document_to_path(doc.clone(), new_path.clone(), cx)).ok() else {
             return Err(());
         };
@@ -1520,6 +1534,7 @@ async fn save_single_dirty_document(
 
         let _ = window.update(|_, cx| {
             service.finalize_save_as_state(&doc, new_path.clone(), state_id, cx);
+            crate::settings::RecentHistoryState::record_file(new_path.clone(), Some(saved_format), cx);
         });
     } else {
         let Some(save_task) = window.update(|_, cx| service.save_document(doc.clone(), cx)).ok() else {
@@ -1539,6 +1554,7 @@ async fn save_single_dirty_document(
 
         let _ = window.update(|_, cx| {
             let _ = service.finalize_save_state(&doc, state_id, cx);
+            crate::settings::RecentHistoryState::record_file(path.clone(), Some(doc_format), cx);
         });
     }
 

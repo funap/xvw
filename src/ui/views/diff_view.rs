@@ -1009,9 +1009,14 @@ impl DiffView {
             (self.right_document.clone(), self.right_editor.clone())
         };
 
-        let (state_id, is_read_only, path) = {
+        let (state_id, is_read_only, path, doc_format) = {
             let doc_read = document.read().expect("document read lock");
-            (doc_read.history.state_id(), doc_read.is_read_only(), doc_read.path().to_path_buf())
+            (
+                doc_read.history.state_id(),
+                doc_read.is_read_only(),
+                doc_read.path().to_path_buf(),
+                doc_read.format,
+            )
         };
 
         if is_read_only {
@@ -1039,6 +1044,7 @@ impl DiffView {
                 let Some(new_path) = prompt.await.ok().and_then(|r| r.ok()).flatten() else {
                     return;
                 };
+                let saved_format = crate::service::document_service::determine_export_format(&new_path, doc_format);
                 let Some(task) = window
                     .update(|_, cx| service.save_document_to_path(document.clone(), new_path.clone(), cx))
                     .ok()
@@ -1049,6 +1055,7 @@ impl DiffView {
                 let _ = window.update(|window, cx| match result {
                     Ok(()) => {
                         service.finalize_save_as_state(&document, new_path.clone(), state_id, cx);
+                        crate::settings::RecentHistoryState::record_file(new_path.clone(), Some(saved_format), cx);
                         let file_name = new_path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
@@ -1079,6 +1086,7 @@ impl DiffView {
             let _ = window.update(|window, cx| match result {
                 Ok(()) => {
                     let _ = service.finalize_save_state(&document, state_id, cx);
+                    crate::settings::RecentHistoryState::record_file(path.clone(), Some(doc_format), cx);
                     let file_name = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
