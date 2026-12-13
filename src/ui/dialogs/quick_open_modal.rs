@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::core::format::FileFormat;
-use crate::core::fuzzy_matcher::FuzzyMatcher;
+use crate::core::fuzzy_matcher::{ItemFuzzyScorer, PreparedQuery, ScoredItemKey, compare_scored_items};
 use crate::service::scratch_service::ScratchEntry;
 use crate::ui::dialogs::common::{PALETTE_LIST_HEIGHT, PALETTE_WIDTH, render_highlighted_text, render_palette_empty_message, render_palette_footer_hints};
 use crate::ui::icon::IconName;
@@ -218,6 +218,7 @@ pub enum QuickOpenItem {
         path: PathBuf,
         file_name: String,
         relative_path: String,
+        dir_path: String,
         score: i32,
         name_matches: Vec<usize>,
         path_matches: Vec<usize>,
@@ -244,12 +245,15 @@ pub enum QuickOpenEvent {
 /// Maximum number of candidate items to display in the modal at once to prevent layout stalls.
 pub const MAX_FILTERED_RESULTS: usize = 100;
 
-/// Pure helper that fuzzy matches candidates (recent files, workspace folder files, and scratch notes)
-/// using funap/fuzzy-matcher, ranks candidates by match score descending, and appends a "Create new note" entry.
-pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<QuickOpenItem> {
-    let trimmed = query.trim();
+/// Small recency preference for recently opened files within the same match tier.
+const RECENT_FILE_BONUS: i32 = 2;
 
-    if trimmed.is_empty() {
+/// Pure helper that fuzzy matches candidates (recent files, workspace folder files, and scratch notes)
+/// using VS Code-style label/path scoring, ranks candidates deterministically, and appends a "Create new note" entry.
+pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<QuickOpenItem> {
+    let prepared = PreparedQuery::new(query);
+
+    if prepared.is_empty() {
         let count = candidates.len().min(MAX_FILTERED_RESULTS);
         let mut items = Vec::with_capacity(count + 1);
         for candidate in candidates.iter().take(MAX_FILTERED_RESULTS) {
@@ -278,6 +282,7 @@ pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<Quick
                     items.push(QuickOpenItem::WorkspaceFile {
                         path: path.clone(),
                         file_name: file_name.clone(),
+                        dir_path: parent_dir_of_path(relative_path).to_string(),
                         relative_path: relative_path.clone(),
                         score: 0,
                         name_matches: Vec::new(),
@@ -298,8 +303,16 @@ pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<Quick
         return items;
     }
 
-    let mut matcher = FuzzyMatcher::new(trimmed);
-    let mut scored_items: Vec<(i32, QuickOpenItem)> = Vec::with_capacity(candidates.len().min(MAX_FILTERED_RESULTS * 4));
+    struct ScoredEntry {
+        score: i32,
+        has_label_match: bool,
+        sort_label: String,
+        sort_desc: String,
+        item: QuickOpenItem,
+    }
+
+    let mut scorer = ItemFuzzyScorer::new();
+    let mut scored_items: Vec<ScoredEntry> = Vec::with_capacity(candidates.len().min(MAX_FILTERED_RESULTS * 4));
 
     for candidate in candidates {
         match candidate {
@@ -309,29 +322,24 @@ pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<Quick
                 detail,
                 format,
             } => {
-                let name_res = matcher.score_match_with_positions(file_name);
-                let detail_res = matcher.score_match_with_positions(detail);
-
-                if name_res.is_some() || detail_res.is_some() {
-                    let (score, name_matches, detail_matches) = match (name_res, detail_res) {
-                        (Some((s_n, p_n)), Some((s_d, p_d))) => (s_n.max(s_d) + 5, p_n, p_d),
-                        (Some((s_n, p_n)), None) => (s_n, p_n, Vec::new()),
-                        (None, Some((s_d, p_d))) => (s_d, Vec::new(), p_d),
-                        (None, None) => unreachable!(),
-                    };
-                    let score = score + 2; // bonus for recent files
-                    scored_items.push((
+                if let Some(res) = scorer.score_item(file_name, Some(detail.as_str()), &prepared, true) {
+                    let score = res.score.saturating_add(RECENT_FILE_BONUS);
+                    let has_label_match = !res.label_matches.is_empty();
+                    scored_items.push(ScoredEntry {
                         score,
-                        QuickOpenItem::RecentFile {
+                        has_label_match,
+                        sort_label: file_name.clone(),
+                        sort_desc: detail.clone(),
+                        item: QuickOpenItem::RecentFile {
                             path: path.clone(),
                             file_name: file_name.clone(),
                             detail: detail.clone(),
                             format: *format,
                             score,
-                            name_matches,
-                            detail_matches,
+                            name_matches: res.label_matches,
+                            detail_matches: res.description_matches,
                         },
-                    ));
+                    });
                 }
             }
             QuickOpenCandidate::WorkspaceFile {
@@ -339,63 +347,69 @@ pub fn filter_items(candidates: &[QuickOpenCandidate], query: &str) -> Vec<Quick
                 file_name,
                 relative_path,
             } => {
-                let name_res = matcher.score_match_with_positions(file_name);
-                let path_res = matcher.score_match_with_positions(relative_path);
-
-                if name_res.is_some() || path_res.is_some() {
-                    let (score, name_matches, path_matches) = match (name_res, path_res) {
-                        (Some((s_n, p_n)), Some((s_p, p_p))) => (s_n.max(s_p) + 5, p_n, p_p),
-                        (Some((s_n, p_n)), None) => (s_n, p_n, Vec::new()),
-                        (None, Some((s_p, p_p))) => (s_p, Vec::new(), p_p),
-                        (None, None) => unreachable!(),
-                    };
-                    scored_items.push((
-                        score,
-                        QuickOpenItem::WorkspaceFile {
+                let dir_path = parent_dir_of_path(relative_path);
+                if let Some(res) = scorer.score_item(file_name, Some(dir_path), &prepared, true) {
+                    let has_label_match = !res.label_matches.is_empty();
+                    scored_items.push(ScoredEntry {
+                        score: res.score,
+                        has_label_match,
+                        sort_label: file_name.clone(),
+                        sort_desc: dir_path.to_string(),
+                        item: QuickOpenItem::WorkspaceFile {
                             path: path.clone(),
                             file_name: file_name.clone(),
                             relative_path: relative_path.clone(),
-                            score,
-                            name_matches,
-                            path_matches,
+                            dir_path: dir_path.to_string(),
+                            score: res.score,
+                            name_matches: res.label_matches,
+                            path_matches: res.description_matches,
                         },
-                    ));
+                    });
                 }
             }
             QuickOpenCandidate::Note(entry) => {
                 let title = crate::ui::i18n::labels::scratch_entry_title(entry);
-                let title_res = matcher.score_match_with_positions(&title);
-                let filename_res = matcher.score_match_with_positions(&entry.filename);
-
-                if title_res.is_some() || filename_res.is_some() {
-                    let (score, title_matches, filename_matches) = match (title_res, filename_res) {
-                        (Some((s_t, p_t)), Some((s_f, p_f))) => (s_t.max(s_f) + 5, p_t, p_f),
-                        (Some((s_t, p_t)), None) => (s_t, p_t, Vec::new()),
-                        (None, Some((s_f, p_f))) => (s_f, Vec::new(), p_f),
-                        (None, None) => unreachable!(),
-                    };
-                    scored_items.push((
-                        score,
-                        QuickOpenItem::Note {
+                if let Some(res) = scorer.score_item(&title, Some(entry.filename.as_str()), &prepared, false) {
+                    let has_label_match = !res.label_matches.is_empty();
+                    scored_items.push(ScoredEntry {
+                        score: res.score,
+                        has_label_match,
+                        sort_label: title,
+                        sort_desc: entry.filename.clone(),
+                        item: QuickOpenItem::Note {
                             entry: entry.clone(),
-                            score,
-                            title_matches,
-                            filename_matches,
+                            score: res.score,
+                            title_matches: res.label_matches,
+                            filename_matches: res.description_matches,
                         },
-                    ));
+                    });
                 }
             }
         }
     }
 
-    scored_items.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored_items.sort_by(|a, b| {
+        let key_a = ScoredItemKey {
+            score: a.score,
+            has_label_match: a.has_label_match,
+            label: &a.sort_label,
+            description: &a.sort_desc,
+        };
+        let key_b = ScoredItemKey {
+            score: b.score,
+            has_label_match: b.has_label_match,
+            label: &b.sort_label,
+            description: &b.sort_desc,
+        };
+        compare_scored_items(&key_a, &key_b)
+    });
 
     let count = scored_items.len().min(MAX_FILTERED_RESULTS);
     let mut items = Vec::with_capacity(count + 1);
-    for (_, item) in scored_items.into_iter().take(MAX_FILTERED_RESULTS) {
-        items.push(item);
+    for entry in scored_items.into_iter().take(MAX_FILTERED_RESULTS) {
+        items.push(entry.item);
     }
-    items.push(QuickOpenItem::NewNote { query: trimmed.to_string() });
+    items.push(QuickOpenItem::NewNote { query: prepared.original });
 
     items
 }
@@ -545,8 +559,13 @@ impl Render for QuickOpenModal {
                         let name_matches = name_matches.clone();
                         let detail_matches = detail_matches.clone();
                         let badge_recent = badge_recent.clone();
+                        let accessible_label = if detail.is_empty() {
+                            file_name.clone()
+                        } else {
+                            format!("{detail}/{file_name}")
+                        };
 
-                        CommandItem::new().label(file_name.clone()).child(move |_window, _cx| {
+                        CommandItem::new().label(accessible_label).child(move |_window, _cx| {
                             let name_elem = render_highlighted_text(&file_name, &name_matches, theme_clone.foreground, theme_clone.primary, true);
                             let detail_elem = (!detail.is_empty())
                                 .then(|| render_highlighted_text(&detail, &detail_matches, theme_clone.muted_foreground, theme_clone.primary, false));
@@ -585,20 +604,22 @@ impl Render for QuickOpenModal {
                     QuickOpenItem::WorkspaceFile {
                         file_name,
                         relative_path,
+                        dir_path,
                         name_matches,
                         path_matches,
                         ..
                     } => {
                         let file_name = file_name.clone();
                         let relative_path = relative_path.clone();
+                        let dir_path = dir_path.clone();
                         let name_matches = name_matches.clone();
                         let path_matches = path_matches.clone();
                         let badge_file = badge_file.clone();
 
-                        CommandItem::new().label(file_name.clone()).child(move |_window, _cx| {
+                        CommandItem::new().label(relative_path).child(move |_window, _cx| {
                             let name_elem = render_highlighted_text(&file_name, &name_matches, theme_clone.foreground, theme_clone.primary, true);
-                            let path_elem = (relative_path != file_name)
-                                .then(|| render_highlighted_text(&relative_path, &path_matches, theme_clone.muted_foreground, theme_clone.primary, false));
+                            let path_elem = (!dir_path.is_empty())
+                                .then(|| render_highlighted_text(&dir_path, &path_matches, theme_clone.muted_foreground, theme_clone.primary, false));
 
                             h_flex()
                                 .items_center()
@@ -942,7 +963,7 @@ pub(crate) mod tests {
                 entry, score, title_matches, ..
             } => {
                 assert_eq!(entry.title.as_deref(), Some("file_management_tool"));
-                assert_eq!(*score, 22);
+                assert_eq!(*score, crate::core::fuzzy_matcher::LABEL_SCORE_THRESHOLD + 22);
                 assert!(!title_matches.is_empty());
             }
             _ => panic!("expected note"),
@@ -952,7 +973,7 @@ pub(crate) mod tests {
                 entry, score, title_matches, ..
             } => {
                 assert_eq!(entry.title.as_deref(), Some("FastMessageThread"));
-                assert_eq!(*score, 19);
+                assert_eq!(*score, crate::core::fuzzy_matcher::LABEL_SCORE_THRESHOLD + 19);
                 assert!(!title_matches.is_empty());
             }
             _ => panic!("expected note"),
@@ -962,7 +983,7 @@ pub(crate) mod tests {
                 entry, score, title_matches, ..
             } => {
                 assert_eq!(entry.title.as_deref(), Some("format_table"));
-                assert_eq!(*score, 18);
+                assert_eq!(*score, crate::core::fuzzy_matcher::LABEL_SCORE_THRESHOLD + 18);
                 assert!(!title_matches.is_empty());
             }
             _ => panic!("expected note"),
@@ -989,9 +1010,15 @@ pub(crate) mod tests {
         let items = filter_items(&candidates, "fuzzy");
         assert_eq!(items.len(), 2);
         match &items[0] {
-            QuickOpenItem::WorkspaceFile { file_name, name_matches, .. } => {
+            QuickOpenItem::WorkspaceFile {
+                file_name,
+                name_matches,
+                path_matches,
+                ..
+            } => {
                 assert_eq!(file_name, "fuzzy_matcher.rs");
-                assert!(!name_matches.is_empty());
+                assert_eq!(name_matches, &vec![0, 1, 2, 3, 4]);
+                assert!(path_matches.is_empty());
             }
             _ => panic!("expected workspace file"),
         }
@@ -1009,13 +1036,182 @@ pub(crate) mod tests {
         assert_eq!(items.len(), 2);
         match &items[0] {
             QuickOpenItem::WorkspaceFile {
-                relative_path, path_matches, ..
+                relative_path,
+                dir_path,
+                name_matches,
+                path_matches,
+                ..
             } => {
                 assert_eq!(relative_path, "src/ui/dialogs/quick_open_modal.rs");
-                assert!(!path_matches.is_empty());
+                assert_eq!(dir_path, "src/ui/dialogs");
+                assert!(name_matches.is_empty());
+                assert_eq!(path_matches, &vec![7, 8, 9, 10, 11, 12, 13]);
             }
             _ => panic!("expected workspace file"),
         }
+    }
+
+    #[test]
+    fn test_filter_items_filename_match_outranks_folder_match() {
+        let candidates = vec![
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("dialogs/helper.rs"),
+                file_name: "helper.rs".to_string(),
+                relative_path: "dialogs/helper.rs".to_string(),
+            },
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("src/ui/my_dialogs.rs"),
+                file_name: "my_dialogs.rs".to_string(),
+                relative_path: "src/ui/my_dialogs.rs".to_string(),
+            },
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("src/ui/dialogs.rs"),
+                file_name: "dialogs.rs".to_string(),
+                relative_path: "src/ui/dialogs.rs".to_string(),
+            },
+        ];
+
+        let items = filter_items(&candidates, "dialogs");
+        assert_eq!(items.len(), 4);
+        let paths: Vec<&str> = items[..3]
+            .iter()
+            .map(|item| match item {
+                QuickOpenItem::WorkspaceFile { relative_path, .. } => relative_path.as_str(),
+                _ => panic!("expected workspace file"),
+            })
+            .collect();
+        assert_eq!(paths, vec!["src/ui/dialogs.rs", "src/ui/my_dialogs.rs", "dialogs/helper.rs"]);
+    }
+
+    #[test]
+    fn test_filter_items_same_name_files_in_different_folders() {
+        let candidates = vec![
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("gamma/config.bin"),
+                file_name: "config.bin".to_string(),
+                relative_path: "gamma/config.bin".to_string(),
+            },
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("alpha/config.bin"),
+                file_name: "config.bin".to_string(),
+                relative_path: "alpha/config.bin".to_string(),
+            },
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("delta/other.bin"),
+                file_name: "other.bin".to_string(),
+                relative_path: "delta/other.bin".to_string(),
+            },
+        ];
+
+        // Searching by filename returns BOTH same-named files in deterministic order.
+        let by_name = filter_items(&candidates, "config");
+        assert_eq!(by_name.len(), 3); // 2 files + NewNote
+        let rels: Vec<&str> = by_name[..2]
+            .iter()
+            .map(|item| match item {
+                QuickOpenItem::WorkspaceFile { relative_path, .. } => relative_path.as_str(),
+                _ => panic!("expected workspace file"),
+            })
+            .collect();
+        assert_eq!(rels, vec!["alpha/config.bin", "gamma/config.bin"]);
+
+        // Searching with folder/file targets the exact folder and highlights both parts.
+        let by_slash = filter_items(&candidates, "gamma/config");
+        assert_eq!(by_slash.len(), 2);
+        match &by_slash[0] {
+            QuickOpenItem::WorkspaceFile {
+                relative_path,
+                name_matches,
+                path_matches,
+                ..
+            } => {
+                assert_eq!(relative_path, "gamma/config.bin");
+                assert_eq!(path_matches, &vec![0, 1, 2, 3, 4]);
+                assert_eq!(name_matches, &vec![0, 1, 2, 3, 4, 5]);
+            }
+            _ => panic!("expected workspace file"),
+        }
+
+        // Space-separated folder + filename (in either order) narrows to the exact file.
+        let by_space = filter_items(&candidates, "alpha config");
+        assert_eq!(by_space.len(), 2);
+        match &by_space[0] {
+            QuickOpenItem::WorkspaceFile { relative_path, .. } => assert_eq!(relative_path, "alpha/config.bin"),
+            _ => panic!("expected workspace file"),
+        }
+
+        let by_space_rev = filter_items(&candidates, "config gamma");
+        assert_eq!(by_space_rev.len(), 2);
+        match &by_space_rev[0] {
+            QuickOpenItem::WorkspaceFile { relative_path, .. } => assert_eq!(relative_path, "gamma/config.bin"),
+            _ => panic!("expected workspace file"),
+        }
+    }
+
+    #[test]
+    fn test_filter_items_same_name_recent_and_workspace_files() {
+        let candidates = vec![
+            QuickOpenCandidate::RecentFile {
+                path: PathBuf::from("/ws/dir_a/data.bin"),
+                file_name: "data.bin".to_string(),
+                detail: "dir_a".to_string(),
+                format: None,
+            },
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("/ws/dir_b/data.bin"),
+                file_name: "data.bin".to_string(),
+                relative_path: "dir_b/data.bin".to_string(),
+            },
+        ];
+
+        // Both files appear on filename query, with recent file ranked first on tie.
+        let by_name = filter_items(&candidates, "data.bin");
+        assert_eq!(by_name.len(), 3);
+        assert!(matches!(&by_name[0], QuickOpenItem::RecentFile { detail, .. } if detail == "dir_a"));
+        assert!(matches!(&by_name[1], QuickOpenItem::WorkspaceFile { dir_path, .. } if dir_path == "dir_b"));
+
+        // Folder + name query works for both RecentFile and WorkspaceFile.
+        let by_recent_folder = filter_items(&candidates, "dir_a/data");
+        assert_eq!(by_recent_folder.len(), 2);
+        match &by_recent_folder[0] {
+            QuickOpenItem::RecentFile {
+                detail,
+                name_matches,
+                detail_matches,
+                ..
+            } => {
+                assert_eq!(detail, "dir_a");
+                assert_eq!(detail_matches, &vec![0, 1, 2, 3, 4]);
+                assert_eq!(name_matches, &vec![0, 1, 2, 3]);
+            }
+            _ => panic!("expected recent file"),
+        }
+
+        let by_ws_folder = filter_items(&candidates, "dir_b/data");
+        assert_eq!(by_ws_folder.len(), 2);
+        assert!(matches!(&by_ws_folder[0], QuickOpenItem::WorkspaceFile { dir_path, .. } if dir_path == "dir_b"));
+    }
+
+    #[test]
+    fn test_filter_items_recent_folder_only_does_not_outrank_workspace_filename() {
+        let candidates = vec![
+            QuickOpenCandidate::RecentFile {
+                path: PathBuf::from("/ws/dialogs/notes.bin"),
+                file_name: "notes.bin".to_string(),
+                detail: "dialogs".to_string(),
+                format: None,
+            },
+            QuickOpenCandidate::WorkspaceFile {
+                path: PathBuf::from("/ws/src/my_dialogs.bin"),
+                file_name: "my_dialogs.bin".to_string(),
+                relative_path: "src/my_dialogs.bin".to_string(),
+            },
+        ];
+
+        let items = filter_items(&candidates, "dialogs");
+        assert_eq!(items.len(), 3);
+        assert!(matches!(&items[0], QuickOpenItem::WorkspaceFile { file_name, .. } if file_name == "my_dialogs.bin"));
+        assert!(matches!(&items[1], QuickOpenItem::RecentFile { file_name, .. } if file_name == "notes.bin"));
     }
 
     #[test]
