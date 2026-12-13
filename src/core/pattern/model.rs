@@ -18,6 +18,20 @@ pub fn generate_group_id() -> String {
     format!("grp-{id}")
 }
 
+/// Advances the rule ID counter past any persisted `pat-<N>` identifier to prevent post-restart collisions.
+pub fn sync_rule_id_counter(id: &str) {
+    if let Some(num) = id.strip_prefix("pat-").and_then(|s| s.parse::<u64>().ok()) {
+        PATTERN_RULE_ID_COUNTER.fetch_max(num.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
+/// Advances the group ID counter past any persisted `grp-<N>` identifier to prevent post-restart collisions.
+pub fn sync_group_id_counter(id: &str) {
+    if let Some(num) = id.strip_prefix("grp-").and_then(|s| s.parse::<u64>().ok()) {
+        PATTERN_GROUP_ID_COUNTER.fetch_max(num.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
 /// Matching mode for a pattern rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -410,9 +424,9 @@ impl Default for PatternGroup {
 }
 
 impl PatternGroup {
-    pub fn new(name: impl Into<String>) -> Self {
+    pub fn with_id(id: String, name: impl Into<String>) -> Self {
         Self {
-            id: generate_group_id(),
+            id,
             name: name.into(),
             enabled: true,
             collapsed: false,
@@ -440,10 +454,47 @@ impl Default for PatternCollection {
 }
 
 impl PatternCollection {
+    fn contains_group_id(&self, group_id: &str) -> bool {
+        self.groups.iter().any(|g| g.id == group_id)
+    }
+
+    fn contains_rule_id(&self, rule_id: &str) -> bool {
+        self.groups.iter().flat_map(|g| g.rules.iter()).any(|r| r.id == rule_id)
+    }
+
+    fn next_unique_group_id(&self) -> String {
+        loop {
+            let candidate = generate_group_id();
+            if !self.contains_group_id(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    fn next_unique_rule_id(&self) -> String {
+        loop {
+            let candidate = generate_rule_id();
+            if !self.contains_rule_id(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    /// Advances global ID counters past all persisted `grp-*` / `pat-*` IDs in this collection.
+    pub fn sync_id_counters(&self) {
+        for group in &self.groups {
+            sync_group_id_counter(&group.id);
+            for rule in &group.rules {
+                sync_rule_id_counter(&rule.id);
+            }
+        }
+    }
+
     /// Ensures at least one group exists and returns the ID of the first group.
     pub fn ensure_default_group(&mut self) -> String {
         if self.groups.is_empty() {
-            self.groups.push(PatternGroup::default());
+            let id = self.next_unique_group_id();
+            self.groups.push(PatternGroup::with_id(id, "Default"));
         }
         self.groups[0].id.clone()
     }
@@ -478,9 +529,8 @@ impl PatternCollection {
     }
 
     pub fn add_group(&mut self, name: impl Into<String>) -> String {
-        let group = PatternGroup::new(name);
-        let id = group.id.clone();
-        self.groups.push(group);
+        let id = self.next_unique_group_id();
+        self.groups.push(PatternGroup::with_id(id.clone(), name));
         id
     }
 
@@ -542,7 +592,12 @@ impl PatternCollection {
     }
 
     /// Adds a rule into the specified group (or falls back to the first/default group).
-    pub fn add_rule(&mut self, group_id: Option<&str>, rule: PatternRule) -> String {
+    pub fn add_rule(&mut self, group_id: Option<&str>, mut rule: PatternRule) -> String {
+        if rule.id.trim().is_empty() || self.contains_rule_id(&rule.id) {
+            rule.id = self.next_unique_rule_id();
+        } else {
+            sync_rule_id_counter(&rule.id);
+        }
         let rule_id = rule.id.clone();
         if let Some(gid) = group_id
             && let Some(group) = self.groups.iter_mut().find(|g| g.id == gid)
@@ -605,15 +660,17 @@ impl PatternCollection {
     }
 
     pub fn duplicate_rule(&mut self, rule_id: &str, copy_suffix: &str) -> Option<String> {
-        for group in &mut self.groups {
-            if let Some(idx) = group.rules.iter().position(|r| r.id == rule_id) {
-                let copy = group.rules[idx].duplicated(copy_suffix);
-                let new_id = copy.id.clone();
-                group.rules.insert(idx + 1, copy);
-                return Some(new_id);
-            }
-        }
-        None
+        let target = self
+            .groups
+            .iter()
+            .enumerate()
+            .find_map(|(g_idx, group)| group.rules.iter().position(|r| r.id == rule_id).map(|r_idx| (g_idx, r_idx)));
+        let (g_idx, r_idx) = target?;
+        let new_id = self.next_unique_rule_id();
+        let mut copy = self.groups[g_idx].rules[r_idx].duplicated(copy_suffix);
+        copy.id = new_id.clone();
+        self.groups[g_idx].rules.insert(r_idx + 1, copy);
+        Some(new_id)
     }
 
     pub fn move_rule_up(&mut self, rule_id: &str) -> bool {
@@ -642,7 +699,7 @@ impl PatternCollection {
         false
     }
 
-    /// Merges imported groups/rules into this collection, assigning fresh IDs to avoid collisions.
+    /// Merges imported groups/rules into this collection, assigning fresh unique IDs to avoid collisions.
     /// Returns the total number of imported rules.
     pub fn merge_imported(&mut self, imported: PatternCollection) -> usize {
         let mut imported_rules = 0usize;
@@ -651,13 +708,13 @@ impl PatternCollection {
                 continue;
             }
             for rule in &mut group.rules {
-                rule.id = generate_rule_id();
+                rule.id = self.next_unique_rule_id();
                 imported_rules += 1;
             }
             if let Some(existing) = self.groups.iter_mut().find(|g| g.name == group.name) {
                 existing.rules.extend(group.rules);
             } else {
-                group.id = generate_group_id();
+                group.id = self.next_unique_group_id();
                 self.groups.push(group);
             }
         }

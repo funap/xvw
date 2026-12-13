@@ -1,6 +1,9 @@
 //! Resilient TOML serialization and deserialization for pattern collections.
 
-use super::model::{PatternCollection, PatternColor, PatternGroup, PatternLineBreak, PatternMode, PatternRule, generate_group_id, generate_rule_id};
+use super::model::{
+    PatternCollection, PatternColor, PatternGroup, PatternLineBreak, PatternMode, PatternRule, generate_group_id, generate_rule_id, sync_group_id_counter,
+    sync_rule_id_counter,
+};
 use crate::core::encoding::Encoding;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -57,6 +60,28 @@ pub fn from_toml_str(input: &str) -> Result<PatternCollection, PatternCodecError
     };
 
     let master_enabled = table_field_or(root, "master_enabled", true);
+
+    // Pre-sync global ID counters across all persisted IDs before generating any replacement IDs
+    // so newly generated IDs after restart or deduplication can never collide with loaded entries.
+    if let Some(raw_groups) = root.get("groups").and_then(|v| v.as_array()) {
+        for raw_group in raw_groups {
+            let Some(gt) = raw_group.as_table() else {
+                continue;
+            };
+            let gid: String = table_field_or(gt, "id", String::new());
+            sync_group_id_counter(&gid);
+            if let Some(raw_rules) = gt.get("rules").and_then(|v| v.as_array()) {
+                for raw_rule in raw_rules {
+                    let Some(rt) = raw_rule.as_table() else {
+                        continue;
+                    };
+                    let rid: String = table_field_or(rt, "id", String::new());
+                    sync_rule_id_counter(&rid);
+                }
+            }
+        }
+    }
+
     let mut seen_group_ids = HashSet::new();
     let mut seen_rule_ids = HashSet::new();
     let mut groups = Vec::new();
@@ -67,9 +92,8 @@ pub fn from_toml_str(input: &str) -> Result<PatternCollection, PatternCodecError
                 continue;
             };
             let mut gid: String = table_field_or(gt, "id", String::new());
-            if gid.trim().is_empty() || !seen_group_ids.insert(gid.clone()) {
+            while gid.trim().is_empty() || !seen_group_ids.insert(gid.clone()) {
                 gid = generate_group_id();
-                seen_group_ids.insert(gid.clone());
             }
             let name = {
                 let raw_name: String = table_field_or(gt, "name", String::new());
@@ -85,9 +109,8 @@ pub fn from_toml_str(input: &str) -> Result<PatternCollection, PatternCodecError
                         continue;
                     };
                     let mut rid: String = table_field_or(rt, "id", String::new());
-                    if rid.trim().is_empty() || !seen_rule_ids.insert(rid.clone()) {
+                    while rid.trim().is_empty() || !seen_rule_ids.insert(rid.clone()) {
                         rid = generate_rule_id();
-                        seen_rule_ids.insert(rid.clone());
                     }
                     let rule = PatternRule {
                         id: rid,
@@ -119,5 +142,7 @@ pub fn from_toml_str(input: &str) -> Result<PatternCollection, PatternCodecError
         groups.push(PatternGroup::default());
     }
 
-    Ok(PatternCollection { master_enabled, groups })
+    let collection = PatternCollection { master_enabled, groups };
+    collection.sync_id_counters();
+    Ok(collection)
 }

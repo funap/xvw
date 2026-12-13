@@ -51,6 +51,12 @@ pub enum PatternPanelEvent {
     Import,
 }
 
+struct GroupRenameSession {
+    group_id: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 pub struct PatternPanel {
     pub editor: Option<Entity<Editor>>,
     pub focus_handle: FocusHandle,
@@ -61,9 +67,8 @@ pub struct PatternPanel {
     query_input: Entity<InputState>,
     bg_hex_input: Entity<InputState>,
     fg_hex_input: Entity<InputState>,
-    // Inline group rename state
-    renaming_group_id: Option<String>,
-    group_name_input: Entity<InputState>,
+    // Scoped inline group rename session (fresh InputState instance per edited group)
+    group_rename: Option<GroupRenameSession>,
     // Single-shot next/prev jump background task
     jump_task: Option<Task<()>>,
     is_panel_active: bool,
@@ -81,7 +86,6 @@ impl PatternPanel {
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.pattern.query_placeholder_hex").into_owned()));
         let bg_hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
         let fg_hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB"));
-        let group_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.pattern.group_name_placeholder").into_owned()));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&filter_input, window, |_this, _, event: &input::InputEvent, _window, cx| {
@@ -111,11 +115,6 @@ impl PatternPanel {
                 this.apply_draft_custom_hex(ColorTarget::Foreground, window, cx);
             }
         }));
-        subscriptions.push(cx.subscribe_in(&group_name_input, window, |this, _, event: &input::InputEvent, window, cx| {
-            if let input::InputEvent::PressEnter { .. } = event {
-                this.commit_group_rename(window, cx);
-            }
-        }));
         subscriptions.push(cx.observe_global::<PatternRegistry>(|_, cx| {
             cx.notify();
         }));
@@ -129,9 +128,11 @@ impl PatternPanel {
             this.name_input.update(cx, |input, cx| {
                 input.set_placeholder(t!("panel.pattern.name_placeholder").into_owned(), window, cx);
             });
-            this.group_name_input.update(cx, |input, cx| {
-                input.set_placeholder(t!("panel.pattern.group_name_placeholder").into_owned(), window, cx);
-            });
+            if let Some(session) = &this.group_rename {
+                session.input.update(cx, |input, cx| {
+                    input.set_placeholder(t!("panel.pattern.group_name_placeholder").into_owned(), window, cx);
+                });
+            }
             if let Some(draft) = &this.form_draft {
                 let mode = draft.mode;
                 this.update_query_placeholder(mode, window, cx);
@@ -148,8 +149,7 @@ impl PatternPanel {
             query_input,
             bg_hex_input,
             fg_hex_input,
-            renaming_group_id: None,
-            group_name_input,
+            group_rename: None,
             jump_task: None,
             is_panel_active: false,
             _editor_subscription: None,
@@ -232,7 +232,7 @@ impl PatternPanel {
     }
 
     fn open_form_with_values(&mut self, draft: PatternFormDraft, name: String, query: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.renaming_group_id = None;
+        self.group_rename = None;
         let bg_hex = draft.bg_color.to_hex_input();
         let fg_hex = draft.fg_color.to_hex_input();
         let mode = draft.mode;
@@ -260,7 +260,7 @@ impl PatternPanel {
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form_draft = None;
-        self.renaming_group_id = None;
+        self.group_rename = None;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -345,33 +345,44 @@ impl PatternPanel {
     fn add_new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let default_name = t!("panel.pattern.new_group_default").into_owned();
         let gid = PatternRegistry::mutate(cx, |col| col.add_group(default_name.clone()));
-        self.form_draft = None;
-        self.renaming_group_id = Some(gid);
-        self.group_name_input.update(cx, |input, cx| {
-            input.set_value(default_name, window, cx);
-            input.focus(window, cx);
-        });
-        cx.notify();
+        self.start_rename_group(&gid, &default_name, window, cx);
     }
 
     fn start_rename_group(&mut self, group_id: &str, current_name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.form_draft = None;
-        self.renaming_group_id = Some(group_id.to_string());
-        self.group_name_input.update(cx, |input, cx| {
-            input.set_value(current_name.to_string(), window, cx);
-            input.focus(window, cx);
+        let target_gid = group_id.to_string();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("panel.pattern.group_name_placeholder").into_owned()));
+        let sub_gid = target_gid.clone();
+        let subscription = cx.subscribe_in(&input, window, move |this, _, event: &input::InputEvent, window, cx| {
+            if let input::InputEvent::PressEnter { .. } = event {
+                this.commit_group_rename(Some(&sub_gid), window, cx);
+            }
+        });
+        input.update(cx, |state, cx| {
+            state.set_value(current_name.to_string(), window, cx);
+            state.focus(window, cx);
+        });
+        self.group_rename = Some(GroupRenameSession {
+            group_id: target_gid,
+            input,
+            _subscription: subscription,
         });
         cx.notify();
     }
 
-    fn commit_group_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(gid) = self.renaming_group_id.take() else {
+    fn commit_group_rename(&mut self, expected_group_id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(expected) = expected_group_id
+            && self.group_rename.as_ref().is_none_or(|s| s.group_id != expected)
+        {
+            return;
+        }
+        let Some(session) = self.group_rename.take() else {
             return;
         };
-        let new_name = self.group_name_input.read(cx).value().trim().to_string();
+        let new_name = session.input.read(cx).value().trim().to_string();
         if !new_name.is_empty() {
             PatternRegistry::mutate(cx, |col| {
-                col.rename_group(&gid, new_name);
+                col.rename_group(&session.group_id, new_name);
             });
         }
         self.focus_handle.focus(window, cx);
@@ -1077,7 +1088,7 @@ impl Render for PatternPanel {
 
             let gid = group.id.clone();
             let gname = group.name.clone();
-            let is_renaming = self.renaming_group_id.as_deref() == Some(group.id.as_str());
+            let renaming_input = self.group_rename.as_ref().filter(|s| s.group_id == group.id).map(|s| s.input.clone());
             let can_delete_group = collection.groups.len() > 1;
 
             let group_header = h_flex()
@@ -1119,8 +1130,10 @@ impl Render for PatternPanel {
                             }
                         })),
                 )
-                .child(if is_renaming {
+                .child(if let Some(rename_input) = renaming_input {
+                    let save_gid = gid.clone();
                     h_flex()
+                        .id(SharedString::from(format!("pat-grp-rename-box-{}", group.id)))
                         .key_context("GroupRename")
                         .on_action(cx.listener(|this, _: &CancelEdit, window, cx| {
                             this.cancel_edit(window, cx);
@@ -1128,14 +1141,14 @@ impl Render for PatternPanel {
                         .flex_1()
                         .min_w_0()
                         .gap_1()
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.group_name_input).xsmall()))
+                        .child(div().flex_1().min_w_0().child(Input::new(&rename_input).xsmall()))
                         .child(
                             Button::new(SharedString::from(format!("pat-grp-save-{}", group.id)))
                                 .ghost()
                                 .icon(IconName::Check)
                                 .with_size(Size::XSmall)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.commit_group_rename(window, cx);
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.commit_group_rename(Some(&save_gid), window, cx);
                                 })),
                         )
                         .into_any_element()
@@ -1230,7 +1243,10 @@ impl Render for PatternPanel {
                                     .icon(IconName::Delete)
                                     .with_size(Size::XSmall)
                                     .tooltip(t!("panel.pattern.delete_group_tooltip").into_owned())
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.group_rename.as_ref().is_some_and(|s| s.group_id == gid) {
+                                            this.group_rename = None;
+                                        }
                                         PatternRegistry::mutate(cx, |col| {
                                             col.remove_group(&gid);
                                         });

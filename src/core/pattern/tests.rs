@@ -264,3 +264,48 @@ query = "OK"
     assert_eq!(healed.groups[0].rules[0].bg_color, PatternColor::None);
     assert_eq!(healed.groups[0].rules[0].line_break, PatternLineBreak::None);
 }
+
+#[test]
+fn test_loaded_ids_advance_counters_and_prevent_group_or_rule_collisions() {
+    // Simulate a persisted patterns.toml loaded after restart whose numeric IDs sit ahead of or at the counter.
+    let persisted = r#"
+schema_version = 1
+master_enabled = true
+
+[[groups]]
+id = ""
+name = "MissingFirst"
+
+[[groups]]
+id = "grp-50000"
+name = "Default"
+[[groups.rules]]
+id = "pat-50000"
+name = "Existing"
+mode = "hex"
+query = "AA"
+"#;
+
+    let mut col = from_toml_str(persisted).expect("parse persisted");
+    assert_eq!(col.groups.len(), 2);
+    assert_ne!(col.groups[0].id, col.groups[1].id);
+    assert_eq!(col.groups[1].id, "grp-50000");
+
+    // Adding a new group must never collide with any existing group ID (including Default).
+    let added_gid = col.add_group("New Group");
+    assert_ne!(added_gid, col.groups[0].id);
+    assert_ne!(added_gid, col.groups[1].id);
+    assert!(col.rename_group(&added_gid, "Renamed"));
+    assert_eq!(col.groups[1].name, "Default");
+    assert_eq!(col.groups[2].name, "Renamed");
+
+    // Adding a rule with a colliding ID or a fresh rule must always produce a unique rule ID.
+    let mut dup_rule = PatternRule::new("DupID", PatternMode::Hex, "BB");
+    dup_rule.id = "pat-50000".to_string();
+    let assigned_rid = col.add_rule(Some(&added_gid), dup_rule);
+    assert_ne!(assigned_rid, "pat-50000");
+
+    let dup_copy_id = col.duplicate_rule("pat-50000", " (copy)").expect("duplicate");
+    assert_ne!(dup_copy_id, "pat-50000");
+    assert_ne!(dup_copy_id, assigned_rid);
+}
