@@ -10,7 +10,7 @@
 
 use std::cmp::Ordering;
 
-use crate::core::fuzzy_matcher::FuzzyMatcher;
+use crate::core::fuzzy_matcher::{FuzzyMatcher, char_equal_case_insensitive};
 
 /// Score thresholds modeled after VS Code's `fuzzyScorer.ts`.
 ///
@@ -20,17 +20,6 @@ use crate::core::fuzzy_matcher::FuzzyMatcher;
 /// 3. Matches spanning or hitting only the description/folder path (`< LABEL_SCORE_THRESHOLD`)
 pub const LABEL_PREFIX_SCORE_THRESHOLD: i32 = 1 << 21;
 pub const LABEL_SCORE_THRESHOLD: i32 = 1 << 20;
-
-#[inline]
-fn char_equal_case_insensitive(a: char, b: char) -> bool {
-    if a == b {
-        return true;
-    }
-    if a.is_ascii() && b.is_ascii() {
-        return a.eq_ignore_ascii_case(&b);
-    }
-    a.to_lowercase().eq(b.to_lowercase())
-}
 
 /// Normalizes Windows backslashes to forward slashes without changing UTF-8 byte lengths or offsets.
 fn normalize_path_separators(input: &str) -> String {

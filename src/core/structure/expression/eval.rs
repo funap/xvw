@@ -181,18 +181,6 @@ impl ExprValue {
 }
 
 impl ExprEvaluator {
-    /// Legacy evaluate - returns i64
-    pub fn evaluate(expr: &str, context: &HashMap<String, i64>, base_path: &[String]) -> i64 {
-        let ctx = EvalContext::simple(context, base_path);
-        Self::evaluate_rich(expr, &ctx).to_i64()
-    }
-
-    /// Legacy evaluate_bool
-    pub fn evaluate_bool(expr: &str, context: &HashMap<String, i64>, base_path: &[String]) -> bool {
-        let ctx = EvalContext::simple(context, base_path);
-        Self::evaluate_rich(expr, &ctx).to_bool()
-    }
-
     /// Rich evaluation returning ExprValue
     pub fn evaluate_rich(expr: &str, ctx: &EvalContext) -> ExprValue {
         if let Some(ast) = ExprAST::compile(expr) {
@@ -219,6 +207,7 @@ impl ExprEvaluator {
     }
 
     /// Evaluate with full context, return string
+    #[cfg(test)]
     pub fn eval_string(expr: &str, ctx: &EvalContext) -> String {
         Self::evaluate_rich(expr, ctx).to_string_val()
     }
@@ -236,11 +225,6 @@ impl ExprEvaluator {
     /// Evaluate pre-compiled AST returning bool
     pub fn eval_ast_bool(ast: &ExprAST, ctx: &EvalContext) -> bool {
         ast.eval(ctx).to_bool()
-    }
-
-    /// Evaluate pre-compiled AST returning string
-    pub fn eval_ast_string(ast: &ExprAST, ctx: &EvalContext) -> String {
-        ast.eval(ctx).to_string_val()
     }
 }
 
