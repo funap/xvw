@@ -48,7 +48,7 @@ pub(crate) fn extract_selection_decompress_target(editor: &crate::core::editor::
     let compressed_len = range.len();
     let address = doc.address_map.offset_to_address(offset);
     Some(SelectionDecompressTarget {
-        buffer: doc.buffer.clone(),
+        buffer: doc.buffer().clone(),
         source_path: doc.path().to_path_buf(),
         offset,
         compressed_len,
@@ -1383,7 +1383,7 @@ impl Workspace {
             let ed_view = editor_view.read(cx);
             let editor = ed_view.editor().read(cx);
             let doc = editor.document.read().expect("document read lock");
-            let total = doc.buffer.len();
+            let total = doc.buffer().len();
             let selection = editor.cursor.selection_range(total);
             let cursor = editor.cursor.offset.min(total);
 
@@ -1414,7 +1414,7 @@ impl Workspace {
                     let text = if len == 0 {
                         String::new()
                     } else {
-                        let slice = doc.buffer.get_range(start, len);
+                        let slice = doc.buffer().get_range(start, len);
                         if let Some(enc_rs) = editor.options.encoding.encoding_rs_ref() {
                             let (decoded, _, _) = enc_rs.decode(slice);
                             decoded.into_owned()
@@ -1435,7 +1435,7 @@ impl Workspace {
                     let text = if len == 0 {
                         String::new()
                     } else {
-                        let slice = doc.buffer.get_range(start, len);
+                        let slice = doc.buffer().get_range(start, len);
                         crate::core::format::format_hex_spaces(slice, hex_case)
                     };
                     (text, rust_i18n::t!("workspace.insert_kind_hex_bytes").into_owned())
@@ -1604,7 +1604,7 @@ impl Workspace {
             }
             let doc = ed.document.read().ok()?;
             let len = range.len().min(crate::ui::panels::pattern_panel::model::MAX_SELECTION_PATTERN_BYTES);
-            Some(doc.buffer.get_range(range.start, len).to_vec())
+            Some(doc.buffer().get_range(range.start, len).to_vec())
         });
         let Some(bytes) = selected_bytes else {
             return;

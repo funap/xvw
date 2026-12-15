@@ -123,7 +123,7 @@ impl SearchService {
         let (buffer_data, segments) = {
             let editor_read = editor.read(cx);
             let document = editor_read.document.read().expect("document read lock");
-            (document.buffer.clone(), document.address_map.segment_ranges())
+            (document.buffer().clone(), document.address_map.segment_ranges())
         };
 
         let search_task = self.search_with_segments(buffer_data, query, options, segments, cx);

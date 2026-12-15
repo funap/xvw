@@ -60,7 +60,7 @@ fn test_new_empty_file_document_properties() {
     let buffer = Buffer::new(data);
     let doc = Document::new(path.clone(), buffer);
     assert_eq!(doc.path, path);
-    assert_eq!(doc.buffer.len(), 0);
+    assert_eq!(doc.buffer().len(), 0);
     assert!(!doc.is_dirty());
     assert!(!doc.is_read_only());
 }

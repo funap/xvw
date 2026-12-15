@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::core::address_map::AddressMap;
 use crate::core::bookmark::BookmarkStore;
 use crate::core::buffer::Buffer;
@@ -36,10 +34,6 @@ pub struct DocumentMetadata {
 }
 
 impl DocumentMetadata {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Returns the attached Kaitai Struct definition if one is active.
     pub fn ksy_definition(&self) -> Option<Arc<KsyDefinition>> {
         match &self.structure_schema {
@@ -83,12 +77,16 @@ pub fn shift_offset_after_edit(offset: usize, start: usize, old_len: usize, new_
 }
 
 /// Represents a document processing unit that bundles a file buffer, edit history, and metadata.
+///
+/// Byte and history mutations must go through [`Self::apply_edit`], [`Self::undo`],
+/// [`Self::redo`], or [`Self::replace_bytes`] so `read_only`, `changes`, `address_map`,
+/// `bookmarks`, `custom_layout`, and `layout_version` invariants stay synchronized.
 pub struct Document {
     pub path: PathBuf,
-    pub buffer: Buffer,
-    pub history: History,
+    buffer: Buffer,
+    history: History,
     changes: UnsavedChanges,
-    pub last_saved_version: usize,
+    last_saved_version: usize,
     read_only: bool,
     pub address_map: AddressMap,
     pub format: FileFormat,
@@ -187,6 +185,7 @@ impl Document {
     }
 
     /// Returns a slice of the document's byte data.
+    #[cfg(test)]
     pub fn data(&self) -> &[u8] {
         self.buffer.data()
     }
@@ -196,21 +195,6 @@ impl Document {
         &self.history
     }
 
-    /// Returns a reference to the document's address map.
-    pub fn address_map(&self) -> &AddressMap {
-        &self.address_map
-    }
-
-    /// Returns a reference to the document's metadata.
-    pub fn metadata(&self) -> &DocumentMetadata {
-        &self.metadata
-    }
-
-    /// Returns a mutable reference to the document's metadata.
-    pub fn metadata_mut(&mut self) -> &mut DocumentMetadata {
-        &mut self.metadata
-    }
-
     /// Changes the file path used by subsequent save operations.
     pub fn set_path(&mut self, path: PathBuf) {
         self.path = path;
@@ -218,6 +202,7 @@ impl Document {
 
     /// Atomically replaces bytes, adjusting address map and layout metadata.
     /// Does nothing and returns false if the document is read-only.
+    #[cfg(test)]
     pub fn replace_bytes(&mut self, offset: usize, old_len: usize, new_bytes: &[u8]) -> bool {
         if self.read_only {
             return false;
@@ -234,7 +219,11 @@ impl Document {
         true
     }
 
-    /// Returns true if the document has unsaved changes.
+    /// Returns true if the current undo-history state differs from the last-saved state ID.
+    ///
+    /// Note: unlike [`Self::has_unsaved_changes`] (which compares actual byte diffs against the
+    /// last-saved snapshot), this tracks whether the history pointer has returned to the exact
+    /// saved revision.
     pub fn is_dirty(&self) -> bool {
         self.history.state_id() != self.last_saved_version
     }
@@ -279,15 +268,6 @@ impl Document {
     /// Increments the layout version, invalidating any cached line maps.
     pub fn bump_layout_version(&mut self) {
         self.metadata.bump_layout_version();
-    }
-
-    /// Adjusts layout breaks, joins, empty lines, and bookmarks after a byte range edit.
-    pub fn adjust_metadata_after_edit(&mut self, start: usize, old_len: usize, new_len: usize) {
-        let shift = |offset: usize| shift_offset_after_edit(offset, start, old_len, new_len);
-
-        self.bump_layout_version();
-        self.metadata.custom_layout.adjust_after_edit(start, old_len, new_len, shift);
-        self.metadata.bookmarks.adjust_after_edit(start, old_len, new_len, shift);
     }
 
     /// Applies a raw byte replacement without checking `read_only`, returning the new buffer length.

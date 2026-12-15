@@ -423,7 +423,7 @@ impl PatternPanel {
                 } else {
                     ed.selection_range().map(|r| r.start).unwrap_or(ed.cursor.offset)
                 };
-                (d.buffer.clone(), d.address_map.segment_ranges(), ed.options.encoding, anchor)
+                (d.buffer().clone(), d.address_map.segment_ranges(), ed.options.encoding, anchor)
             })
         }) else {
             return;

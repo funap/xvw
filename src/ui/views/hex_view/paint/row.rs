@@ -134,8 +134,8 @@ pub struct RowPaintParams<'a> {
 
 pub fn build_cached_row(params: &RowPaintParams, offset: usize, next_offset: usize, window: &mut Window) -> CachedRow {
     let chunk_len = next_offset - offset;
-    let chunk = params.doc.buffer.get_range(offset, chunk_len);
-    let total_size = params.doc.buffer.len();
+    let chunk = params.doc.buffer().get_range(offset, chunk_len);
+    let total_size = params.doc.buffer().len();
     let is_struct_mode = params.parse_result.is_some();
     let is_live_structure_parse = params.is_parsing_structure || params.parse_result.is_some_and(ParseResult::is_live);
     let font = params.font;
@@ -226,7 +226,7 @@ pub fn build_cached_row(params: &RowPaintParams, offset: usize, next_offset: usi
     let ascii_glyphs = if params.show_ascii && chunk_len > 0 && !is_collapsed_struct_row {
         let mut ascii_text = String::with_capacity(chunk.len());
         let mut cell_spans = Vec::with_capacity(chunk.len());
-        for_each_ascii_char(params.encoding, params.doc.buffer.data(), offset, chunk.len(), |j, item| {
+        for_each_ascii_char(params.encoding, params.doc.buffer().data(), offset, chunk.len(), |j, item| {
             let c = item.character();
             let text_byte_start = ascii_text.len();
             ascii_text.push(c);
@@ -495,13 +495,13 @@ fn paint_row_address(
 }
 
 pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) {
-    let total_size = params.doc.buffer.len();
+    let total_size = params.doc.buffer().len();
     let Some((offset, next_offset)) = row_byte_range(params.line_starts, params.row_idx, total_size) else {
         return;
     };
 
     let chunk_len = next_offset - offset;
-    let chunk = params.doc.buffer.get_range(offset, chunk_len);
+    let chunk = params.doc.buffer().get_range(offset, chunk_len);
     let active_cursor_offset = if params.insert_mode {
         params.insert_cursor_offset
     } else {
@@ -1197,10 +1197,10 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                     let item_end_offset = offset + group.chunk_end;
                     let cursor_geometry = if params.insert_cursor_offset >= item_start_offset && params.insert_cursor_offset < item_end_offset {
                         hex_insert_cursor_geometry(*group, params.insert_cursor_offset.saturating_sub(offset), insert_cursor_params)
-                    } else if params.insert_cursor_offset == params.doc.buffer.len()
+                    } else if params.insert_cursor_offset == params.doc.buffer().len()
                         && item_idx + 1 == hex_source_ref.groups.len()
                         && item_end_offset == next_offset
-                        && next_offset == params.doc.buffer.len()
+                        && next_offset == params.doc.buffer().len()
                     {
                         Some(hex_insert_cursor_end_geometry(*group, text_origin_x, params.hex_cell_width, params.group_size))
                     } else {
@@ -1422,8 +1422,8 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                 if insert_cursor_active && is_cursor_row {
                     let cursor_x = if params.insert_cursor_offset >= offset && params.insert_cursor_offset < next_offset {
                         Some(ascii_content_start_x + px((params.insert_cursor_offset - offset) as f32 * ascii_cell_width))
-                    } else if params.insert_cursor_offset == params.doc.buffer.len()
-                        && next_offset == params.doc.buffer.len()
+                    } else if params.insert_cursor_offset == params.doc.buffer().len()
+                        && next_offset == params.doc.buffer().len()
                         && params.insert_cursor_offset == next_offset
                     {
                         Some(ascii_content_start_x + px(chunk_len as f32 * ascii_cell_width))

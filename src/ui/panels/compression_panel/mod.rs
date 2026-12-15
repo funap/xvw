@@ -302,8 +302,8 @@ impl CompressionPanel {
         let editor = self.editor.as_ref()?.read(cx);
         let document = editor.document.read().expect("document read lock");
         Some(ScanSignature {
-            content_state: document.history.state_id(),
-            byte_len: document.buffer.len(),
+            content_state: document.history().state_id(),
+            byte_len: document.buffer().len(),
         })
     }
 
@@ -371,7 +371,7 @@ impl CompressionPanel {
         let (buffer_data, segment_ranges) = {
             let editor = editor_entity.read(cx);
             let document = editor.document.read().expect("document read lock");
-            (document.buffer.clone(), document.address_map.segment_ranges())
+            (document.buffer().clone(), document.address_map.segment_ranges())
         };
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -457,7 +457,7 @@ impl CompressionPanel {
             let editor = editor_entity.read(cx);
             let document = editor.document.read().expect("document read lock");
             (
-                document.buffer.clone(),
+                document.buffer().clone(),
                 document.path().to_path_buf(),
                 document.address_map.offset_to_address(offset),
             )

@@ -924,7 +924,7 @@ impl HexView {
                         .document
                         .read()
                         .ok()
-                        .map(|doc| doc.offset_to_address(doc.buffer.len().saturating_sub(1)))
+                        .map(|doc| doc.offset_to_address(doc.buffer().len().saturating_sub(1)))
                         .unwrap_or(0)
                 };
                 self.address_col_width = address_col_width_for_font_size(f32::from(self.font_size_prop), max_address);
@@ -1349,7 +1349,7 @@ impl HexView {
 
     fn viewport_byte_range_with_doc_state(&self, editor: &Editor) -> (usize, usize, usize, usize) {
         let doc = editor.document.read().expect("document read lock");
-        let total_size = doc.buffer.len();
+        let total_size = doc.buffer().len();
         let layout_version = doc.layout_version();
         let line_starts = editor.line_starts_for_doc(&doc);
         let clamped_top = self.scroll.scroll_offset.min(line_starts.len().saturating_sub(1));

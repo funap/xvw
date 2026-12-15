@@ -555,7 +555,7 @@ impl EditorView {
             let encoding = editor.options.encoding;
             editor.selection_range().and_then(|range| {
                 let doc = editor.document.read().ok()?;
-                let data = doc.buffer.data();
+                let data = doc.buffer().data();
                 let end = range.end.min(data.len());
                 if range.start >= end {
                     return None;
@@ -767,7 +767,7 @@ impl EditorView {
             let data = if q.is_empty() {
                 None
             } else {
-                ed.document.read().ok().map(|doc| (doc.buffer.clone(), doc.address_map.segment_ranges()))
+                ed.document.read().ok().map(|doc| (doc.buffer().clone(), doc.address_map.segment_ranges()))
             };
             (q, m, f, enc, find_gen, data)
         };
@@ -922,7 +922,7 @@ impl EditorView {
 
         let (doc_gen, encoding) = {
             let ed = self.editor.read(cx);
-            let doc_gen = ed.document.read().map(|d| d.history.state_id()).unwrap_or(0);
+            let doc_gen = ed.document.read().map(|d| d.history().state_id()).unwrap_or(0);
             (doc_gen, ed.options.encoding)
         };
         self.last_pattern_break_sync = (revision, doc_gen, encoding);
@@ -952,7 +952,7 @@ impl EditorView {
             let scan_inputs = editor.update(cx, |ed, _cx| {
                 let generation = ed.pattern_state.begin_scan();
                 let doc = ed.document.read().ok()?;
-                Some((generation, doc.buffer.clone(), doc.address_map.segment_ranges(), ed.options.encoding))
+                Some((generation, doc.buffer().clone(), doc.address_map.segment_ranges(), ed.options.encoding))
             });
 
             let Some((generation, buffer, segments, current_encoding)) = scan_inputs else {
@@ -1099,7 +1099,7 @@ impl EditorView {
                         Vec::new()
                     }
                 } else if let Some(doc) = doc_guard.as_deref() {
-                    let ranges = scan_viewport_ranges(doc.buffer.data(), compiled, &segments, start, end);
+                    let ranges = scan_viewport_ranges(doc.buffer().data(), compiled, &segments, start, end);
                     build_range_hl(&ranges)
                 } else {
                     Vec::new()
@@ -1110,7 +1110,7 @@ impl EditorView {
 
             // 2. Find Widget highlights (ONLY IF self.is_search_visible && search_bar has query)
             let find_hl = if let (Some(compiled), Some(doc)) = (find_compiled, doc_guard.as_deref()) {
-                let ranges = scan_viewport_ranges(doc.buffer.data(), compiled, &segments, start, end);
+                let ranges = scan_viewport_ranges(doc.buffer().data(), compiled, &segments, start, end);
                 let (search_color, current_result_color) = (search_colors.match_passive, search_colors.match_active);
                 let anchor = editor.selection_range().map(|r| r.start).unwrap_or(editor.cursor.offset);
                 let mut list = Vec::with_capacity(ranges.len());
@@ -1767,7 +1767,7 @@ impl EditorView {
         self.editor.update(cx, |editor, cx| {
             let target_range = {
                 let doc = editor.document.read().expect("document read lock");
-                doc.address_map.resolve_jump_range(range, doc.buffer.len())
+                doc.address_map.resolve_jump_range(range, doc.buffer().len())
             };
             editor.go_to_range(target_range);
             cx.notify();

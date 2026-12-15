@@ -257,7 +257,7 @@ mod tests {
         store.items.push(item2);
 
         // Hide Red bookmarks
-        store.hidden_colors.insert(BookmarkColor::Red);
+        store.hide_color(BookmarkColor::Red);
         let folds = store.computed_folded_regions(100);
         assert_eq!(folds.len(), 1);
         assert_eq!(folds.get(&10), Some(&30));

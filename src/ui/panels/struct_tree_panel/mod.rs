@@ -417,7 +417,7 @@ impl StructTreePanel {
     fn sync_fields(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let (current_parse_id, cursor_offset, has_proto_cfg, has_ksy_def) = {
             let editor_lock = editor.read(cx);
-            let doc_version = editor_lock.document.read().ok().map(|d| d.history.version()).unwrap_or(0);
+            let doc_version = editor_lock.document.read().ok().map(|d| d.history().version()).unwrap_or(0);
             let parse_id = editor_lock.parse_result().map(|r| {
                 (
                     r.definition_id.clone(),

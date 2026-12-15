@@ -273,7 +273,7 @@ impl DiffService {
         let (left_buf, right_buf) = {
             let left_doc = left.read().expect("left document read lock");
             let right_doc = right.read().expect("right document read lock");
-            (left_doc.buffer.clone(), right_doc.buffer.clone())
+            (left_doc.buffer().clone(), right_doc.buffer().clone())
         };
         cx.background_executor()
             .spawn(async move { compute_simple_diff(left_buf.data(), right_buf.data()) })
@@ -336,8 +336,8 @@ mod tests {
         let left_doc = Arc::new(RwLock::new(Document::new(PathBuf::from("left.bin"), Buffer::new(vec![0x01, 0x02, 0x03]))));
         let right_doc = Arc::new(RwLock::new(Document::new(PathBuf::from("right.bin"), Buffer::new(vec![0x01, 0xFF, 0x03]))));
 
-        let left_buf = left_doc.read().unwrap().buffer.clone();
-        let right_buf = right_doc.read().unwrap().buffer.clone();
+        let left_buf = left_doc.read().unwrap().buffer().clone();
+        let right_buf = right_doc.read().unwrap().buffer().clone();
         let diff = compute_simple_diff(left_buf.data(), right_buf.data());
 
         assert_eq!(diff.chunks.len(), 3);

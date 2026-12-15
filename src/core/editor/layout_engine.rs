@@ -63,7 +63,7 @@ impl LayoutCacheKey {
             && self.bookmarks_version == doc.metadata.bookmarks.version()
             && self.pattern_breaks_version == pattern_breaks_version
             && self.bytes_per_row == bytes_per_row
-            && self.total_size == doc.buffer.len()
+            && self.total_size == doc.buffer().len()
             && self.show_inline_structure_view == show_inline_structure_view
             && self.is_parsing_structure == is_parsing_structure
             && self.parse_result_identity == Self::parse_identity(&doc.metadata.parse_result)
@@ -203,9 +203,7 @@ impl LayoutEngine {
         let meta = &doc.metadata;
         let structure_view_active = Self::is_structure_view_active(doc, show_inline_structure_view, is_parsing_structure);
         !meta.custom_layout.is_empty()
-            || !meta.bookmarks.hidden_colors.is_empty()
-            || !meta.bookmarks.hidden_ids.is_empty()
-            || meta.bookmarks.hide_unbookmarked
+            || meta.bookmarks.has_any_visibility_filter()
             || structure_view_active
             || (has_pattern_breaks && !structure_view_active)
             || doc.address_map.has_gaps()
@@ -252,7 +250,7 @@ impl LayoutEngine {
     ) -> LineMap {
         let current_layout_version = doc.layout_version();
         let bytes_per_row = self.bytes_per_row.get();
-        let total_size = doc.buffer.len();
+        let total_size = doc.len();
 
         let cache_hit = self.cached_key.borrow().as_ref().is_some_and(|key| {
             key.matches(
@@ -284,9 +282,7 @@ impl LayoutEngine {
         let map = if structure_view_active
             && collapsed_struct_ids.is_empty()
             && meta.custom_layout.is_empty()
-            && meta.bookmarks.hidden_colors.is_empty()
-            && meta.bookmarks.hidden_ids.is_empty()
-            && !meta.bookmarks.hide_unbookmarked
+            && !meta.bookmarks.has_any_visibility_filter()
             && !doc.address_map.has_gaps()
             && let Some(parse_res) = &meta.parse_result
             && let Some(line_map) = &parse_res.structure_line_map

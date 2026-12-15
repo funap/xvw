@@ -181,7 +181,7 @@ impl DocumentService {
     /// Finalizes saving a document by verifying that history state has not changed,
     /// marking it as saved, and notifying observers.
     pub fn finalize_save_state(&self, document: &Arc<RwLock<Document>>, expected_state_id: usize, cx: &mut App) -> bool {
-        let should_mark = document.read().map(|doc| doc.history.state_id() == expected_state_id).unwrap_or(false);
+        let should_mark = document.read().map(|doc| doc.history().state_id() == expected_state_id).unwrap_or(false);
         if should_mark {
             if let Ok(mut doc_write) = document.write() {
                 doc_write.mark_as_saved();
@@ -199,7 +199,7 @@ impl DocumentService {
 
         if let Ok(mut doc_write) = document.write() {
             doc_write.set_path(new_path.clone());
-            if doc_write.history.state_id() == expected_state_id {
+            if doc_write.history().state_id() == expected_state_id {
                 doc_write.mark_as_saved();
             }
         }
@@ -352,7 +352,7 @@ impl DocumentService {
             }
             (
                 document.path().to_path_buf(),
-                document.buffer.clone(),
+                document.buffer().clone(),
                 document.address_map.clone(),
                 document.format,
             )
@@ -370,7 +370,7 @@ impl DocumentService {
         let (buffer, address_map, format) = {
             let document = document.read().expect("document read lock");
             let target_format = determine_export_format(&path, document.format);
-            (document.buffer.clone(), document.address_map.clone(), target_format)
+            (document.buffer().clone(), document.address_map.clone(), target_format)
         };
         cx.background_executor().spawn(async move {
             let bytes_to_write = export_document_bytes(buffer.data(), &address_map, format);
@@ -389,7 +389,7 @@ impl DocumentService {
     ) -> Task<Result<(), DocumentServiceError>> {
         let (contents, address_map) = {
             let doc = document.read().expect("document read lock");
-            (doc.buffer.data().to_vec(), doc.address_map.clone())
+            (doc.buffer().data().to_vec(), doc.address_map.clone())
         };
         cx.background_executor().spawn(async move {
             let bytes = export_fn(&contents, &address_map);
@@ -451,7 +451,7 @@ mod tests {
 
         let service = DocumentService::new();
         let first = service.open_file(file.path().to_path_buf()).await.expect("open test file");
-        assert_eq!(first.read().unwrap().buffer.data(), &[0x10, 0x20, 0x30]);
+        assert_eq!(first.read().unwrap().buffer().data(), &[0x10, 0x20, 0x30]);
         assert!(first.read().unwrap().is_read_only());
 
         let second = service.open_file(file.path().to_path_buf()).await.expect("open cached file");
@@ -496,11 +496,11 @@ mod tests {
         assert!(!crate::core::format::is_mot_extension(&bin_path));
         assert!(crate::core::format::is_mot_extension(&mot_path));
 
-        let bin_bytes = crate::core::format::export_raw_binary(doc.buffer.data(), &doc.address_map, 0x00);
+        let bin_bytes = crate::core::format::export_raw_binary(doc.buffer().data(), &doc.address_map, 0x00);
         assert_eq!(bin_bytes.len(), 10);
         assert_eq!(bin_bytes, vec![0, 0, 0, 0, 0x11, 0x22, 0, 0, 0x33, 0x44]);
 
-        let mot_string = crate::core::format::export_motorola_srec(doc.buffer.data(), &doc.address_map);
+        let mot_string = crate::core::format::export_motorola_srec(doc.buffer().data(), &doc.address_map);
         assert!(mot_string.contains("S1") || mot_string.contains("S2") || mot_string.contains("S3"));
     }
 
@@ -514,7 +514,7 @@ mod tests {
         let doc = doc_arc.read().unwrap();
 
         // The buffer must contain the literal raw ASCII bytes of the file, not decoded segments.
-        assert_eq!(doc.buffer.data(), hex_content.as_bytes());
+        assert_eq!(doc.buffer().data(), hex_content.as_bytes());
         assert_eq!(doc.address_map, crate::core::address_map::AddressMap::default());
         assert_eq!(doc.format, crate::core::format::FileFormat::Binary);
     }
@@ -528,7 +528,7 @@ mod tests {
         let b64_path = PathBuf::from("output.b64");
         assert!(crate::core::format::is_base64_extension(&b64_path));
 
-        let b64_string = crate::core::format::export_base64(doc.buffer.data(), &map);
+        let b64_string = crate::core::format::export_base64(doc.buffer().data(), &map);
         assert_eq!(b64_string.trim(), "SGVsbG8=");
         let parsed = crate::core::format::parse_base64(&b64_string).expect("parse exported base64");
         assert_eq!(parsed, b"Hello");
@@ -540,8 +540,8 @@ mod tests {
         let service = DocumentService::new();
         let doc_arc = service.open_file(file.path().to_path_buf()).await.expect("open empty file");
         let doc = doc_arc.read().unwrap();
-        assert!(doc.buffer.is_empty());
-        assert_eq!(doc.buffer.len(), 0);
+        assert!(doc.buffer().is_empty());
+        assert_eq!(doc.buffer().len(), 0);
     }
 
     #[test]
@@ -578,7 +578,7 @@ mod tests {
             .expect("import hex file");
 
         assert_eq!(opened.detected_format, FileFormat::IntelHex);
-        assert_eq!(opened.document.read().unwrap().buffer.data(), &[1, 2, 3, 4]);
+        assert_eq!(opened.document.read().unwrap().buffer().data(), &[1, 2, 3, 4]);
 
         let second = service
             .open_or_import_file(file.path().to_path_buf(), Some(FileFormat::IntelHex))
@@ -599,7 +599,7 @@ mod tests {
             .expect("import srec file");
 
         assert_eq!(opened.detected_format, FileFormat::MotorolaSrec);
-        assert_eq!(opened.document.read().unwrap().buffer.data(), &[1, 2, 3, 4]);
+        assert_eq!(opened.document.read().unwrap().buffer().data(), &[1, 2, 3, 4]);
     }
 
     #[test]

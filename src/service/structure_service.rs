@@ -350,7 +350,7 @@ impl StructureService {
         let (doc_arc, doc_path, generation) = editor_entity.update(cx, |editor, cx| {
             let (total, path) = {
                 let doc = editor.document.read().expect("document read lock");
-                (doc.buffer.len(), doc.path().to_path_buf())
+                (doc.buffer().len(), doc.path().to_path_buf())
             };
             editor.structure.start_async_parse(total, cancel_token.clone());
             editor.set_ksy_definition(ksy.clone());
@@ -368,7 +368,7 @@ impl StructureService {
         let mailbox = Arc::new(ParseUpdateMailbox::new());
         let producer_mailbox = mailbox.clone();
 
-        let buffer = doc_arc.read().map(|doc| doc.buffer.clone()).unwrap_or_else(|_| Buffer::empty());
+        let buffer = doc_arc.read().map(|doc| doc.buffer().clone()).unwrap_or_else(|_| Buffer::empty());
 
         let progress_mailbox = producer_mailbox.clone();
         self.parse_structure_async(
@@ -465,7 +465,7 @@ impl StructureService {
         let (doc_arc, doc_path, generation) = editor_entity.update(cx, |editor, cx| {
             let (total, path) = {
                 let doc = editor.document.read().expect("document read lock");
-                (doc.buffer.len(), doc.path().to_path_buf())
+                (doc.buffer().len(), doc.path().to_path_buf())
             };
             editor.structure.start_async_parse(total, cancel_token.clone());
             editor.set_protobuf_config(config.clone());
@@ -479,7 +479,7 @@ impl StructureService {
             service.notify_document_changed(path, cx);
         }
 
-        let buffer = doc_arc.read().map(|doc| doc.buffer.clone()).unwrap_or_else(|_| Buffer::empty());
+        let buffer = doc_arc.read().map(|doc| doc.buffer().clone()).unwrap_or_else(|_| Buffer::empty());
         let editor_entity = editor_entity.clone();
         let parse_task = cx.background_executor().spawn(async move {
             let total_size = buffer.len();

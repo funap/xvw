@@ -184,7 +184,7 @@ impl VisualMapPanel {
     fn buffer_len(&self, cx: &App) -> usize {
         self.editor
             .as_ref()
-            .and_then(|ed| ed.read(cx).document.read().ok().map(|d| d.buffer.len()))
+            .and_then(|ed| ed.read(cx).document.read().ok().map(|d| d.buffer().len()))
             .unwrap_or(0)
     }
 
@@ -203,7 +203,7 @@ impl VisualMapPanel {
     fn state_id(&self, cx: &App) -> usize {
         self.editor
             .as_ref()
-            .and_then(|ed| ed.read(cx).document.read().ok().map(|d| d.history.state_id()))
+            .and_then(|ed| ed.read(cx).document.read().ok().map(|d| d.history().state_id()))
             .unwrap_or(0)
     }
 
@@ -463,7 +463,15 @@ impl VisualMapPanel {
                 if let Some(editor) = &self.editor
                     && let Ok(doc) = editor.read(cx).document.read()
                 {
-                    hovered = decode_hovered_pixel(doc.buffer.data(), row, col, self.cols, self.header_offset, self.color_mode, self.is_big_endian);
+                    hovered = decode_hovered_pixel(
+                        doc.buffer().data(),
+                        row,
+                        col,
+                        self.cols,
+                        self.header_offset,
+                        self.color_mode,
+                        self.is_big_endian,
+                    );
                 }
             }
         }

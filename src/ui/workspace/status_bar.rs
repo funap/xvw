@@ -238,10 +238,10 @@ impl Render for StatusBar {
                 let summary = d.unsaved_changes().summary();
                 let hint_display = d
                     .unsaved_changes()
-                    .cursor_change_hint(hint_target.0, hint_target.1, d.buffer.data())
+                    .cursor_change_hint(hint_target.0, hint_target.1, d.buffer().data())
                     .map(|hint| format_unsaved_cursor_hint(&hint, hex_case));
                 let val_pair = if let Some((offset, len)) = target {
-                    let slice = d.buffer.get_range(offset, len);
+                    let slice = d.buffer().get_range(offset, len);
                     if slice.len() == len && len > 0 {
                         let (uint_val, hex_str) = decode_uint_value_with_case(slice, editor.options.is_big_endian, hex_case);
                         let text_repr = format_text_repr(classify_text_repr(slice, editor.options.encoding));

@@ -1063,7 +1063,7 @@ impl Workspace {
             let document_read = document.read().expect("document read lock");
             (
                 document.clone(),
-                document_read.history.state_id(),
+                document_read.history().state_id(),
                 document_read.is_read_only(),
                 document_read.path().to_path_buf(),
                 document_read.format,
@@ -1250,7 +1250,7 @@ impl Workspace {
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")));
             (
                 document.clone(),
-                document_read.history.state_id(),
+                document_read.history().state_id(),
                 default_name,
                 parent_dir,
                 default_ext,
@@ -1573,7 +1573,7 @@ async fn save_single_dirty_document(
             Ok(guard) => guard,
             Err(p) => p.into_inner(),
         };
-        (doc_read.path().to_path_buf(), doc_read.history.state_id(), doc_read.format)
+        (doc_read.path().to_path_buf(), doc_read.history().state_id(), doc_read.format)
     };
 
     if !path.exists() {

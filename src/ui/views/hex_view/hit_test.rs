@@ -21,7 +21,7 @@ impl HexView {
         }
         let row_offset_in_view = ((rel_y - top_overscroll_px) / row_height).floor() as usize;
         let row_idx = self.scroll.scroll_offset + row_offset_in_view;
-        let total_size = doc.buffer.len();
+        let total_size = doc.buffer().len();
         let bytes_per_row = line_starts.max_bytes_per_row();
         let last_line_idx = line_starts.len().saturating_sub(1);
         let last_line_start = line_starts.get(last_line_idx).unwrap_or(0);
@@ -34,7 +34,7 @@ impl HexView {
         let next_offset = if is_eof_row {
             total_size
         } else {
-            line_starts.get(row_idx + 1).unwrap_or(doc.buffer.len())
+            line_starts.get(row_idx + 1).unwrap_or(doc.buffer().len())
         };
         let chunk_len = next_offset.saturating_sub(line_offset);
         if !is_eof_row && editor.is_folded(line_offset) {
@@ -83,7 +83,7 @@ impl HexView {
             let raw_idx = ascii_byte_index_from_world_x(world_x, ascii_column, self.scroll.ascii_scroll_x, self.ascii_cell_width());
             if raw_idx < chunk_len {
                 let abs_offset = line_offset + raw_idx;
-                let char_range = self.encoding.char_range_at(doc.buffer.data(), abs_offset);
+                let char_range = self.encoding.char_range_at(doc.buffer().data(), abs_offset);
                 return Some(EditTarget::Ascii { offset: char_range.start });
             }
             let is_last_row = row_idx + 1 == line_starts.len();
@@ -94,7 +94,7 @@ impl HexView {
             }
             if !insert_mode && chunk_len > 0 && raw_idx >= chunk_len {
                 let abs_offset = line_offset + chunk_len - 1;
-                let char_range = self.encoding.char_range_at(doc.buffer.data(), abs_offset);
+                let char_range = self.encoding.char_range_at(doc.buffer().data(), abs_offset);
                 return Some(EditTarget::Ascii { offset: char_range.start });
             }
             return None;
@@ -106,7 +106,7 @@ impl HexView {
 
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let source = build_hex_text_source(
-            doc.buffer.get_range(line_offset, chunk_len),
+            doc.buffer().get_range(line_offset, chunk_len),
             line_offset,
             self.radix,
             self.group_size,
@@ -175,7 +175,7 @@ impl HexView {
 
         let editor = self.editor.read(cx);
         let doc = editor.document.read().ok()?;
-        let buffer_len = doc.buffer.len();
+        let buffer_len = doc.buffer().len();
         if buffer_len == 0 {
             return Some(0);
         }
@@ -254,12 +254,12 @@ impl HexView {
             }
             let raw_idx = raw_idx.min(chunk_len.saturating_sub(1));
             let abs_offset = line_offset + raw_idx;
-            let char_range = self.encoding.char_range_at(doc.buffer.data(), abs_offset);
+            let char_range = self.encoding.char_range_at(doc.buffer().data(), abs_offset);
             char_range.start.saturating_sub(line_offset)
         } else {
             let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
             let source = build_hex_text_source(
-                doc.buffer.get_range(line_offset, chunk_len),
+                doc.buffer().get_range(line_offset, chunk_len),
                 line_offset,
                 self.radix,
                 self.group_size,

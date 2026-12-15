@@ -114,7 +114,7 @@ pub struct BookmarkSessionMut<'a> {
 impl<'a> BookmarkSessionMut<'a> {
     fn mutate_layout<R>(&mut self, f: impl FnOnce(&mut crate::core::bookmark::BookmarkStore, usize) -> R) -> R {
         let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
+        let total = doc.buffer().len();
         doc.bump_layout_version();
         f(&mut doc.metadata.bookmarks, total)
     }
@@ -452,7 +452,7 @@ impl Editor {
 
     pub fn total_size(&self) -> usize {
         let binding = self.document.read().expect("document read lock");
-        let buffer = &binding.buffer;
+        let buffer = &binding.buffer();
         buffer.len()
     }
 
@@ -486,7 +486,7 @@ impl Editor {
 
     pub fn value_at_cursor(&self) -> Option<u8> {
         let binding = self.document.read().expect("document read lock");
-        let buffer = &binding.buffer;
+        let buffer = &binding.buffer();
         buffer.data().get(self.cursor.offset).copied()
     }
 
@@ -906,7 +906,13 @@ impl Editor {
         let total = self.total_size();
         let start = range.start.min(total);
         let end = range.end.min(total).max(start);
-        let old = self.document.read().expect("document read lock").buffer.get_range(start, end - start).to_vec();
+        let old = self
+            .document
+            .read()
+            .expect("document read lock")
+            .buffer()
+            .get_range(start, end - start)
+            .to_vec();
         if old == replacement {
             self.set_cursor_offset_exact(cursor_after);
             return false;
@@ -1030,7 +1036,7 @@ impl Editor {
         let compiled = self.find_state.compiled_search(self.options.encoding).ok()?;
         let anchor = self.selection_range().map(|r| r.start).unwrap_or(self.cursor.offset);
         let doc = self.document.read().ok()?;
-        let data = doc.buffer.data();
+        let data = doc.buffer().data();
         let segments = doc.address_map.segment_ranges();
         let from_offset = anchor.saturating_add(1);
         let (range, wrapped) = crate::core::search::find_next_range_segmented(data, &compiled, from_offset, &segments)?;
@@ -1048,7 +1054,7 @@ impl Editor {
         let compiled = self.find_state.compiled_search(self.options.encoding).ok()?;
         let anchor = self.selection_range().map(|r| r.start).unwrap_or(self.cursor.offset);
         let doc = self.document.read().ok()?;
-        let data = doc.buffer.data();
+        let data = doc.buffer().data();
         let segments = doc.address_map.segment_ranges();
         let (range, wrapped) = crate::core::search::find_prev_range_segmented(data, &compiled, anchor, &segments)?;
         drop(doc);
@@ -1083,7 +1089,7 @@ impl Editor {
         let current_match = {
             let doc = self.document.read().ok()?;
             let segments = doc.address_map.segment_ranges();
-            crate::core::search::match_at_offset(doc.buffer.data(), &compiled, candidate_offset, &segments)
+            crate::core::search::match_at_offset(doc.buffer().data(), &compiled, candidate_offset, &segments)
         };
 
         if let Some(matched_range) = current_match {
@@ -1094,7 +1100,7 @@ impl Editor {
             let next = {
                 let doc = self.document.read().ok()?;
                 let segments = doc.address_map.segment_ranges();
-                crate::core::search::find_next_range_segmented(doc.buffer.data(), &compiled, after_replace, &segments)
+                crate::core::search::find_next_range_segmented(doc.buffer().data(), &compiled, after_replace, &segments)
             };
             if let Some((next_range, wrapped)) = next {
                 self.auto_unfold_if_needed(next_range.start);
@@ -1111,7 +1117,7 @@ impl Editor {
             let next = {
                 let doc = self.document.read().ok()?;
                 let segments = doc.address_map.segment_ranges();
-                crate::core::search::find_next_range_segmented(doc.buffer.data(), &compiled, candidate_offset, &segments)
+                crate::core::search::find_next_range_segmented(doc.buffer().data(), &compiled, candidate_offset, &segments)
             }?;
             self.auto_unfold_if_needed(next.0.start);
             self.set_selection_range(next.0.clone());
@@ -1132,7 +1138,7 @@ impl Editor {
             let Ok(doc) = self.document.read() else {
                 return 0;
             };
-            let data = doc.buffer.data();
+            let data = doc.buffer().data();
             let segments = doc.address_map.segment_ranges();
             let all_ranges = crate::core::search::find_ranges_segmented(data, &compiled, crate::core::search::SearchLimit::Unlimited, &segments, None, None);
             let mut non_overlapping = Vec::with_capacity(all_ranges.len());
@@ -1175,7 +1181,7 @@ impl Editor {
         let compiled = self.search_state.compiled_search(self.options.encoding).ok()?;
         let next_offset = {
             let doc = self.document.read().ok()?;
-            let data = doc.buffer.data();
+            let data = doc.buffer().data();
             let segments = doc.address_map.segment_ranges();
             let from_offset = self.cursor.offset.saturating_add(1);
             crate::core::search::find_next_range_segmented(data, &compiled, from_offset, &segments)?.0.start
@@ -1189,7 +1195,7 @@ impl Editor {
         let compiled = self.search_state.compiled_search(self.options.encoding).ok()?;
         let prev_offset = {
             let doc = self.document.read().ok()?;
-            let data = doc.buffer.data();
+            let data = doc.buffer().data();
             let segments = doc.address_map.segment_ranges();
             crate::core::search::find_prev_range_segmented(data, &compiled, self.cursor.offset, &segments)?
                 .0
@@ -1479,7 +1485,7 @@ impl Editor {
             Some(crate::core::document::StructureSchema::Kaitai(ksy)) => {
                 let (buffer, ksy_clone) = {
                     let buffer_lock = self.document.read().expect("document read lock");
-                    (buffer_lock.buffer.clone(), (*ksy).clone())
+                    (buffer_lock.buffer().clone(), (*ksy).clone())
                 };
                 let mut stream = crate::core::structure::KaitaiStream::new(buffer.data());
                 let interpreter = crate::core::structure::KaitaiInterpreter::new(ksy_clone);
@@ -1488,7 +1494,7 @@ impl Editor {
                 self.set_parse_result(result);
             }
             Some(crate::core::document::StructureSchema::Protobuf(proto_cfg)) => {
-                let buffer = self.document.read().expect("document read lock").buffer.clone();
+                let buffer = self.document.read().expect("document read lock").buffer().clone();
                 let result =
                     crate::core::structure::protobuf::decoder::decode_protobuf_buffer(buffer.data(), &proto_cfg, None).with_structure_line_map(buffer.len());
                 self.structure.finish_parse();

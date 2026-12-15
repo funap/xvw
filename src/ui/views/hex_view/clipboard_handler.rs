@@ -85,12 +85,12 @@ impl ClipboardHandler {
             }
             let editor = editor.read(cx);
             let doc = editor.document.read().expect("document read lock");
-            let total = doc.buffer.len();
+            let total = doc.buffer().len();
             if total == 0 || range.start >= total {
                 (String::new(), Vec::new())
             } else {
                 let clamped_range = range.start..range.end.min(total);
-                let slice = doc.buffer.get_range(clamped_range.start, clamped_range.len());
+                let slice = doc.buffer().get_range(clamped_range.start, clamped_range.len());
                 (
                     format_bytes(slice, clamped_range.start, format, editor.options.encoding, hex_case),
                     slice.to_vec(),
@@ -119,7 +119,7 @@ impl ClipboardHandler {
             }
             let editor = editor.read(cx);
             let doc = editor.document.read().expect("document read lock");
-            let total = doc.buffer.len();
+            let total = doc.buffer().len();
             if total == 0 || range.start >= total {
                 (String::new(), Vec::new())
             } else {
@@ -132,10 +132,10 @@ impl ClipboardHandler {
                 };
                 let is_big_endian = editor.options.is_big_endian;
                 let line_starts = editor.line_starts();
-                let slice = doc.buffer.get_range(clamped_range.start, clamped_range.len());
+                let slice = doc.buffer().get_range(clamped_range.start, clamped_range.len());
                 (
                     crate::core::radix::format_display_content_with_lines(
-                        doc.buffer.data(),
+                        doc.buffer().data(),
                         clamped_range,
                         &line_starts,
                         radix,
@@ -177,7 +177,7 @@ impl ClipboardHandler {
                 .document
                 .read()
                 .expect("document read lock")
-                .buffer
+                .buffer()
                 .get_range(range.start, range.len())
                 .to_vec();
             (range, bytes)

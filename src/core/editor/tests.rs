@@ -806,7 +806,7 @@ fn test_read_only_rejects_edits_and_history_changes() {
     assert!(!editor.delete_forward());
     assert!(!editor.undo());
     assert!(!editor.redo());
-    assert_eq!(document.read().unwrap().buffer.data(), b"abc");
+    assert_eq!(document.read().unwrap().buffer().data(), b"abc");
     assert!(!document.read().unwrap().is_dirty());
 }
 
@@ -868,17 +868,17 @@ fn test_replace_range_selection_and_undo_redo() {
 
     assert_eq!(editor.edit_range(), Some(1..4));
     assert!(editor.replace_range(editor.edit_range().expect("selection range"), b"XYZ".to_vec()));
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"aXYZef");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"aXYZef");
     assert_eq!(editor.cursor.offset, 4);
     assert!(!editor.has_selection());
 
     assert!(editor.undo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abcdef");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abcdef");
     assert_eq!(editor.cursor.offset, 1);
     assert!(!editor.has_selection());
 
     assert!(editor.redo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"aXYZef");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"aXYZef");
     assert_eq!(editor.cursor.offset, 4);
     assert!(!editor.has_selection());
 }
@@ -897,7 +897,7 @@ fn test_overwrite_replacement_preserves_size_over_multibyte_utf8() {
     assert!(editor.replace_range(range, replacement));
     assert_eq!(editor.total_size(), 9);
     assert_eq!(editor.cursor.offset, 1);
-    assert_eq!(editor.document.read().unwrap().buffer.data()[0], b'a');
+    assert_eq!(editor.document.read().unwrap().buffer().data()[0], b'a');
 
     // Typing 'b' at offset 1
     let pos = editor.cursor.offset;
@@ -914,7 +914,7 @@ fn test_overwrite_replacement_preserves_size_over_multibyte_utf8() {
     assert!(editor.replace_range(range, replacement));
     assert_eq!(editor.total_size(), 9);
     assert_eq!(editor.cursor.offset, 3);
-    assert_eq!(&editor.document.read().unwrap().buffer.data()[0..3], b"abc");
+    assert_eq!(&editor.document.read().unwrap().buffer().data()[0..3], b"abc");
 
     // Overwriting with a 3-byte UTF-8 character "え" at offset 3
     let pos = editor.cursor.offset;
@@ -923,7 +923,7 @@ fn test_overwrite_replacement_preserves_size_over_multibyte_utf8() {
     assert!(editor.replace_range(range, replacement));
     assert_eq!(editor.total_size(), 9);
     assert_eq!(editor.cursor.offset, 6);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), "abcえう".as_bytes());
+    assert_eq!(editor.document.read().unwrap().buffer().data(), "abcえう".as_bytes());
 }
 
 #[test]
@@ -934,14 +934,14 @@ fn test_replace_byte_identical_advances_cursor_without_dirtying_or_history() {
     // Replacing byte at offset 0 with identical value 'a'
     assert!(!editor.replace_byte(0, b'a'));
     assert_eq!(editor.cursor.offset, 1);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abc");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abc");
     assert!(!editor.document.read().unwrap().is_dirty());
     assert!(!editor.undo());
 
     // Replacing byte at offset 1 with identical value 'b'
     assert!(!editor.replace_byte(1, b'b'));
     assert_eq!(editor.cursor.offset, 2);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abc");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abc");
     assert!(!editor.document.read().unwrap().is_dirty());
     assert!(!editor.undo());
 }
@@ -956,7 +956,7 @@ fn test_replace_range_identical_advances_cursor_and_clears_selection() {
     assert!(!editor.replace_range(1..3, b"bc".to_vec()));
     assert_eq!(editor.cursor.offset, 3);
     assert!(!editor.has_selection());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abcdef");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abcdef");
     assert!(!editor.document.read().unwrap().is_dirty());
     assert!(!editor.undo());
 }
@@ -985,7 +985,7 @@ fn test_replace_byte_identical_at_end_of_buffer() {
 
     assert!(!editor.replace_byte(2, b'c'));
     assert_eq!(editor.cursor.offset, 3);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abc");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abc");
 }
 
 #[test]
@@ -994,17 +994,17 @@ fn test_insert_delete_and_selection_backspace_cursor() {
     editor.set_cursor_offset(2);
 
     assert!(editor.insert_bytes(2, b"XY".to_vec()));
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abXYcd");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abXYcd");
     assert_eq!(editor.cursor.offset, 4);
 
     assert!(editor.undo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abcd");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abcd");
     assert_eq!(editor.cursor.offset, 2);
 
     editor.set_selection(1, 3);
     editor.cursor.offset = 2;
     assert!(editor.delete_backward());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"ad");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"ad");
     assert_eq!(editor.cursor.offset, 1);
     assert!(!editor.has_selection());
 }
@@ -1015,7 +1015,7 @@ fn test_backspace_moves_cursor_to_deletion_start() {
     editor.set_cursor_offset_exact(2);
 
     assert!(editor.delete_backward());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"acd");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"acd");
     assert_eq!(editor.cursor.offset, 1);
     assert!(!editor.has_selection());
 }
@@ -1026,7 +1026,7 @@ fn test_insert_at_eof_keeps_the_insertion_cursor_at_eof() {
     editor.set_cursor_offset_exact(editor.total_size());
 
     assert!(editor.insert_bytes(editor.cursor.offset, vec![b'X']));
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abcdX");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abcdX");
     assert_eq!(editor.cursor.offset, 5);
     assert!(editor.edit_range().is_none());
 
@@ -1036,11 +1036,11 @@ fn test_insert_at_eof_keeps_the_insertion_cursor_at_eof() {
     assert_eq!(editor.cursor.offset, 5);
 
     assert!(editor.undo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abcd");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abcd");
     assert_eq!(editor.cursor.offset, 4);
 
     assert!(editor.redo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abcdX");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abcdX");
     assert_eq!(editor.cursor.offset, 5);
 }
 
@@ -2170,19 +2170,19 @@ fn test_fill_selection_single_byte_and_undo() {
     editor.set_selection_range(range.clone());
 
     let doc = editor.document.read().unwrap();
-    assert_eq!(doc.buffer.data(), b"Hello, XXXXX!");
+    assert_eq!(doc.buffer().data(), b"Hello, XXXXX!");
     drop(doc);
 
     // Test Undo (Ctrl+Z)
     assert!(editor.undo());
     let doc = editor.document.read().unwrap();
-    assert_eq!(doc.buffer.data(), b"Hello, World!");
+    assert_eq!(doc.buffer().data(), b"Hello, World!");
     drop(doc);
 
     // Test Redo
     assert!(editor.redo());
     let doc = editor.document.read().unwrap();
-    assert_eq!(doc.buffer.data(), b"Hello, XXXXX!");
+    assert_eq!(doc.buffer().data(), b"Hello, XXXXX!");
 }
 
 #[test]
@@ -2198,13 +2198,13 @@ fn test_fill_selection_pattern_and_undo() {
     assert!(editor.replace_range(range.clone(), bytes));
 
     let doc = editor.document.read().unwrap();
-    assert_eq!(doc.buffer.data(), &[0, 0, 0, 0, 0xAA, 0xBB, 0xAA, 0xBB, 0xAA, 0xBB, 0xAA, 0xBB, 0, 0, 0, 0]);
+    assert_eq!(doc.buffer().data(), &[0, 0, 0, 0, 0xAA, 0xBB, 0xAA, 0xBB, 0xAA, 0xBB, 0xAA, 0xBB, 0, 0, 0, 0]);
     drop(doc);
 
     // Undo
     assert!(editor.undo());
     let doc = editor.document.read().unwrap();
-    assert_eq!(doc.buffer.data(), &[0u8; 16]);
+    assert_eq!(doc.buffer().data(), &[0u8; 16]);
 }
 
 #[test]
@@ -2226,7 +2226,7 @@ fn test_fill_selection_sequential_multi_width_and_undo() {
     assert!(editor.replace_range(range.clone(), bytes));
 
     let doc = editor.document.read().unwrap();
-    assert_eq!(&doc.buffer.data()[..8], &[0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00]);
+    assert_eq!(&doc.buffer().data()[..8], &[0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00]);
     drop(doc);
 
     // 4-byte BE sequential over same range
@@ -2240,19 +2240,19 @@ fn test_fill_selection_sequential_multi_width_and_undo() {
     assert!(editor.replace_range(range.clone(), bytes));
 
     let doc = editor.document.read().unwrap();
-    assert_eq!(&doc.buffer.data()[..8], &[0x12, 0x34, 0x56, 0x78, 0x12, 0x34, 0x56, 0x79]);
+    assert_eq!(&doc.buffer().data()[..8], &[0x12, 0x34, 0x56, 0x78, 0x12, 0x34, 0x56, 0x79]);
     drop(doc);
 
     // Undo 4-byte BE -> returns to 2-byte LE
     assert!(editor.undo());
     let doc = editor.document.read().unwrap();
-    assert_eq!(&doc.buffer.data()[..8], &[0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00]);
+    assert_eq!(&doc.buffer().data()[..8], &[0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00]);
     drop(doc);
 
     // Undo 2-byte LE -> returns to all zeros
     assert!(editor.undo());
     let doc = editor.document.read().unwrap();
-    assert_eq!(doc.buffer.data(), &[0u8; 16]);
+    assert_eq!(doc.buffer().data(), &[0u8; 16]);
 }
 
 #[test]
@@ -2288,12 +2288,12 @@ fn test_eof_cursor_movement_and_append_and_backspace() {
 
     // Append 1 byte at EOF: replacing range 3..3 with [0x64] ('d') and cursor_after = 4
     assert!(editor.replace_range_with_cursor(3..3, vec![b'd'], 4));
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abcd");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abcd");
     assert_eq!(editor.cursor.offset, 4);
 
     // Backspace at EOF: deletes the preceding byte (offset 3) and moves cursor to 3
     assert!(editor.delete_backward());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"abc");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"abc");
     assert_eq!(editor.cursor.offset, 3);
 
     // Move left returns to offset 2 (last valid byte)
@@ -2743,7 +2743,7 @@ fn test_editor_zero_fill_preserves_size_and_supports_undo() {
     // Zero-fill at offset 0 overwrites byte 0 with 0x00 and advances to offset 1
     assert!(editor.zero_fill_forward());
     assert_eq!(editor.total_size(), 5);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), &[0x00, 0x00, 0x33, 0x44, 0x55]);
+    assert_eq!(editor.document.read().unwrap().buffer().data(), &[0x00, 0x00, 0x33, 0x44, 0x55]);
     assert_eq!(editor.cursor.offset, 1);
 
     // Zero-fill on an already-zero byte advances cursor (+1) without pushing a redundant edit
@@ -2752,18 +2752,18 @@ fn test_editor_zero_fill_preserves_size_and_supports_undo() {
 
     // Zero-fill at offset 2 overwrites 0x33 -> 0x00 and advances to offset 3
     assert!(editor.zero_fill_forward());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), &[0x00, 0x00, 0x00, 0x44, 0x55]);
+    assert_eq!(editor.document.read().unwrap().buffer().data(), &[0x00, 0x00, 0x00, 0x44, 0x55]);
     assert_eq!(editor.cursor.offset, 3);
 
     // Selection zero-fill (e.g. Cut in Overwrite + ZeroFill mode)
     assert!(editor.zero_fill_range(3..5));
     assert_eq!(editor.total_size(), 5);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), &[0x00, 0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(editor.document.read().unwrap().buffer().data(), &[0x00, 0x00, 0x00, 0x00, 0x00]);
     assert_eq!(editor.cursor.offset, 3);
 
     // Undo restores previous bytes cleanly
     assert!(editor.undo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), &[0x00, 0x00, 0x00, 0x44, 0x55]);
+    assert_eq!(editor.document.read().unwrap().buffer().data(), &[0x00, 0x00, 0x00, 0x44, 0x55]);
 }
 
 #[test]
@@ -2805,7 +2805,7 @@ fn test_editor_replace_current_and_replace_all_with_atomic_undo_and_readonly_gua
     editor.set_read_only(true);
     assert_eq!(editor.replace_current_find_match(b"QUX"), None);
     assert_eq!(editor.replace_all_find_matches(b"QUX"), 0);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"foo BAR foo baz FOO");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"foo BAR foo baz FOO");
 
     // Unlock read-only and step through Replace
     editor.set_read_only(false);
@@ -2813,23 +2813,23 @@ fn test_editor_replace_current_and_replace_all_with_atomic_undo_and_readonly_gua
     // Replaces offset 0..3 ("foo" -> "X") and selects next match at 6..9 ("foo")
     let res1 = editor.replace_current_find_match(b"X");
     assert_eq!(res1, Some((true, Some(6..9), false)));
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"X BAR foo baz FOO");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"X BAR foo baz FOO");
     assert_eq!(editor.selection_range(), Some(6..9));
 
     // Undo restores original bytes
     assert!(editor.undo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"foo BAR foo baz FOO");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"foo BAR foo baz FOO");
 
     // Replace All replaces all 3 case-insensitive occurrences with longer bytes as one atomic Undo step
     let replaced = editor.replace_all_find_matches(b"ALPHA");
     assert_eq!(replaced, 3);
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"ALPHA BAR ALPHA baz ALPHA");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"ALPHA BAR ALPHA baz ALPHA");
 
     // Single undo reverts all 3 replacements cleanly
     assert!(editor.undo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"foo BAR foo baz FOO");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"foo BAR foo baz FOO");
     assert!(editor.redo());
-    assert_eq!(editor.document.read().unwrap().buffer.data(), b"ALPHA BAR ALPHA baz ALPHA");
+    assert_eq!(editor.document.read().unwrap().buffer().data(), b"ALPHA BAR ALPHA baz ALPHA");
 }
 
 #[test]

@@ -395,14 +395,14 @@ pub(crate) type CachedFoldedRegions = Arc<std::sync::Mutex<Option<(usize, Arc<BT
 
 #[derive(Debug, Clone)]
 pub struct BookmarkStore {
-    pub items: Vec<BookmarkItem>,
-    pub hidden_colors: HashSet<BookmarkColor>,
-    pub hidden_ids: HashSet<String>,
-    pub hide_unbookmarked: bool,
-    pub unfolded_unbookmarked_ranges: Vec<(usize, usize)>,
-    pub version: u64,
+    pub(super) items: Vec<BookmarkItem>,
+    pub(super) hidden_colors: HashSet<BookmarkColor>,
+    pub(super) hidden_ids: HashSet<String>,
+    pub(super) hide_unbookmarked: bool,
+    pub(super) unfolded_unbookmarked_ranges: Vec<(usize, usize)>,
+    version: u64,
     snapshot_cache: Arc<Vec<BookmarkItem>>,
-    pub(crate) cached_folded_regions: CachedFoldedRegions,
+    pub(super) cached_folded_regions: CachedFoldedRegions,
 }
 
 impl PartialEq for BookmarkStore {
@@ -433,13 +433,13 @@ impl Default for BookmarkStore {
 }
 
 impl BookmarkStore {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
 
     #[inline]
-    pub fn bump_version(&mut self) {
+    pub(super) fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
         self.snapshot_cache = Arc::new(self.items.clone());
         if let Ok(mut guard) = self.cached_folded_regions.lock() {
@@ -457,24 +457,12 @@ impl BookmarkStore {
         self.snapshot_cache.clone()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    #[allow(dead_code)]
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    #[allow(dead_code)]
     pub fn items(&self) -> &[BookmarkItem] {
         &self.items
-    }
-
-    #[allow(dead_code)]
-    pub fn items_mut(&mut self) -> &mut Vec<BookmarkItem> {
-        &mut self.items
     }
 
     pub fn snapshot(&self) -> Vec<BookmarkItem> {

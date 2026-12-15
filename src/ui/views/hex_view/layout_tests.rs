@@ -1358,7 +1358,7 @@ fn test_row_render_cache_invalidates_on_in_place_struct_collapse_toggle() {
         };
         let parse_ptr = parse_res.map(|p| Arc::as_ptr(p) as usize).unwrap_or(0);
         cache.validate(RowRenderCacheKey {
-            generation: doc.history.state_id(),
+            generation: doc.history().state_id(),
             layout_version: doc.layout_version(),
             pattern_layout_version: editor.pattern_state.layout_version(),
             bytes_per_row: editor.line_starts().bytes_per_row(),
