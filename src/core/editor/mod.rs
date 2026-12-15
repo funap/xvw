@@ -18,7 +18,7 @@ pub use view_options::{OverwriteDeleteBehavior, ViewOptions};
 
 use crate::core::bookmark::{BookmarkColor, BookmarkItem};
 use crate::core::color::RgbaColor;
-use crate::core::command::{Command, ReplaceRangeCommand};
+use crate::core::command::DocumentEdit;
 use crate::core::document::Document;
 use crate::core::encoding::Encoding;
 use crate::core::radix::{ByteGroupSize, DisplayRadix};
@@ -984,7 +984,7 @@ impl Editor {
             return false;
         }
 
-        let success = self.execute_command(Box::new(ReplaceRangeCommand::new(start, old, replacement)));
+        let success = self.apply_edit(DocumentEdit::replace(start, old, replacement));
         if success {
             self.set_cursor_offset_exact(cursor_after);
         }
@@ -1223,7 +1223,7 @@ impl Editor {
             return 0;
         }
         let first_offset = edits[0].0;
-        if self.execute_command(Box::new(crate::core::command::BatchReplaceCommand::new(edits))) {
+        if self.apply_edit(DocumentEdit::batch(edits)) {
             let total = self.total_size();
             let clamped = first_offset.min(total.saturating_sub(1));
             self.set_cursor_offset(clamped);
@@ -1399,11 +1399,11 @@ impl Editor {
         self.search_state.current_result()
     }
 
-    pub fn execute_command(&mut self, command: Box<dyn Command>) -> bool {
+    pub fn apply_edit(&mut self, edit: DocumentEdit) -> bool {
         if self.is_read_only() {
             return false;
         }
-        let delta = self.document.write().expect("document write lock").execute_command(command);
+        let delta = self.document.write().expect("document write lock").apply_edit(edit);
         if let Some(delta) = delta {
             self.adjust_after_edit(delta.offset, delta.old_len, delta.new_len);
             self.document_changed();

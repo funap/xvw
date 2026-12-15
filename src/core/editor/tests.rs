@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::command::InsertCharCommand;
+use crate::core::command::DocumentEdit;
 use std::sync::Arc;
 
 fn create_editor_with_content(content: &[u8]) -> Editor {
@@ -782,8 +782,7 @@ fn test_shared_document() {
     let mut editor2 = Editor::new(document.clone());
 
     // Insert in editor1
-    let cmd1 = Box::new(InsertCharCommand::new(0, b'A'));
-    editor1.execute_command(cmd1);
+    editor1.apply_edit(DocumentEdit::insert(0, vec![b'A']));
 
     // Verify editor2 sees change
     assert_eq!(editor2.total_size(), 1);
@@ -837,8 +836,7 @@ fn test_shared_document_independent_cursors_and_offsets() {
     assert_eq!(editor2.total_size(), 256);
 
     // Edit byte in editor1 at offset 0
-    let cmd = Box::new(InsertCharCommand::new(0, 0xFF));
-    editor1.execute_command(cmd);
+    editor1.apply_edit(DocumentEdit::insert(0, vec![0xFF]));
 
     // Both editors see updated buffer size
     assert_eq!(editor1.total_size(), 257);
@@ -850,8 +848,7 @@ fn test_undo_redo() {
     let mut editor = create_editor_with_content(b"");
 
     // Insert 'A'
-    let cmd = Box::new(InsertCharCommand::new(0, b'A'));
-    editor.execute_command(cmd);
+    editor.apply_edit(DocumentEdit::insert(0, vec![b'A']));
     assert_eq!(editor.total_size(), 1);
 
     // Undo
@@ -2905,7 +2902,6 @@ fn test_editor_protobuf_lifecycle_mutual_exclusion_and_start_offset_layout() {
 #[test]
 fn test_editor_next_and_prev_unsaved_change_navigation_unfolds_and_records_history() {
     use crate::core::bookmark::{BookmarkColor, BookmarkItem};
-    use crate::core::command::ReplaceRangeCommand;
 
     let mut editor = create_editor_with_content(&[0xAA; 64]);
     assert!(!editor.has_unsaved_changes());
@@ -2913,9 +2909,9 @@ fn test_editor_next_and_prev_unsaved_change_navigation_unfolds_and_records_histo
     assert_eq!(editor.prev_unsaved_change(), None);
 
     // Create two multi-byte change clusters: 10..14 and 40..43, plus an EOF deletion
-    assert!(editor.execute_command(Box::new(ReplaceRangeCommand::new(10, vec![0xAA; 4], vec![0x11; 4]))));
-    assert!(editor.execute_command(Box::new(ReplaceRangeCommand::new(40, vec![0xAA; 3], vec![0x22; 3]))));
-    assert!(editor.execute_command(Box::new(ReplaceRangeCommand::new(63, vec![0xAA], Vec::new()))));
+    assert!(editor.apply_edit(DocumentEdit::replace(10, vec![0xAA; 4], vec![0x11; 4])));
+    assert!(editor.apply_edit(DocumentEdit::replace(40, vec![0xAA; 3], vec![0x22; 3])));
+    assert!(editor.apply_edit(DocumentEdit::replace(63, vec![0xAA], Vec::new())));
     assert!(editor.has_unsaved_changes());
 
     // Hide a bookmark covering the second cluster (32..48) to verify auto-unfold on jump
