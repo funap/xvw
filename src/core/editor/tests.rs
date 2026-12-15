@@ -2865,14 +2865,8 @@ fn test_editor_protobuf_lifecycle_mutual_exclusion_and_start_offset_layout() {
     // Line layout before start_offset uses standard 16-byte rows, breaks cleanly at 20, 22, 26, then standard after.
     assert_eq!(editor.line_starts(), vec![0, 16, 20, 22, 26]);
 
-    // Sync reparse on edit updates parsed result when sync_reparse_on_edit is active.
+    // Editing schedules an async reparse for Protobuf without wiping the existing parse result.
     assert!(editor.replace_range(21..22, vec![0x2B]));
-    assert_eq!(editor.parse_result().unwrap().fields.get(0).unwrap().value.to_i64(), 43);
-
-    // Async edit triggers pending_structure_reparse for Protobuf without wiping existing parse result.
-    editor.structure.is_async = true;
-    editor.structure.sync_reparse_on_edit = false;
-    assert!(editor.replace_range(21..22, vec![0x2C]));
     let (target, generation) = editor.pending_structure_reparse().expect("protobuf reparse requested");
     assert!(matches!(target, StructureReparseTarget::Protobuf(_)));
     assert!(editor.parse_result().is_some());
@@ -2881,6 +2875,10 @@ fn test_editor_protobuf_lifecycle_mutual_exclusion_and_start_offset_layout() {
         Some(StructureReparseTarget::Protobuf(_))
     ));
     assert!(editor.pending_structure_reparse().is_none());
+
+    // Reparsing updates the decoded field value.
+    editor.reparse_structure();
+    assert_eq!(editor.parse_result().unwrap().fields.get(0).unwrap().value.to_i64(), 43);
 
     // Mutual exclusion with KSY definition: setting KSY clears protobuf_config.
     let ksy: KsyDefinition = serde_yaml::from_str("meta:\n  id: tiny\nseq:\n  - id: b\n    type: u1\n").unwrap();

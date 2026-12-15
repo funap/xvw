@@ -16,14 +16,20 @@ use std::sync::Arc;
 
 pub use crate::core::bookmark::FoldedBookmarkSummary;
 
+/// Active mutually-exclusive structure schema attached to a [`Document`].
+#[derive(Clone, Debug)]
+pub enum StructureSchema {
+    Kaitai(Arc<KsyDefinition>),
+    Protobuf(Arc<ProtobufParseConfig>),
+}
+
 /// Encapsulates metadata, annotations, structural analysis results,
 /// and formatting configuration associated with a [`Document`].
 #[derive(Debug, Clone, Default)]
 pub struct DocumentMetadata {
     pub bookmarks: BookmarkStore,
     pub custom_layout: CustomLayoutRules,
-    pub ksy_definition: Option<Arc<KsyDefinition>>,
-    pub protobuf_config: Option<Arc<ProtobufParseConfig>>,
+    pub structure_schema: Option<StructureSchema>,
     pub parse_result: Option<Arc<ParseResult>>,
     /// Monotonically increasing version counter used to invalidate derived layout caches.
     pub layout_version: usize,
@@ -32,6 +38,22 @@ pub struct DocumentMetadata {
 impl DocumentMetadata {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the attached Kaitai Struct definition if one is active.
+    pub fn ksy_definition(&self) -> Option<Arc<KsyDefinition>> {
+        match &self.structure_schema {
+            Some(StructureSchema::Kaitai(ksy)) => Some(Arc::clone(ksy)),
+            _ => None,
+        }
+    }
+
+    /// Returns the attached Protobuf parse configuration if one is active.
+    pub fn protobuf_config(&self) -> Option<Arc<ProtobufParseConfig>> {
+        match &self.structure_schema {
+            Some(StructureSchema::Protobuf(cfg)) => Some(Arc::clone(cfg)),
+            _ => None,
+        }
     }
 
     /// Increments the layout version counter.
@@ -383,10 +405,10 @@ impl Document {
 
 impl Drop for Document {
     fn drop(&mut self) {
-        let old_definition = self.metadata.ksy_definition.take();
+        let old_schema = self.metadata.structure_schema.take();
         let old_parse_result = self.metadata.parse_result.take();
-        if old_definition.is_some() || old_parse_result.is_some() {
-            crate::core::dealloc::discard_in_background((old_definition, old_parse_result));
+        if old_schema.is_some() || old_parse_result.is_some() {
+            crate::core::dealloc::discard_in_background((old_schema, old_parse_result));
         }
     }
 }

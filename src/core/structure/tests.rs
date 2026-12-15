@@ -412,11 +412,15 @@ seq:
     // Apply edit that changes `len` from 2 to 1
     editor.set_cursor_offset(0);
     editor.apply_edit(DocumentEdit::insert(0, vec![0x01]));
+    assert!(editor.pending_structure_reparse().is_some());
+    editor.reparse_structure();
 
     assert_eq!(editor.parse_result().as_ref().unwrap().fields[1].size, 1);
 
     // Undo edit
     editor.undo();
+    assert!(editor.pending_structure_reparse().is_some());
+    editor.reparse_structure();
     assert_eq!(editor.parse_result().as_ref().unwrap().fields[1].size, 2);
 }
 

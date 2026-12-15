@@ -871,12 +871,16 @@ impl Editor {
         self.document.read().expect("document read lock").metadata.parse_result.clone()
     }
 
+    pub fn structure_schema(&self) -> Option<crate::core::document::StructureSchema> {
+        self.document.read().expect("document read lock").metadata.structure_schema.clone()
+    }
+
     pub fn ksy_definition(&self) -> Option<Arc<crate::core::structure::KsyDefinition>> {
-        self.document.read().expect("document read lock").metadata.ksy_definition.clone()
+        self.document.read().expect("document read lock").metadata.ksy_definition()
     }
 
     pub fn protobuf_config(&self) -> Option<Arc<crate::core::structure::protobuf::ProtobufParseConfig>> {
-        self.document.read().expect("document read lock").metadata.protobuf_config.clone()
+        self.document.read().expect("document read lock").metadata.protobuf_config()
     }
 
     pub fn replace_range(&mut self, range: Range<usize>, replacement: Vec<u8>) -> bool {
@@ -1370,17 +1374,8 @@ impl Editor {
     pub fn set_kaitai_definition(&mut self, ksy: Arc<crate::core::structure::KsyDefinition>) {
         self.cancel_structure_parsing();
         self.structure.is_async = false;
-        self.structure.sync_reparse_on_edit = true;
         self.structure.reparse_requested = false;
-        let old_proto = {
-            let mut doc = self.document.write().expect("document write lock");
-            doc.bump_layout_version();
-            doc.metadata.ksy_definition = Some(ksy);
-            doc.metadata.protobuf_config.take()
-        };
-        if let Some(old_proto) = old_proto {
-            crate::core::dealloc::discard_in_background(old_proto);
-        }
+        self.set_ksy_definition(ksy);
         self.reparse_structure();
     }
 
@@ -1388,34 +1383,29 @@ impl Editor {
     pub fn set_protobuf_analysis(&mut self, config: Arc<crate::core::structure::protobuf::ProtobufParseConfig>) {
         self.cancel_structure_parsing();
         self.structure.is_async = false;
-        self.structure.sync_reparse_on_edit = true;
         self.structure.reparse_requested = false;
         self.set_protobuf_config(config);
         self.reparse_structure();
     }
 
-    pub fn set_ksy_definition(&mut self, ksy: Arc<crate::core::structure::KsyDefinition>) {
-        let old_proto = {
+    /// Replaces the active mutually-exclusive structure schema, discarding any previous schema off the UI thread.
+    pub fn set_structure_schema(&mut self, schema: crate::core::document::StructureSchema) {
+        let old_schema = {
             let mut doc = self.document.write().expect("document write lock");
             doc.bump_layout_version();
-            doc.metadata.ksy_definition = Some(ksy);
-            doc.metadata.protobuf_config.take()
+            doc.metadata.structure_schema.replace(schema)
         };
-        if let Some(old_proto) = old_proto {
-            crate::core::dealloc::discard_in_background(old_proto);
+        if let Some(old_schema) = old_schema {
+            crate::core::dealloc::discard_in_background(old_schema);
         }
     }
 
+    pub fn set_ksy_definition(&mut self, ksy: Arc<crate::core::structure::KsyDefinition>) {
+        self.set_structure_schema(crate::core::document::StructureSchema::Kaitai(ksy));
+    }
+
     pub fn set_protobuf_config(&mut self, config: Arc<crate::core::structure::protobuf::ProtobufParseConfig>) {
-        let old_ksy = {
-            let mut doc = self.document.write().expect("document write lock");
-            doc.bump_layout_version();
-            doc.metadata.protobuf_config = Some(config);
-            doc.metadata.ksy_definition.take()
-        };
-        if let Some(old_ksy) = old_ksy {
-            crate::core::dealloc::discard_in_background(old_ksy);
-        }
+        self.set_structure_schema(crate::core::document::StructureSchema::Protobuf(config));
     }
 
     fn replace_parse_result_arc(&self, next: Arc<ParseResult>) {
@@ -1485,20 +1475,26 @@ impl Editor {
 
     #[cfg(test)]
     pub fn reparse_structure(&mut self) {
-        if let Some(ksy) = self.ksy_definition() {
-            let (buffer, ksy_clone) = {
-                let buffer_lock = self.document.read().expect("document read lock");
-                (buffer_lock.buffer.clone(), (*ksy).clone())
-            };
-            let mut stream = crate::core::structure::KaitaiStream::new(buffer.data());
-            let interpreter = crate::core::structure::KaitaiInterpreter::new(ksy_clone);
-            let result = interpreter.parse(&mut stream);
-            self.set_parse_result(result);
-        } else if let Some(proto_cfg) = self.protobuf_config() {
-            let buffer = self.document.read().expect("document read lock").buffer.clone();
-            let result =
-                crate::core::structure::protobuf::decoder::decode_protobuf_buffer(buffer.data(), &proto_cfg, None).with_structure_line_map(buffer.len());
-            self.set_parse_result(result);
+        match self.structure_schema() {
+            Some(crate::core::document::StructureSchema::Kaitai(ksy)) => {
+                let (buffer, ksy_clone) = {
+                    let buffer_lock = self.document.read().expect("document read lock");
+                    (buffer_lock.buffer.clone(), (*ksy).clone())
+                };
+                let mut stream = crate::core::structure::KaitaiStream::new(buffer.data());
+                let interpreter = crate::core::structure::KaitaiInterpreter::new(ksy_clone);
+                let result = interpreter.parse(&mut stream);
+                self.structure.finish_parse();
+                self.set_parse_result(result);
+            }
+            Some(crate::core::document::StructureSchema::Protobuf(proto_cfg)) => {
+                let buffer = self.document.read().expect("document read lock").buffer.clone();
+                let result =
+                    crate::core::structure::protobuf::decoder::decode_protobuf_buffer(buffer.data(), &proto_cfg, None).with_structure_line_map(buffer.len());
+                self.structure.finish_parse();
+                self.set_parse_result(result);
+            }
+            None => {}
         }
     }
 
@@ -1508,42 +1504,23 @@ impl Editor {
     /// pending until [`Self::take_structure_reparse_request`] starts it, so a
     /// newer edit can invalidate an older timer without racing the parser.
     pub fn pending_structure_reparse(&self) -> Option<(crate::core::editor::structure_state::StructureReparseTarget, usize)> {
-        self.structure.pending_reparse(self.ksy_definition().as_ref(), self.protobuf_config().as_ref())
+        self.structure.pending_reparse(self.structure_schema().as_ref())
     }
 
     /// Takes a deferred edit request if it still belongs to `generation`.
     pub fn take_structure_reparse_request(&mut self, generation: usize) -> Option<crate::core::editor::structure_state::StructureReparseTarget> {
-        self.structure
-            .take_reparse_request(generation, self.ksy_definition().as_ref(), self.protobuf_config().as_ref())
+        self.structure.take_reparse_request(generation, self.structure_schema().as_ref())
     }
 
     fn document_changed(&mut self) {
-        self.layout.invalidate();
         self.search_state.on_document_changed();
         self.find_state.on_document_changed();
 
-        #[cfg(test)]
-        if self.structure.sync_reparse_on_edit && !self.structure.is_async {
-            self.reparse_structure();
-            return;
-        }
-
-        if let Some(ksy) = self.ksy_definition() {
-            let definition_id = ksy.meta.id.clone();
-            self.cancel_structure_parsing();
-            self.structure.is_async = true;
-            self.structure.reparse_requested = true;
-            self.structure.set_parsing();
-            self.structure.progress_offset = 0;
-            self.structure.total_size = self.total_size();
-            self.begin_partial_parse_result(definition_id);
-        } else if self.protobuf_config().is_some() {
-            self.cancel_structure_parsing();
-            self.structure.is_async = true;
-            self.structure.reparse_requested = true;
-            self.structure.set_parsing();
-            self.structure.progress_offset = 0;
-            self.structure.total_size = self.total_size();
+        if let Some(schema) = self.structure_schema() {
+            self.structure.request_async_reparse(self.total_size());
+            if let crate::core::document::StructureSchema::Kaitai(ksy) = schema {
+                self.begin_partial_parse_result(ksy.meta.id.clone());
+            }
         }
     }
 
@@ -1554,25 +1531,16 @@ impl Editor {
     pub fn clear_structure_definition(&mut self) {
         self.cancel_structure_parsing();
         self.structure.is_async = false;
-        #[cfg(test)]
-        {
-            self.structure.sync_reparse_on_edit = false;
-        }
         self.structure.reparse_requested = false;
-        let (old_definition, old_protobuf, old) = {
+        let (old_schema, old_result) = {
             let mut doc = self.document.write().expect("document write lock");
             doc.bump_layout_version();
-            (
-                doc.metadata.ksy_definition.take(),
-                doc.metadata.protobuf_config.take(),
-                doc.metadata.parse_result.take(),
-            )
+            (doc.metadata.structure_schema.take(), doc.metadata.parse_result.take())
         };
-        if old_definition.is_some() || old_protobuf.is_some() || old.is_some() {
-            crate::core::dealloc::discard_in_background((old_definition, old_protobuf, old));
+        if old_schema.is_some() || old_result.is_some() {
+            crate::core::dealloc::discard_in_background((old_schema, old_result));
         }
         self.structure.reset_progress();
-        self.layout.invalidate();
     }
 }
 
