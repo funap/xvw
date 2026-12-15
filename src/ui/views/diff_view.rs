@@ -17,19 +17,19 @@ use crate::actions::{
     SearchNext, SearchPrev, SelectAll, SwapDiffFiles, ToggleEditColumn, ToggleGoToAddress, ToggleReplace, ToggleSearch, ToggleSyncScroll, Undo,
 };
 use crate::app_state::{AppState, InsertModeState};
-use crate::core::appearance::Appearance;
 use crate::core::diff::{DiffChunk, DiffResult};
 use crate::core::diff_export::{DiffHtmlDisplayConfig, DiffHtmlExportConfig, DiffHtmlExportSettings, current_utc_timestamp, resolve_effective_display};
 use crate::core::document::Document;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::{HexCase, format_size_friendly};
-use crate::core::language::Language;
 use crate::core::radix::{ByteGroupSize, ByteOrder, DisplayRadix};
 use crate::core::search::{SearchMode, TextSearchFlags, compile_search, parse_replacement_bytes};
 use crate::service::DocumentService;
 use crate::service::diff_service::{DiffExportRequest, DiffExportSideSnapshot};
 use crate::service::search_service::LimitedSearchQuery;
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::dialogs::diff_html_export_modal::DiffHtmlExportDialogContext;
 use crate::ui::i18n::labels::encoding_category_label;
 use crate::ui::icon::IconName;
@@ -290,7 +290,7 @@ fn file_display_name(doc: &Arc<RwLock<Document>>, fallback: &str) -> String {
 }
 
 fn document_state_id(doc: &Arc<RwLock<Document>>) -> usize {
-    doc.read().map(|d| d.history.state_id()).unwrap_or(0)
+    doc.read().map(|d| d.history().state_id()).unwrap_or(0)
 }
 
 /// Overlays `search_highlights` on top of `diff_highlights`, splitting overlapping diff
@@ -944,7 +944,7 @@ impl DiffView {
             DiffExportSideSnapshot {
                 path: doc.path().to_path_buf(),
                 fallback_name: Some(t!("view.diff.left").into_owned()),
-                buffer: doc.buffer.clone(),
+                buffer: doc.buffer().clone(),
                 address_map: doc.address_map.clone(),
                 is_dirty: doc.is_dirty(),
                 is_read_only: doc.is_read_only(),
@@ -955,7 +955,7 @@ impl DiffView {
             DiffExportSideSnapshot {
                 path: doc.path().to_path_buf(),
                 fallback_name: Some(t!("view.diff.right").into_owned()),
-                buffer: doc.buffer.clone(),
+                buffer: doc.buffer().clone(),
                 address_map: doc.address_map.clone(),
                 is_dirty: doc.is_dirty(),
                 is_read_only: doc.is_read_only(),
@@ -1012,7 +1012,7 @@ impl DiffView {
         let (state_id, is_read_only, path, doc_format) = {
             let doc_read = document.read().expect("document read lock");
             (
-                doc_read.history.state_id(),
+                doc_read.history().state_id(),
                 doc_read.is_read_only(),
                 doc_read.path().to_path_buf(),
                 doc_read.format,
@@ -1275,7 +1275,7 @@ impl DiffView {
             let encoding = editor.options.encoding;
             editor.selection_range().and_then(|range| {
                 let doc = editor.document.read().ok()?;
-                let data = doc.buffer.data();
+                let data = doc.buffer().data();
                 let end = range.end.min(data.len());
                 if range.start >= end {
                     return None;
@@ -1487,7 +1487,7 @@ impl DiffView {
             let data = if q.is_empty() {
                 None
             } else {
-                ed.document.read().ok().map(|doc| (doc.buffer.clone(), doc.address_map.segment_ranges()))
+                ed.document.read().ok().map(|doc| (doc.buffer().clone(), doc.address_map.segment_ranges()))
             };
             (q, m, f, enc, find_gen, data)
         };
@@ -1883,8 +1883,8 @@ impl DiffView {
         let theme = cx.theme();
         let colors = DiffHighlightColors::from_theme(theme);
         let sb_colors = DiffHighlightColors::for_scrollbar(theme);
-        let left_len = self.left_document.read().map(|d| d.buffer.len()).unwrap_or(0);
-        let right_len = self.right_document.read().map(|d| d.buffer.len()).unwrap_or(0);
+        let left_len = self.left_document.read().map(|d| d.buffer().len()).unwrap_or(0);
+        let right_len = self.right_document.read().map(|d| d.buffer().len()).unwrap_or(0);
         let left_diff_highlights = self
             .diff_result
             .as_ref()
@@ -2328,8 +2328,8 @@ impl Render for DiffView {
         let current_encoding = self.encoding;
         let diff_view_weak = cx.entity().downgrade();
 
-        let left_len = self.left_document.read().map(|d| d.buffer.len()).unwrap_or(0);
-        let right_len = self.right_document.read().map(|d| d.buffer.len()).unwrap_or(0);
+        let left_len = self.left_document.read().map(|d| d.buffer().len()).unwrap_or(0);
+        let right_len = self.right_document.read().map(|d| d.buffer().len()).unwrap_or(0);
 
         let diff_count = self.diff_result.as_ref().map(modified_chunk_count).unwrap_or(0);
         let total_diff_bytes = self.diff_result.as_ref().map(|r| r.total_differences).unwrap_or(0);

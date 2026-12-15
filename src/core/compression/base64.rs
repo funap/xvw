@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn roundtrips_large_multi_chunk_binary_payload() {
         let payload: Vec<u8> = (0..40_000usize).map(|i| (i % 256) as u8).collect();
-        let encoded = export_base64(&payload, &AddressMap::default()).into_bytes();
+        let encoded = export_base64(&payload, &AddressMap::default(), &crate::core::format::HexFormatOptions::default()).into_bytes();
 
         let decoded = decompress_base64_at(&encoded, 0, Some(encoded.len())).unwrap();
         assert_eq!(decoded, payload);

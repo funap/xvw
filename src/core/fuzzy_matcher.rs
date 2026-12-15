@@ -14,7 +14,7 @@ pub mod scoring {
 }
 
 #[inline]
-fn char_equal_case_insensitive(a: char, b: char) -> bool {
+pub(crate) fn char_equal_case_insensitive(a: char, b: char) -> bool {
     if a == b {
         return true;
     }

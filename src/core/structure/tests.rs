@@ -386,7 +386,7 @@ fn test_ast_member_access_with_base_path() {
 
 #[test]
 fn test_editor_reparse_structure_on_command() {
-    use crate::core::command::InsertCharCommand;
+    use crate::core::command::DocumentEdit;
     use crate::core::document::Document;
     use crate::core::editor::Editor;
     use std::sync::{Arc, RwLock};
@@ -409,14 +409,18 @@ seq:
     assert_eq!(editor.parse_result().as_ref().unwrap().fields.len(), 2);
     assert_eq!(editor.parse_result().as_ref().unwrap().fields[1].size, 2);
 
-    // Execute command that changes `len` from 2 to 1
+    // Apply edit that changes `len` from 2 to 1
     editor.set_cursor_offset(0);
-    editor.execute_command(Box::new(InsertCharCommand::new(0, 0x01)));
+    editor.apply_edit(DocumentEdit::insert(0, vec![0x01]));
+    assert!(editor.pending_structure_reparse().is_some());
+    editor.reparse_structure();
 
     assert_eq!(editor.parse_result().as_ref().unwrap().fields[1].size, 1);
 
-    // Undo command
+    // Undo edit
     editor.undo();
+    assert!(editor.pending_structure_reparse().is_some());
+    editor.reparse_structure();
     assert_eq!(editor.parse_result().as_ref().unwrap().fields[1].size, 2);
 }
 
@@ -450,7 +454,7 @@ seq:
 
 #[test]
 fn test_split_editor_edit_requests_async_reparse_instead_of_sync_parse() {
-    use crate::core::command::InsertCharCommand;
+    use crate::core::command::DocumentEdit;
     use crate::core::document::Document;
     use crate::core::editor::Editor;
     use std::sync::{Arc, RwLock};
@@ -477,7 +481,7 @@ seq:
     // Editing via the split pane whose local `is_async` was initially false
     // must schedule an async reparse instead of running synchronous parsing.
     editor2.set_cursor_offset(0);
-    assert!(editor2.execute_command(Box::new(InsertCharCommand::new(0, 0x01))));
+    assert!(editor2.apply_edit(DocumentEdit::insert(0, vec![0x01])));
 
     assert!(editor2.structure.is_async);
     assert!(editor2.structure.is_parsing());

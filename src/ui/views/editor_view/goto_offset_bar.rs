@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::core::address_map::AddressMap;
 use crate::core::format::HexCase;
 use crate::core::goto::{GotoParseError, GotoRadix, ParsedGotoOffset, parse_goto_offset_with_context};
-use crate::core::language::Language;
+use crate::settings::language::Language;
 use crate::ui::components::EventInterceptionExt;
 use crate::ui::icon::IconName;
 use gpui_kit::component::{

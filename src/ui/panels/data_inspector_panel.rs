@@ -1,9 +1,9 @@
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
 use crate::core::inspector::{InspectorParseError, format_hex_values_with_case};
-use crate::core::language::Language;
 use crate::core::selection::Selection;
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::i18n::errors::format_inspector_parse_error;
 use crate::ui::i18n::labels::inspector_field_label;
 use crate::ui::icon::IconName;

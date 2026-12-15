@@ -345,7 +345,7 @@ pub fn init(cx: &mut App) {
         });
     });
     cx.on_action::<ToggleUnsavedChangeMarkers>(|_, cx| {
-        cx.update_global::<crate::core::changes::ShowUnsavedChangeMarkers, _>(|markers, _| {
+        cx.update_global::<crate::settings::ShowUnsavedChangeMarkers, _>(|markers, _| {
             markers.0 = !markers.0;
         });
         crate::settings::save_current(cx);
@@ -442,20 +442,20 @@ pub fn init(cx: &mut App) {
         InsertModeState::toggle(cx);
     });
     cx.on_action::<ZoomIn>(|_, cx| {
-        cx.update_global::<crate::core::appearance::Appearance, _>(|appearance, _| {
-            appearance.font_size = (appearance.font_size + 1.0).min(crate::core::appearance::MAX_FONT_SIZE);
+        cx.update_global::<crate::settings::appearance::Appearance, _>(|appearance, _| {
+            appearance.font_size = (appearance.font_size + 1.0).min(crate::settings::appearance::MAX_FONT_SIZE);
         });
         crate::settings::save_current(cx);
     });
     cx.on_action::<ZoomOut>(|_, cx| {
-        cx.update_global::<crate::core::appearance::Appearance, _>(|appearance, _| {
-            appearance.font_size = (appearance.font_size - 1.0).max(crate::core::appearance::MIN_FONT_SIZE);
+        cx.update_global::<crate::settings::appearance::Appearance, _>(|appearance, _| {
+            appearance.font_size = (appearance.font_size - 1.0).max(crate::settings::appearance::MIN_FONT_SIZE);
         });
         crate::settings::save_current(cx);
     });
     cx.on_action::<ResetZoom>(|_, cx| {
-        let default_size = crate::core::appearance::Appearance::default().font_size;
-        cx.update_global::<crate::core::appearance::Appearance, _>(|appearance, _| {
+        let default_size = crate::settings::appearance::Appearance::default().font_size;
+        cx.update_global::<crate::settings::appearance::Appearance, _>(|appearance, _| {
             appearance.font_size = default_size;
         });
         crate::settings::save_current(cx);

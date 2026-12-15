@@ -3,18 +3,18 @@ mod theme_selector;
 #[cfg(test)]
 mod tests;
 
-use crate::core::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
-use crate::core::changes::{DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, ShowUnsavedChangeMarkers};
 use crate::core::diff_export::{
     DEFAULT_DIFF_HTML_CONTEXT_ROWS, DEFAULT_DIFF_HTML_MAX_ROWS, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, DiffHtmlTheme,
     MAX_DIFF_HTML_CONTEXT_ROWS, MAX_DIFF_HTML_MAX_ROWS,
 };
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
-use crate::core::language::Language;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOrder, CategoryColor, DisplayRadix, HexByteCategory, HexCase};
 use crate::core::structure::{MAX_STRUCTURE_YAML_SHA_THRESHOLD, StructureYamlIncludeOffsets, StructureYamlShaThreshold};
+use crate::settings::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::settings::language::Language;
+use crate::settings::{DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, ShowUnsavedChangeMarkers};
 use crate::ui::i18n;
 use crate::ui::icon::IconName;
 use crate::ui::views::hex_view::resolve_category_color;

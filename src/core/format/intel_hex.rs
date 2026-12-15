@@ -1,5 +1,5 @@
-use super::{HexFormat, HexImportError, HexImportResult, assemble_chunks_into_result, parse_hex_byte};
-use crate::core::address_map::{AddressMap, HexFormatOptions, MemorySegment};
+use super::{HexFormat, HexFormatOptions, HexImportError, HexImportResult, assemble_chunks_into_result, parse_hex_byte};
+use crate::core::address_map::{AddressMap, MemorySegment};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -155,9 +155,9 @@ pub fn parse_intel_hex(content: &str) -> Result<HexImportResult, HexImportError>
 }
 
 /// Exports binary data and its AddressMap to Intel HEX string format.
-pub fn export_intel_hex(data: &[u8], address_map: &AddressMap) -> String {
+pub fn export_intel_hex(data: &[u8], address_map: &AddressMap, format_options: &HexFormatOptions) -> String {
     let mut out = String::new();
-    let line_ending = if address_map.format_options.crlf { "\r\n" } else { "\n" };
+    let line_ending = if format_options.crlf { "\r\n" } else { "\n" };
 
     let segments = if address_map.segments.is_empty() {
         vec![MemorySegment {
@@ -170,8 +170,8 @@ pub fn export_intel_hex(data: &[u8], address_map: &AddressMap) -> String {
     };
 
     let mut current_upper_16: Option<u16> = None;
-    let chunk_size = if address_map.format_options.record_data_length > 0 {
-        address_map.format_options.record_data_length.min(u8::MAX as usize)
+    let chunk_size = if format_options.record_data_length > 0 {
+        format_options.record_data_length.min(u8::MAX as usize)
     } else {
         16 // standard 0x10 for Intel HEX
     };
@@ -228,7 +228,7 @@ pub fn export_intel_hex(data: &[u8], address_map: &AddressMap) -> String {
         }
     }
 
-    if let Some(entry) = address_map.format_options.entry_point
+    if let Some(entry) = format_options.entry_point
         && let Ok(entry_u32) = u32::try_from(entry)
     {
         let e3 = ((entry_u32 >> 24) & 0xFF) as u8;
@@ -298,7 +298,7 @@ mod tests {
             },
         ]);
 
-        let exported = export_intel_hex(&original_data, &map);
+        let exported = export_intel_hex(&original_data, &map, &HexFormatOptions::default());
         let imported = parse_intel_hex(&exported).expect("re-parse exported intel hex");
 
         assert_eq!(imported.data, original_data);
@@ -353,10 +353,13 @@ mod tests {
     #[test]
     fn test_export_intel_hex_clamps_record_length_and_splits_64k_boundary() {
         let data: Vec<u8> = (0..300usize).map(|i| (i & 0xFF) as u8).collect();
-        let mut map = AddressMap::single_segment(0x0000_FFFC, data.len());
-        map.format_options.record_data_length = 300; // exceeds 255 byte_count max
+        let map = AddressMap::single_segment(0x0000_FFFC, data.len());
+        let opts = HexFormatOptions {
+            record_data_length: 300, // exceeds 255 byte_count max
+            ..Default::default()
+        };
 
-        let exported = export_intel_hex(&data, &map);
+        let exported = export_intel_hex(&data, &map, &opts);
         for line in exported.lines() {
             assert!(line.starts_with(':'));
             let byte_count = u8::from_str_radix(&line[1..3], 16).unwrap() as usize;
@@ -371,12 +374,13 @@ mod tests {
     #[test]
     fn test_export_intel_hex_skips_entry_point_over_u32_max_and_handles_max_segment_length() {
         let data = vec![0x01, 0x02, 0x03, 0x04];
-        let mut map = AddressMap::default(); // segments[0].length == usize::MAX
+        let map = AddressMap::default(); // segments[0].length == usize::MAX
+        let mut opts = HexFormatOptions::default();
         if let Ok(large_ep) = usize::try_from(0x1_0000_0005u64) {
-            map.format_options.entry_point = Some(large_ep);
+            opts.entry_point = Some(large_ep);
         }
 
-        let exported = export_intel_hex(&data, &map);
+        let exported = export_intel_hex(&data, &map, &opts);
         if usize::BITS > 32 {
             assert!(!exported.contains(":04000005"), "must not emit invalid or truncated Type 05 record");
         }

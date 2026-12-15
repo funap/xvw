@@ -1,11 +1,11 @@
 use crate::actions::*;
 use crate::app_state::InsertModeState;
-use crate::core::appearance::Appearance;
 use crate::core::changes::{ChangeKind, CursorChangeHint, UnsavedChangeSummary};
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::{HexCase, classify_text_repr, decode_uint_value_with_case, format_binary_repr, format_size_friendly};
 use crate::core::radix::{ByteGroupSize, DisplayRadix};
+use crate::settings::appearance::Appearance;
 use crate::ui::i18n::errors::format_text_repr;
 use crate::ui::icon::IconName;
 use crate::ui::views::diff_view::DiffView;
@@ -136,10 +136,10 @@ impl StatusBar {
         let _hex_case_subscription = cx.observe_global::<HexCase>(|_, cx| {
             cx.notify();
         });
-        let _unsaved_markers_subscription = cx.observe_global::<crate::core::changes::ShowUnsavedChangeMarkers>(|_, cx| {
+        let _unsaved_markers_subscription = cx.observe_global::<crate::settings::ShowUnsavedChangeMarkers>(|_, cx| {
             cx.notify();
         });
-        let _language_subscription = cx.observe_global::<crate::core::language::Language>(|_, cx| {
+        let _language_subscription = cx.observe_global::<crate::settings::language::Language>(|_, cx| {
             cx.notify();
         });
         Self {
@@ -238,10 +238,10 @@ impl Render for StatusBar {
                 let summary = d.unsaved_changes().summary();
                 let hint_display = d
                     .unsaved_changes()
-                    .cursor_change_hint(hint_target.0, hint_target.1, d.buffer.data())
+                    .cursor_change_hint(hint_target.0, hint_target.1, d.buffer().data())
                     .map(|hint| format_unsaved_cursor_hint(&hint, hex_case));
                 let val_pair = if let Some((offset, len)) = target {
-                    let slice = d.buffer.get_range(offset, len);
+                    let slice = d.buffer().get_range(offset, len);
                     if slice.len() == len && len > 0 {
                         let (uint_val, hex_str) = decode_uint_value_with_case(slice, editor.options.is_big_endian, hex_case);
                         let text_repr = format_text_repr(classify_text_repr(slice, editor.options.encoding));
@@ -496,9 +496,9 @@ impl Render for StatusBar {
                     })
                     .context_menu(move |menu, _window, cx| {
                         let show_markers = cx
-                            .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                            .try_global::<crate::settings::ShowUnsavedChangeMarkers>()
                             .map(|s| s.0)
-                            .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
+                            .unwrap_or(crate::settings::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
                         menu.menu_with_icon(
                             rust_i18n::t!("menu.go.next_unsaved_change").into_owned(),
                             IconName::ChevronDown,

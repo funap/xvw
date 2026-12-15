@@ -40,7 +40,5 @@ pub mod strings;
 pub mod structure;
 pub mod visual_map;
 
-// Visual theme & appearance
-pub mod appearance;
+// Color primitives
 pub mod color;
-pub mod language;

@@ -6,6 +6,29 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum CollapsedStructsKey {
+    Version(u64),
+    Snapshot(HashSet<String>),
+}
+
+impl CollapsedStructsKey {
+    fn matches(&self, version: Option<u64>, collapsed_struct_ids: &HashSet<String>) -> bool {
+        match (self, version) {
+            (Self::Version(cached), Some(v)) => *cached == v,
+            (Self::Snapshot(cached), None) => cached == collapsed_struct_ids,
+            _ => false,
+        }
+    }
+
+    fn capture(version: Option<u64>, collapsed_struct_ids: &HashSet<String>) -> Self {
+        match version {
+            Some(v) => Self::Version(v),
+            None => Self::Snapshot(collapsed_struct_ids.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct LayoutCacheKey {
     layout_version: usize,
     bookmarks_version: u64,
@@ -15,7 +38,7 @@ struct LayoutCacheKey {
     show_inline_structure_view: bool,
     is_parsing_structure: bool,
     parse_result_identity: Option<(usize, usize, usize)>,
-    collapsed_struct_ids: HashSet<String>,
+    collapsed_structs: CollapsedStructsKey,
 }
 
 impl LayoutCacheKey {
@@ -25,6 +48,7 @@ impl LayoutCacheKey {
             .map(|res| (Arc::as_ptr(res) as usize, res.total_parsed_bytes, res.fields.len()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn matches(
         &self,
         doc: &Document,
@@ -32,52 +56,49 @@ impl LayoutCacheKey {
         show_inline_structure_view: bool,
         is_parsing_structure: bool,
         collapsed_struct_ids: &HashSet<String>,
+        structure_layout_version: Option<u64>,
         pattern_breaks_version: u64,
     ) -> bool {
         self.layout_version == doc.layout_version()
             && self.bookmarks_version == doc.metadata.bookmarks.version()
             && self.pattern_breaks_version == pattern_breaks_version
             && self.bytes_per_row == bytes_per_row
-            && self.total_size == doc.buffer.len()
+            && self.total_size == doc.buffer().len()
             && self.show_inline_structure_view == show_inline_structure_view
             && self.is_parsing_structure == is_parsing_structure
             && self.parse_result_identity == Self::parse_identity(&doc.metadata.parse_result)
-            && &self.collapsed_struct_ids == collapsed_struct_ids
+            && self.collapsed_structs.matches(structure_layout_version, collapsed_struct_ids)
     }
 }
 
 /// Caches and computes layout mapping from buffer offsets to visual lines.
+///
+/// Cache invalidation is version-driven via [`LayoutCacheKey`], so mutations that bump
+/// document/bookmark/structure/pattern versions invalidate automatically on next lookup.
 #[derive(Debug)]
 pub struct LayoutEngine {
     cached_line_map: RefCell<Option<LineMap>>,
     cached_key: RefCell<Option<LayoutCacheKey>>,
-    cached_layout_version: Cell<usize>,
     bytes_per_row: Cell<usize>,
 }
 
 impl Default for LayoutEngine {
     fn default() -> Self {
-        Self::new(0)
+        Self::new()
     }
 }
 
 impl LayoutEngine {
-    /// Creates a new `LayoutEngine` with an initial layout version.
-    pub fn new(initial_layout_version: usize) -> Self {
-        Self {
-            cached_line_map: RefCell::new(None),
-            cached_key: RefCell::new(None),
-            cached_layout_version: Cell::new(initial_layout_version),
-            bytes_per_row: Cell::new(BYTES_PER_ROW),
-        }
+    /// Creates a new `LayoutEngine` with the default bytes per row.
+    pub fn new() -> Self {
+        Self::with_bytes_per_row(BYTES_PER_ROW)
     }
 
-    /// Creates a new `LayoutEngine` with an initial layout version and custom bytes per row.
-    pub fn with_bytes_per_row(initial_layout_version: usize, bytes_per_row: usize) -> Self {
+    /// Creates a new `LayoutEngine` with custom bytes per row.
+    pub fn with_bytes_per_row(bytes_per_row: usize) -> Self {
         Self {
             cached_line_map: RefCell::new(None),
             cached_key: RefCell::new(None),
-            cached_layout_version: Cell::new(initial_layout_version),
             bytes_per_row: Cell::new(bytes_per_row.max(1)),
         }
     }
@@ -100,11 +121,6 @@ impl LayoutEngine {
     pub fn invalidate(&self) {
         self.cached_line_map.replace(None);
         self.cached_key.replace(None);
-    }
-
-    /// Returns the active layout version cached by this engine.
-    pub fn cached_layout_version(&self) -> usize {
-        self.cached_layout_version.get()
     }
 
     /// Finds the line index containing `offset`, returning the data line if duplicate empty lines exist.
@@ -187,9 +203,7 @@ impl LayoutEngine {
         let meta = &doc.metadata;
         let structure_view_active = Self::is_structure_view_active(doc, show_inline_structure_view, is_parsing_structure);
         !meta.custom_layout.is_empty()
-            || !meta.bookmarks.hidden_colors.is_empty()
-            || !meta.bookmarks.hidden_ids.is_empty()
-            || meta.bookmarks.hide_unbookmarked
+            || meta.bookmarks.has_any_visibility_filter()
             || structure_view_active
             || (has_pattern_breaks && !structure_view_active)
             || doc.address_map.has_gaps()
@@ -197,7 +211,7 @@ impl LayoutEngine {
 
     /// Computes or retrieves the cached line mapping for `doc` without pattern breaks.
     pub fn line_starts(&self, doc: &Document, show_inline_structure_view: bool, is_parsing_structure: bool, collapsed_struct_ids: &HashSet<String>) -> LineMap {
-        self.line_starts_with_patterns(doc, show_inline_structure_view, is_parsing_structure, collapsed_struct_ids, &[], 0)
+        self.line_starts_with_versions(doc, show_inline_structure_view, is_parsing_structure, collapsed_struct_ids, None, &[], 0)
     }
 
     /// Computes or retrieves the cached line mapping for `doc`, merging dynamic `pattern_breaks`
@@ -211,9 +225,32 @@ impl LayoutEngine {
         pattern_breaks: &[usize],
         pattern_breaks_version: u64,
     ) -> LineMap {
+        self.line_starts_with_versions(
+            doc,
+            show_inline_structure_view,
+            is_parsing_structure,
+            collapsed_struct_ids,
+            None,
+            pattern_breaks,
+            pattern_breaks_version,
+        )
+    }
+
+    /// Computes or retrieves the cached line mapping using version counters for O(1) cache validation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn line_starts_with_versions(
+        &self,
+        doc: &Document,
+        show_inline_structure_view: bool,
+        is_parsing_structure: bool,
+        collapsed_struct_ids: &HashSet<String>,
+        structure_layout_version: Option<u64>,
+        pattern_breaks: &[usize],
+        pattern_breaks_version: u64,
+    ) -> LineMap {
         let current_layout_version = doc.layout_version();
         let bytes_per_row = self.bytes_per_row.get();
-        let total_size = doc.buffer.len();
+        let total_size = doc.len();
 
         let cache_hit = self.cached_key.borrow().as_ref().is_some_and(|key| {
             key.matches(
@@ -222,6 +259,7 @@ impl LayoutEngine {
                 show_inline_structure_view,
                 is_parsing_structure,
                 collapsed_struct_ids,
+                structure_layout_version,
                 pattern_breaks_version,
             )
         });
@@ -232,7 +270,6 @@ impl LayoutEngine {
 
         self.cached_line_map.replace(None);
         self.cached_key.replace(None);
-        self.cached_layout_version.set(current_layout_version);
 
         let meta = &doc.metadata;
         let structure_view_active = Self::is_structure_view_active(doc, show_inline_structure_view, is_parsing_structure);
@@ -245,9 +282,7 @@ impl LayoutEngine {
         let map = if structure_view_active
             && collapsed_struct_ids.is_empty()
             && meta.custom_layout.is_empty()
-            && meta.bookmarks.hidden_colors.is_empty()
-            && meta.bookmarks.hidden_ids.is_empty()
-            && !meta.bookmarks.hide_unbookmarked
+            && !meta.bookmarks.has_any_visibility_filter()
             && !doc.address_map.has_gaps()
             && let Some(parse_res) = &meta.parse_result
             && let Some(line_map) = &parse_res.structure_line_map
@@ -534,7 +569,7 @@ impl LayoutEngine {
             show_inline_structure_view,
             is_parsing_structure,
             parse_result_identity: LayoutCacheKey::parse_identity(&doc.metadata.parse_result),
-            collapsed_struct_ids: collapsed_struct_ids.clone(),
+            collapsed_structs: CollapsedStructsKey::capture(structure_layout_version, collapsed_struct_ids),
         });
         *self.cached_line_map.borrow_mut() = Some(map.clone());
         map
@@ -549,7 +584,7 @@ mod tests {
 
     #[test]
     fn test_layout_engine_standard_and_invalidation() {
-        let engine = LayoutEngine::new(0);
+        let engine = LayoutEngine::new();
         let doc = Document::new(PathBuf::from("test.bin"), Buffer::new(vec![0; 48]));
         let collapsed = HashSet::new();
 
@@ -572,7 +607,7 @@ mod tests {
 
     #[test]
     fn test_layout_engine_custom_bytes_per_row() {
-        let engine = LayoutEngine::with_bytes_per_row(0, 8);
+        let engine = LayoutEngine::with_bytes_per_row(8);
         assert_eq!(engine.bytes_per_row(), 8);
         let doc = Document::new(PathBuf::from("test.bin"), Buffer::new(vec![0; 48]));
         let collapsed = HashSet::new();
@@ -619,7 +654,7 @@ mod tests {
         doc.metadata.bookmarks.add(BookmarkItem::new(16, 16, BookmarkColor::Red, "Marked"), 64);
         doc.metadata.bookmarks.set_hide_unbookmarked(true);
 
-        let engine = LayoutEngine::new(doc.layout_version());
+        let engine = LayoutEngine::new();
         let map = engine.line_starts(&doc, true, false, &HashSet::new());
 
         // Unbookmarked gaps [0..16) and [32..64) must remain folded even when structure_line_map exists.
@@ -673,7 +708,7 @@ mod tests {
         let parse_res = ParseResult::new("test".into(), vec![header], 16, Vec::new()).with_structure_line_map(48);
         doc.metadata.parse_result = Some(Arc::new(parse_res));
 
-        let engine = LayoutEngine::new(doc.layout_version());
+        let engine = LayoutEngine::new();
         let mut collapsed = HashSet::new();
 
         // Standard layout when inline structure view is off
@@ -707,7 +742,7 @@ mod tests {
         use crate::core::structure::{FieldValue, ParsedField};
 
         let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(vec![0; 48]));
-        let engine = LayoutEngine::new(doc.layout_version());
+        let engine = LayoutEngine::new();
         let collapsed = HashSet::new();
 
         // Standard layout initially

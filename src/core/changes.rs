@@ -1,34 +1,3 @@
-#![allow(dead_code)]
-
-use std::ops::Deref;
-
-/// Default visibility setting for git-diff-style unsaved change markers.
-pub const DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS: bool = true;
-
-/// Global toggle controlling whether unsaved change markers are painted in the hex view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShowUnsavedChangeMarkers(pub bool);
-
-impl Default for ShowUnsavedChangeMarkers {
-    fn default() -> Self {
-        Self(DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS)
-    }
-}
-
-impl Deref for ShowUnsavedChangeMarkers {
-    type Target = bool;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl From<bool> for ShowUnsavedChangeMarkers {
-    fn from(value: bool) -> Self {
-        Self(value)
-    }
-}
-
 /// Classification of an unsaved change relative to the last-saved document buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChangeKind {
@@ -81,7 +50,6 @@ pub enum CursorChangeHint {
 #[derive(Clone, Debug, Default)]
 pub struct UnsavedChanges {
     hunks: Vec<ChangeHunk>,
-    version: u64,
 }
 
 impl UnsavedChanges {
@@ -95,20 +63,12 @@ impl UnsavedChanges {
     }
 
     #[inline]
-    pub fn version(&self) -> u64 {
-        self.version
-    }
-
-    #[inline]
     pub fn hunks(&self) -> &[ChangeHunk] {
         &self.hunks
     }
 
     pub fn clear(&mut self) {
-        if !self.hunks.is_empty() {
-            self.hunks.clear();
-            self.version = self.version.wrapping_add(1);
-        }
+        self.hunks.clear();
     }
 
     /// Updates sparse unsaved change hunks for an edit replacing `buffer_before[offset..offset + old_len]` with `new_bytes`.
@@ -216,7 +176,6 @@ impl UnsavedChanges {
         }
 
         self.hunks = result;
-        self.version = self.version.wrapping_add(1);
     }
 
     /// Returns the slice of hunks overlapping `[start, end)`.

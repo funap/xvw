@@ -3,8 +3,8 @@ pub mod labels;
 
 use std::sync::Once;
 
-use crate::core::language::Language;
 use crate::settings::Settings;
+use crate::settings::language::Language;
 use gpui_kit::{App, SharedString};
 
 static EXTEND_ONCE: Once = Once::new();
@@ -66,7 +66,7 @@ pub fn language_label(language: Language) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::language::SUPPORTED_LOCALES;
+    use crate::settings::language::SUPPORTED_LOCALES;
     use std::collections::{BTreeMap, BTreeSet};
 
     fn flatten_yaml_strings(prefix: &str, value: &serde_yaml::Value, out: &mut BTreeMap<String, String>) {

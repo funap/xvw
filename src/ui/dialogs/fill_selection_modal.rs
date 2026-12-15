@@ -7,11 +7,11 @@ use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable, Size, Wi
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::core::appearance::Appearance;
 use crate::core::fill::{FillParseError, FillPattern, RandomMode, SequentialWidth, parse_pattern_hex, parse_pattern_text, parse_step_val, parse_u64_val};
 use crate::core::format::HexCase;
 use crate::core::new_file::{FillByteError, parse_fill_byte};
 use crate::core::radix::ByteOrder;
+use crate::settings::appearance::Appearance;
 use crate::ui::i18n::errors::{format_fill_byte_error, format_fill_parse_error};
 use crate::ui::icon::IconName;
 

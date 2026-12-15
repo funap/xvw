@@ -1,9 +1,9 @@
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
-use crate::core::language::Language;
 use crate::core::search::{SearchMode, SearchParseError, TextSearchFlags, compile_search};
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState};
@@ -113,7 +113,7 @@ impl TableDelegate for SearchTableDelegate {
         let (encoding, buffer, address_map) = if let Some(ed) = &self.editor {
             let ed_ref = ed.read(cx);
             let doc = ed_ref.document.read().ok();
-            let buf = doc.as_ref().map(|d| d.buffer.clone());
+            let buf = doc.as_ref().map(|d| d.buffer().clone());
             let map = doc.as_ref().map(|d| d.address_map.clone()).unwrap_or_default();
             (ed_ref.options.encoding, buf, map)
         } else {
@@ -153,7 +153,7 @@ impl TableDelegate for SearchTableDelegate {
         let (encoding, buffer, address_map) = if let Some(ed) = &self.editor {
             let ed_ref = ed.read(cx);
             let doc = ed_ref.document.read().ok();
-            let buf = doc.as_ref().map(|d| d.buffer.clone());
+            let buf = doc.as_ref().map(|d| d.buffer().clone());
             let map = doc.as_ref().map(|d| d.address_map.clone()).unwrap_or_default();
             (ed_ref.options.encoding, buf, map)
         } else {
@@ -196,7 +196,7 @@ impl TableDelegate for SearchTableDelegate {
         let (encoding, buffer, address_map) = if let Some(ed) = &self.editor {
             let ed_ref = ed.read(cx);
             let doc = ed_ref.document.read().ok();
-            let buf = doc.as_ref().map(|d| d.buffer.clone());
+            let buf = doc.as_ref().map(|d| d.buffer().clone());
             let map = doc.as_ref().map(|d| d.address_map.clone()).unwrap_or_default();
             (ed_ref.options.encoding, buf, map)
         } else {
@@ -355,7 +355,7 @@ impl SearchPanel {
     fn current_content_state(&self, cx: &App) -> Option<(usize, usize)> {
         let editor = self.editor.as_ref()?.read(cx);
         let doc = editor.document.read().ok()?;
-        Some((doc.history.state_id(), doc.buffer.len()))
+        Some((doc.history().state_id(), doc.buffer().len()))
     }
 
     fn is_results_stale(&self, cx: &App) -> bool {
@@ -503,7 +503,7 @@ impl SearchPanel {
         let (buffer_data, segment_ranges) = {
             let editor = editor_entity.read(cx);
             let doc = editor.document.read().expect("document read lock");
-            (doc.buffer.clone(), doc.address_map.segment_ranges())
+            (doc.buffer().clone(), doc.address_map.segment_ranges())
         };
 
         let cancel = Arc::new(AtomicBool::new(false));

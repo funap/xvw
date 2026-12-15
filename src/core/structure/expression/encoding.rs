@@ -23,6 +23,7 @@ const CP437_HIGH: [char; 128] = [
 /// Fully conforms to Kaitai Struct canonical encodings and aliases defined in `EncodingList.scala`,
 /// including Unicode (UTF-8, UTF-16LE/BE, UTF-32LE/BE), ASCII, ISO-8859-(1..16),
 /// Windows-1250..1258, IBM437 (DOS), IBM866, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, GB18030, Big5, EUC-KR, etc.
+#[cfg(test)]
 pub fn decode_bytes(bytes: &[u8], encoding: &str) -> String {
     try_decode_bytes(bytes, encoding).unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned())
 }

@@ -1,5 +1,5 @@
-use super::{HexFormat, HexImportError, HexImportResult, assemble_chunks_into_result, parse_hex_byte};
-use crate::core::address_map::{AddressMap, HexFormatOptions, MemorySegment};
+use super::{HexFormat, HexFormatOptions, HexImportError, HexImportResult, assemble_chunks_into_result, parse_hex_byte};
+use crate::core::address_map::{AddressMap, MemorySegment};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -192,13 +192,13 @@ pub fn parse_motorola_srec(content: &str) -> Result<HexImportResult, HexImportEr
 }
 
 /// Exports binary data and its AddressMap to Motorola S-Record (`.mot` / `.srec`) string format.
-pub fn export_motorola_srec(data: &[u8], address_map: &AddressMap) -> String {
+pub fn export_motorola_srec(data: &[u8], address_map: &AddressMap, format_options: &HexFormatOptions) -> String {
     let mut out = String::new();
-    let line_ending = if address_map.format_options.crlf { "\r\n" } else { "\n" };
+    let line_ending = if format_options.crlf { "\r\n" } else { "\n" };
 
     // S0 Header record: only if header was present in source or specified.
     // byte_count = 2 address bytes + data bytes + 1 checksum byte <= 255 -> max 252 data bytes.
-    if let Some(hdr) = &address_map.format_options.header {
+    if let Some(hdr) = &format_options.header {
         const MAX_S0_HEADER_BYTES: usize = (u8::MAX as usize) - 3;
         let hdr_bytes = if hdr.len() > MAX_S0_HEADER_BYTES {
             let mut end = MAX_S0_HEADER_BYTES;
@@ -241,8 +241,8 @@ pub fn export_motorola_srec(data: &[u8], address_map: &AddressMap) -> String {
         .max()
         .unwrap_or(0);
 
-    let address_bytes = if address_map.format_options.address_width >= 2 {
-        address_map.format_options.address_width.min(4)
+    let address_bytes = if format_options.address_width >= 2 {
+        format_options.address_width.min(4)
     } else if max_address <= 0xFFFF {
         2
     } else if max_address <= 0xFF_FFFF {
@@ -258,8 +258,8 @@ pub fn export_motorola_srec(data: &[u8], address_map: &AddressMap) -> String {
     };
 
     let max_data_per_record = (u8::MAX as usize) - address_bytes - 1;
-    let requested_chunk_size = if address_map.format_options.record_data_length > 0 {
-        address_map.format_options.record_data_length
+    let requested_chunk_size = if format_options.record_data_length > 0 {
+        format_options.record_data_length
     } else {
         20 // standard 0x14 for Motorola S-Record
     };
@@ -339,7 +339,7 @@ pub fn export_motorola_srec(data: &[u8], address_map: &AddressMap) -> String {
         }
     }
 
-    if address_map.format_options.has_count_record {
+    if format_options.has_count_record {
         if record_count <= 0xFFFF {
             let count_u16 = record_count as u16;
             let c1 = ((count_u16 >> 8) & 0xFF) as u8;
@@ -358,10 +358,7 @@ pub fn export_motorola_srec(data: &[u8], address_map: &AddressMap) -> String {
         }
     }
 
-    let start_addr = address_map
-        .format_options
-        .entry_point
-        .unwrap_or_else(|| segments.first().map(|s| s.address).unwrap_or(0));
+    let start_addr = format_options.entry_point.unwrap_or_else(|| segments.first().map(|s| s.address).unwrap_or(0));
 
     match address_bytes {
         2 => {
@@ -460,7 +457,7 @@ mod tests {
             },
         ]);
 
-        let exported = export_motorola_srec(&original_data, &map);
+        let exported = export_motorola_srec(&original_data, &map, &HexFormatOptions::default());
         let imported = parse_motorola_srec(&exported).expect("re-parse exported srec");
 
         assert_eq!(imported.data, original_data);
@@ -487,12 +484,12 @@ mod tests {
     fn test_reexport_preserves_exact_mot_structure() {
         let srec = "S31900FD00000064213403200A000000000100050A0005DC05DC31\nS31900FD001405DC05050164000A000000003D4CCCCD3D4CCCCD37\nS70501000400F5\n";
         let res = parse_motorola_srec(srec).expect("valid srec");
-        assert_eq!(res.address_map.format_options.record_data_length, 20);
-        assert_eq!(res.address_map.format_options.entry_point, Some(0x0100_0400));
-        assert_eq!(res.address_map.format_options.header, None);
-        assert!(!res.address_map.format_options.crlf);
+        assert_eq!(res.format_options.record_data_length, 20);
+        assert_eq!(res.format_options.entry_point, Some(0x0100_0400));
+        assert_eq!(res.format_options.header, None);
+        assert!(!res.format_options.crlf);
 
-        let reexported = export_motorola_srec(&res.data, &res.address_map);
+        let reexported = export_motorola_srec(&res.data, &res.address_map, &res.format_options);
         assert_eq!(reexported, srec);
     }
 
@@ -535,11 +532,14 @@ mod tests {
     #[test]
     fn test_export_motorola_srec_clamps_s0_header_and_data_byte_count() {
         let data: Vec<u8> = (0..300usize).map(|i| (i & 0xFF) as u8).collect();
-        let mut map = AddressMap::single_segment(0x0001_0000, data.len());
-        map.format_options.header = Some("あ".repeat(100)); // 300 UTF-8 bytes (> 252 byte cap)
-        map.format_options.record_data_length = 300; // exceeds max_data_per_record (<= 251 for S2)
+        let map = AddressMap::single_segment(0x0001_0000, data.len());
+        let opts = HexFormatOptions {
+            header: Some("あ".repeat(100)), // 300 UTF-8 bytes (> 252 byte cap)
+            record_data_length: 300,        // exceeds max_data_per_record (<= 251 for S2)
+            ..Default::default()
+        };
 
-        let exported = export_motorola_srec(&data, &map);
+        let exported = export_motorola_srec(&data, &map, &opts);
         for line in exported.lines() {
             assert!(line.starts_with('S'));
             let byte_count = u8::from_str_radix(&line[2..4], 16).unwrap() as usize;
@@ -555,11 +555,14 @@ mod tests {
     #[test]
     fn test_export_motorola_srec_emits_s6_when_record_count_exceeds_u16() {
         let data = vec![0xAA; 65_537];
-        let mut map = AddressMap::single_segment(0, data.len());
-        map.format_options.record_data_length = 1;
-        map.format_options.has_count_record = true;
+        let map = AddressMap::single_segment(0, data.len());
+        let opts = HexFormatOptions {
+            record_data_length: 1,
+            has_count_record: true,
+            ..Default::default()
+        };
 
-        let exported = export_motorola_srec(&data, &map);
+        let exported = export_motorola_srec(&data, &map, &opts);
         let mut lines = exported.lines().rev();
         let term = lines.next().expect("termination record");
         let count_rec = lines.next().expect("S6 count record");
@@ -568,19 +571,22 @@ mod tests {
 
         let reimported = parse_motorola_srec(&exported).expect("S6 SREC must parse cleanly");
         assert_eq!(reimported.data.len(), 65_537);
-        assert!(reimported.address_map.format_options.has_count_record);
+        assert!(reimported.format_options.has_count_record);
     }
 
     #[test]
     fn test_export_motorola_srec_masks_start_addr_and_handles_max_segment_length() {
         let data = vec![0x12, 0x34, 0x56, 0x78];
-        let mut map = AddressMap::default(); // segments[0].length == usize::MAX
-        map.format_options.address_width = 4;
+        let map = AddressMap::default(); // segments[0].length == usize::MAX
+        let mut opts = HexFormatOptions {
+            address_width: 4,
+            ..Default::default()
+        };
         if let Ok(large_ep) = usize::try_from(0x1_0000_0042u64) {
-            map.format_options.entry_point = Some(large_ep);
+            opts.entry_point = Some(large_ep);
         }
 
-        let exported = export_motorola_srec(&data, &map);
+        let exported = export_motorola_srec(&data, &map, &opts);
         if usize::BITS > 32 {
             assert!(
                 exported.lines().any(|l| l == "S70500000042B8"),

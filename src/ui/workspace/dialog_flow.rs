@@ -613,7 +613,7 @@ impl Workspace {
         &mut self,
         format_label: String,
         default_ext: &'static str,
-        export_fn: fn(&[u8], &crate::core::address_map::AddressMap) -> Vec<u8>,
+        export_fn: fn(&[u8], &crate::core::address_map::AddressMap, &crate::core::format::HexFormatOptions) -> Vec<u8>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -689,7 +689,7 @@ impl Workspace {
         self.export_active_document_with_format(
             rust_i18n::t!("formats.base64").into_owned(),
             "b64",
-            |data, map| crate::core::format::export_base64(data, map).into_bytes(),
+            |data, map, opts| crate::core::format::export_base64(data, map, opts).into_bytes(),
             window,
             cx,
         );
@@ -699,7 +699,7 @@ impl Workspace {
         self.export_active_document_with_format(
             rust_i18n::t!("formats.motorola_srec").into_owned(),
             "mot",
-            |data, map| crate::core::format::export_motorola_srec(data, map).into_bytes(),
+            |data, map, opts| crate::core::format::export_motorola_srec(data, map, opts).into_bytes(),
             window,
             cx,
         );
@@ -709,7 +709,7 @@ impl Workspace {
         self.export_active_document_with_format(
             rust_i18n::t!("formats.intel_hex").into_owned(),
             "hex",
-            |data, map| crate::core::format::export_intel_hex(data, map).into_bytes(),
+            |data, map, opts| crate::core::format::export_intel_hex(data, map, opts).into_bytes(),
             window,
             cx,
         );
@@ -719,7 +719,7 @@ impl Workspace {
         self.export_active_document_with_format(
             rust_i18n::t!("formats.binary").into_owned(),
             "bin",
-            |data, map| crate::core::format::export_raw_binary(data, map, 0x00),
+            |data, map, _| crate::core::format::export_raw_binary(data, map, 0x00),
             window,
             cx,
         );
@@ -1063,7 +1063,7 @@ impl Workspace {
             let document_read = document.read().expect("document read lock");
             (
                 document.clone(),
-                document_read.history.state_id(),
+                document_read.history().state_id(),
                 document_read.is_read_only(),
                 document_read.path().to_path_buf(),
                 document_read.format,
@@ -1228,7 +1228,7 @@ impl Workspace {
             let default_ext = if document_read.format == crate::core::format::FileFormat::Base64 {
                 "b64"
             } else {
-                document_read.address_map.default_extension(path)
+                crate::core::format::recommended_extension(path, &document_read.address_map, &document_read.format_options)
             };
 
             let default_name = if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
@@ -1250,7 +1250,7 @@ impl Workspace {
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/")));
             (
                 document.clone(),
-                document_read.history.state_id(),
+                document_read.history().state_id(),
                 default_name,
                 parent_dir,
                 default_ext,
@@ -1573,7 +1573,7 @@ async fn save_single_dirty_document(
             Ok(guard) => guard,
             Err(p) => p.into_inner(),
         };
-        (doc_read.path().to_path_buf(), doc_read.history.state_id(), doc_read.format)
+        (doc_read.path().to_path_buf(), doc_read.history().state_id(), doc_read.format)
     };
 
     if !path.exists() {

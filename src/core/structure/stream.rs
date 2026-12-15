@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 /// KaitaiStream represents the binary stream reader for Kaitai Struct formats,
 /// supporting bit-level reading, endian-specific integer/float reads, and substreams.
 pub struct KaitaiStream<'a> {
@@ -323,6 +321,7 @@ impl<'a> KaitaiStream<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn read_bytes_term_multi(&mut self, terminator: &[u8], include: bool, consume: bool, eos_error: bool) -> Option<Vec<u8>> {
         self.align_to_byte();
         let unit_size = terminator.len();
@@ -368,6 +367,7 @@ impl<'a> KaitaiStream<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn ensure_fixed_contents(&mut self, expected: &[u8]) -> Option<Vec<u8>> {
         self.align_to_byte();
         let end = self.pos.checked_add(expected.len())?;
@@ -418,11 +418,13 @@ pub mod process {
     }
 }
 
+#[cfg(test)]
 pub fn bytes_strip_right(data: &[u8], pad_byte: u8) -> Vec<u8> {
     let end = data.iter().rposition(|&b| b != pad_byte).map_or(0, |i| i + 1);
     data[..end].to_vec()
 }
 
+#[cfg(test)]
 pub fn bytes_terminate(data: &[u8], term: u8, include: bool) -> Vec<u8> {
     let pos = data.iter().position(|&b| b == term);
     match pos {
@@ -432,6 +434,7 @@ pub fn bytes_terminate(data: &[u8], term: u8, include: bool) -> Vec<u8> {
     }
 }
 
+#[cfg(test)]
 pub fn byte_array_compare(a: &[u8], b: &[u8]) -> i32 {
     match a.cmp(b) {
         std::cmp::Ordering::Less => -1,

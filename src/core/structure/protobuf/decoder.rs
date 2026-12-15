@@ -115,6 +115,29 @@ pub fn decode_protobuf_buffer(data: &[u8], config: &ProtobufParseConfig, cancel_
     ParseResult::new(definition_id, fields, local_end, ctx.errors).with_protobuf_meta(meta)
 }
 
+struct FieldHeader<'b> {
+    tag_start: usize,
+    after_tag: usize,
+    tag_bytes: usize,
+    field_number: u32,
+    wire_type: WireType,
+    field_def: Option<&'b ProtoFieldDef>,
+    has_schema_type: bool,
+    field_name: String,
+    override_type: Option<ProtobufDecodeType>,
+    field_color: crate::core::color::RgbaColor,
+    oneof_suffix: String,
+    field_num_path: Vec<u32>,
+    tree_path: Vec<usize>,
+}
+
+enum LenSchemaAction<'s> {
+    DecodeType(ProtobufDecodeType, String, Option<String>),
+    Message(&'s ProtoMessageDef, String),
+    Map(ProtoMessageDef, String),
+    PackedEnum(&'s ProtoEnumDef, String),
+}
+
 struct DecoderContext<'a> {
     base_offset: usize,
     config: &'a ProtobufParseConfig,
@@ -151,6 +174,79 @@ impl<'a> DecoderContext<'a> {
 
     fn push_local_error(&mut self, local_offset: usize, kind: WireDecodeErrorKind) {
         self.push_wire_error(WireDecodeError::new(self.base_offset.saturating_add(local_offset), kind));
+    }
+
+    fn record_field_meta(&mut self, hdr: &FieldHeader<'_>, active_decode_type: ProtobufDecodeType) {
+        self.total_fields += 1;
+        self.fields_by_tree_path.insert(
+            hdr.tree_path.clone(),
+            ProtobufFieldMeta {
+                field_number: hdr.field_number,
+                field_number_path: hdr.field_num_path.clone(),
+                wire_type: hdr.wire_type,
+                active_decode_type,
+                is_overridden: hdr.override_type.is_some(),
+                has_schema_type: hdr.has_schema_type,
+                is_packed_element: false,
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_field_header<'b>(
+        &self,
+        tag_start: usize,
+        after_tag: usize,
+        field_number: u32,
+        wire_type: WireType,
+        current_msg: Option<&'b ProtoMessageDef>,
+        parent_field_num_path: &[u32],
+        parent_tree_path: &[usize],
+        sibling_index: usize,
+    ) -> FieldHeader<'b> {
+        let mut field_num_path = Vec::with_capacity(parent_field_num_path.len() + 1);
+        field_num_path.extend_from_slice(parent_field_num_path);
+        field_num_path.push(field_number);
+
+        let mut tree_path = Vec::with_capacity(parent_tree_path.len() + 1);
+        tree_path.extend_from_slice(parent_tree_path);
+        tree_path.push(sibling_index);
+
+        let field_def = current_msg.and_then(|msg| msg.fields_by_number.get(&field_number));
+        let has_schema_type = field_def.is_some();
+        let field_name = field_def.map(|d| d.name.clone()).unwrap_or_else(|| {
+            if current_msg.is_some() {
+                format!("unknown_#{field_number}")
+            } else {
+                format!("field_{field_number}")
+            }
+        });
+        let override_type = self
+            .config
+            .type_overrides
+            .get(&field_num_path)
+            .copied()
+            .filter(|t| t.compatible_with(wire_type));
+        let oneof_suffix = field_def
+            .and_then(|d| d.oneof_name.as_deref())
+            .map(|o| format!(", oneof: {o}"))
+            .unwrap_or_default();
+
+        FieldHeader {
+            tag_start,
+            after_tag,
+            tag_bytes: after_tag - tag_start,
+            field_number,
+            wire_type,
+            field_def,
+            has_schema_type,
+            field_name,
+            override_type,
+            field_color: palette::color(field_number as usize),
+            oneof_suffix,
+            field_num_path,
+            tree_path,
+        }
     }
 
     /// Decodes fields inside `buf[start..end]`.
@@ -194,527 +290,28 @@ impl<'a> DecoderContext<'a> {
                 return (fields, pos, false);
             }
 
-            let mut field_num_path = Vec::with_capacity(parent_field_num_path.len() + 1);
-            field_num_path.extend_from_slice(parent_field_num_path);
-            field_num_path.push(field_number);
+            let hdr = self.build_field_header(
+                tag_start,
+                after_tag,
+                field_number,
+                wire_type,
+                current_msg,
+                parent_field_num_path,
+                parent_tree_path,
+                fields.len(),
+            );
 
-            let mut tree_path = Vec::with_capacity(parent_tree_path.len() + 1);
-            tree_path.extend_from_slice(parent_tree_path);
-            tree_path.push(fields.len());
-
-            let field_def = current_msg.and_then(|msg| msg.fields_by_number.get(&field_number));
-            let has_schema_type = field_def.is_some();
-            let field_name = field_def.map(|d| d.name.clone()).unwrap_or_else(|| {
-                if current_msg.is_some() {
-                    format!("unknown_#{field_number}")
-                } else {
-                    format!("field_{field_number}")
-                }
-            });
-
-            let override_type = self
-                .config
-                .type_overrides
-                .get(&field_num_path)
-                .copied()
-                .filter(|t| t.compatible_with(wire_type));
-
-            let field_color = palette::color(field_number as usize);
-            let tag_bytes = after_tag - tag_start;
-            let oneof_suffix = field_def
-                .and_then(|d| d.oneof_name.as_deref())
-                .map(|o| format!(", oneof: {o}"))
-                .unwrap_or_default();
-
-            let (parsed_field, next_pos, should_stop_outer) = match wire_type {
-                WireType::Varint => {
-                    let (raw, after_val) = match read_varint(scoped, after_tag) {
-                        Ok(res) => res,
-                        Err(err) => {
-                            self.push_wire_error(WireDecodeError::new(self.base_offset.saturating_add(err.offset), err.kind));
-                            return (fields, pos, false);
-                        }
-                    };
-                    let val_bytes = after_val - after_tag;
-
-                    let (decode_type, type_label, enum_label, mismatch_note) = if let Some(ov) = override_type {
-                        (ov, ov.label().to_string(), None, None)
-                    } else if let Some(def) = field_def {
-                        match &def.field_type {
-                            ProtoFieldType::Scalar(scalar) if scalar.expected_wire_type() == WireType::Varint => {
-                                (scalar.to_decode_type(), scalar.label().to_string(), None, None)
-                            }
-                            ProtoFieldType::Enum(enum_fqdn) => {
-                                let enum_def = self.schema().and_then(|s| s.enums.get(enum_fqdn));
-                                let type_label = enum_def.map(|e| e.short_name.clone()).unwrap_or_else(|| "enum".to_string());
-                                let label = enum_def.and_then(|e| e.label_for(raw as i32));
-                                (ProtobufDecodeType::Int32, type_label, label, None)
-                            }
-                            other => {
-                                let dt = ProtobufDecodeType::default_for_wire(WireType::Varint, None);
-                                let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
-                                (dt, dt.label().to_string(), None, Some(format!(", wire mismatch: expected {expected}")))
-                            }
-                        }
-                    } else {
-                        let dt = ProtobufDecodeType::default_for_wire(WireType::Varint, None);
-                        (dt, dt.label().to_string(), None, None)
-                    };
-
-                    let value = decode_varint_value(raw, decode_type);
-                    let mut desc = format!(
-                        "field #{field_number}, wire: {} (tag {tag_bytes}B, val {val_bytes}B){oneof_suffix}",
-                        wire_type.label()
-                    );
-                    if let Some(note) = mismatch_note {
-                        desc.push_str(&note);
-                    }
-
-                    let field = ParsedField {
-                        id: field_name,
-                        field_type: type_label,
-                        offset: self.base_offset.saturating_add(tag_start),
-                        size: after_val - tag_start,
-                        value,
-                        color: field_color,
-                        description: Some(desc),
-                        children: Vec::new(),
-                        enum_label,
-                        is_instance: false,
-                    };
-                    self.total_fields += 1;
-                    self.fields_by_tree_path.insert(
-                        tree_path,
-                        ProtobufFieldMeta {
-                            field_number,
-                            field_number_path: field_num_path,
-                            wire_type,
-                            active_decode_type: decode_type,
-                            is_overridden: override_type.is_some(),
-                            has_schema_type,
-                            is_packed_element: false,
-                        },
-                    );
-                    (field, after_val, false)
-                }
-                WireType::I64 => {
-                    let Some(after_val) = after_tag.checked_add(8).filter(|&p| p <= end) else {
-                        self.push_local_error(after_tag, WireDecodeErrorKind::TruncatedFixed64);
-                        return (fields, pos, false);
-                    };
-                    let bytes: [u8; 8] = scoped[after_tag..after_val].try_into().expect("8 bytes verified");
-
-                    let (decode_type, type_label, mismatch_note) = if let Some(ov) = override_type {
-                        (ov, ov.label().to_string(), None)
-                    } else if let Some(def) = field_def {
-                        match &def.field_type {
-                            ProtoFieldType::Scalar(scalar) if scalar.expected_wire_type() == WireType::I64 => {
-                                (scalar.to_decode_type(), scalar.label().to_string(), None)
-                            }
-                            other => {
-                                let dt = ProtobufDecodeType::default_for_wire(WireType::I64, None);
-                                let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
-                                (dt, dt.label().to_string(), Some(format!(", wire mismatch: expected {expected}")))
-                            }
-                        }
-                    } else {
-                        let dt = ProtobufDecodeType::default_for_wire(WireType::I64, None);
-                        (dt, dt.label().to_string(), None)
-                    };
-
-                    let value = decode_i64_value(bytes, decode_type);
-                    let mut desc = format!("field #{field_number}, wire: {} (tag {tag_bytes}B, val 8B){oneof_suffix}", wire_type.label());
-                    if let Some(note) = mismatch_note {
-                        desc.push_str(&note);
-                    }
-                    let field = ParsedField {
-                        id: field_name,
-                        field_type: type_label,
-                        offset: self.base_offset.saturating_add(tag_start),
-                        size: after_val - tag_start,
-                        value,
-                        color: field_color,
-                        description: Some(desc),
-                        children: Vec::new(),
-                        enum_label: None,
-                        is_instance: false,
-                    };
-                    self.total_fields += 1;
-                    self.fields_by_tree_path.insert(
-                        tree_path,
-                        ProtobufFieldMeta {
-                            field_number,
-                            field_number_path: field_num_path,
-                            wire_type,
-                            active_decode_type: decode_type,
-                            is_overridden: override_type.is_some(),
-                            has_schema_type,
-                            is_packed_element: false,
-                        },
-                    );
-                    (field, after_val, false)
-                }
-                WireType::I32 => {
-                    let Some(after_val) = after_tag.checked_add(4).filter(|&p| p <= end) else {
-                        self.push_local_error(after_tag, WireDecodeErrorKind::TruncatedFixed32);
-                        return (fields, pos, false);
-                    };
-                    let bytes: [u8; 4] = scoped[after_tag..after_val].try_into().expect("4 bytes verified");
-
-                    let (decode_type, type_label, mismatch_note) = if let Some(ov) = override_type {
-                        (ov, ov.label().to_string(), None)
-                    } else if let Some(def) = field_def {
-                        match &def.field_type {
-                            ProtoFieldType::Scalar(scalar) if scalar.expected_wire_type() == WireType::I32 => {
-                                (scalar.to_decode_type(), scalar.label().to_string(), None)
-                            }
-                            other => {
-                                let dt = ProtobufDecodeType::default_for_wire(WireType::I32, None);
-                                let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
-                                (dt, dt.label().to_string(), Some(format!(", wire mismatch: expected {expected}")))
-                            }
-                        }
-                    } else {
-                        let dt = ProtobufDecodeType::default_for_wire(WireType::I32, None);
-                        (dt, dt.label().to_string(), None)
-                    };
-
-                    let value = decode_i32_value(bytes, decode_type);
-                    let mut desc = format!("field #{field_number}, wire: {} (tag {tag_bytes}B, val 4B){oneof_suffix}", wire_type.label());
-                    if let Some(note) = mismatch_note {
-                        desc.push_str(&note);
-                    }
-                    let field = ParsedField {
-                        id: field_name,
-                        field_type: type_label,
-                        offset: self.base_offset.saturating_add(tag_start),
-                        size: after_val - tag_start,
-                        value,
-                        color: field_color,
-                        description: Some(desc),
-                        children: Vec::new(),
-                        enum_label: None,
-                        is_instance: false,
-                    };
-                    self.total_fields += 1;
-                    self.fields_by_tree_path.insert(
-                        tree_path,
-                        ProtobufFieldMeta {
-                            field_number,
-                            field_number_path: field_num_path,
-                            wire_type,
-                            active_decode_type: decode_type,
-                            is_overridden: override_type.is_some(),
-                            has_schema_type,
-                            is_packed_element: false,
-                        },
-                    );
-                    (field, after_val, false)
-                }
-                WireType::Len => {
-                    let (len_u64, payload_start) = match read_varint(scoped, after_tag) {
-                        Ok(res) => res,
-                        Err(err) => {
-                            self.push_wire_error(WireDecodeError::new(self.base_offset.saturating_add(err.offset), err.kind));
-                            return (fields, pos, false);
-                        }
-                    };
-                    let Ok(payload_len) = usize::try_from(len_u64) else {
-                        self.push_local_error(after_tag, WireDecodeErrorKind::LengthExceedsLimit(len_u64));
-                        return (fields, pos, false);
-                    };
-                    let available = end.saturating_sub(payload_start);
-                    if payload_len > available {
-                        self.push_local_error(
-                            after_tag,
-                            WireDecodeErrorKind::TruncatedLengthPayload {
-                                declared: payload_len,
-                                available,
-                            },
-                        );
-                        return (fields, pos, false);
-                    }
-                    let payload_end = payload_start + payload_len;
-                    let payload = &scoped[payload_start..payload_end];
-                    let len_bytes = payload_start - after_tag;
-
-                    enum LenSchemaAction<'s> {
-                        DecodeType(ProtobufDecodeType, String, Option<String>),
-                        Message(&'s ProtoMessageDef, String),
-                        Map(ProtoMessageDef, String),
-                        PackedEnum(&'s ProtoEnumDef, String),
-                    }
-
-                    let action = if let Some(ov) = override_type {
-                        LenSchemaAction::DecodeType(ov, ov.label().to_string(), None)
-                    } else if let Some(def) = field_def {
-                        match &def.field_type {
-                            ProtoFieldType::Scalar(scalar) if scalar.expected_wire_type() == WireType::Len => {
-                                let dt = scalar.to_decode_type();
-                                LenSchemaAction::DecodeType(dt, scalar.label().to_string(), None)
-                            }
-                            ProtoFieldType::Scalar(scalar) if def.is_repeated => {
-                                if let Some(elem) = scalar.to_packed_element_type() {
-                                    LenSchemaAction::DecodeType(ProtobufDecodeType::Packed(elem), elem.packed_label().to_string(), None)
-                                } else {
-                                    let dt = ProtobufDecodeType::default_for_wire(WireType::Len, Some(payload));
-                                    let expected = self.schema().map(|s| def.field_type.short_label(s)).unwrap_or_else(|| "other".to_string());
-                                    LenSchemaAction::DecodeType(dt, dt.label().to_string(), Some(format!(", wire mismatch: expected {expected}")))
-                                }
-                            }
-                            ProtoFieldType::Enum(enum_fqdn) if def.is_repeated => {
-                                if let Some(enum_def) = self.schema().and_then(|s| s.enums.get(enum_fqdn)) {
-                                    let type_label = format!("packed<{}>", enum_def.short_name);
-                                    LenSchemaAction::PackedEnum(enum_def, type_label)
-                                } else {
-                                    LenSchemaAction::DecodeType(ProtobufDecodeType::Packed(PackedElementType::Int32), "packed<enum>".to_string(), None)
-                                }
-                            }
-                            ProtoFieldType::Message(msg_fqdn) => {
-                                if let Some(child_msg) = self.schema().and_then(|s| s.messages.get(msg_fqdn)) {
-                                    LenSchemaAction::Message(child_msg, child_msg.short_name.clone())
-                                } else {
-                                    LenSchemaAction::DecodeType(ProtobufDecodeType::Message, "message".to_string(), None)
-                                }
-                            }
-                            ProtoFieldType::Map { key, value } => {
-                                let type_label = self
-                                    .schema()
-                                    .map(|s| format!("map<{}, {}>", key.label(), value.short_label(s)))
-                                    .unwrap_or_else(|| "map".to_string());
-                                let mut map_fields = BTreeMap::new();
-                                map_fields.insert(
-                                    1,
-                                    ProtoFieldDef {
-                                        name: "key".to_string(),
-                                        number: 1,
-                                        field_type: ProtoFieldType::Scalar(*key),
-                                        is_repeated: false,
-                                        packed: None,
-                                        oneof_name: None,
-                                    },
-                                );
-                                map_fields.insert(
-                                    2,
-                                    ProtoFieldDef {
-                                        name: "value".to_string(),
-                                        number: 2,
-                                        field_type: (**value).clone(),
-                                        is_repeated: false,
-                                        packed: None,
-                                        oneof_name: None,
-                                    },
-                                );
-                                let synthetic = ProtoMessageDef {
-                                    full_name: type_label.clone(),
-                                    short_name: type_label.clone(),
-                                    fields_by_number: map_fields,
-                                };
-                                LenSchemaAction::Map(synthetic, type_label)
-                            }
-                            other => {
-                                let dt = ProtobufDecodeType::default_for_wire(WireType::Len, Some(payload));
-                                let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
-                                LenSchemaAction::DecodeType(dt, dt.label().to_string(), Some(format!(", wire mismatch: expected {expected}")))
-                            }
-                        }
-                    } else {
-                        let dt = ProtobufDecodeType::default_for_wire(WireType::Len, Some(payload));
-                        LenSchemaAction::DecodeType(dt, dt.label().to_string(), None)
-                    };
-
-                    let (active_decode_type, type_label, mismatch_note) = match &action {
-                        LenSchemaAction::DecodeType(dt, label, note) => (*dt, label.clone(), note.clone()),
-                        LenSchemaAction::Message(_, label) | LenSchemaAction::Map(_, label) => (ProtobufDecodeType::Message, label.clone(), None),
-                        LenSchemaAction::PackedEnum(_, label) => (ProtobufDecodeType::Packed(PackedElementType::Int32), label.clone(), None),
-                    };
-
-                    self.total_fields += 1;
-                    self.fields_by_tree_path.insert(
-                        tree_path.clone(),
-                        ProtobufFieldMeta {
-                            field_number,
-                            field_number_path: field_num_path.clone(),
-                            wire_type,
-                            active_decode_type,
-                            is_overridden: override_type.is_some(),
-                            has_schema_type,
-                            is_packed_element: false,
-                        },
-                    );
-
-                    let mut desc = format!(
-                        "field #{field_number}, wire: {} (tag {tag_bytes}B, len {len_bytes}B, data {payload_len}B){oneof_suffix}",
-                        wire_type.label()
-                    );
-                    if let Some(note) = mismatch_note {
-                        desc.push_str(&note);
-                    }
-
-                    let (value, children) = match action {
-                        LenSchemaAction::DecodeType(ProtobufDecodeType::Bytes, _, _) => (FieldValue::Bytes(payload.to_vec()), Vec::new()),
-                        LenSchemaAction::DecodeType(ProtobufDecodeType::String, _, _) => match std::str::from_utf8(payload) {
-                            Ok(text) => (FieldValue::String(text.to_owned()), Vec::new()),
-                            Err(_) => {
-                                desc.push_str(" (invalid UTF-8, lossy)");
-                                (FieldValue::String(String::from_utf8_lossy(payload).into_owned()), Vec::new())
-                            }
-                        },
-                        LenSchemaAction::DecodeType(ProtobufDecodeType::Message, _, _) => {
-                            if depth + 1 >= MAX_RECURSION_DEPTH {
-                                self.push_local_error(payload_start, WireDecodeErrorKind::RecursionLimitExceeded);
-                                desc.push_str(" (recursion limit exceeded)");
-                                (FieldValue::Struct, Vec::new())
-                            } else {
-                                let err_before = self.errors.len();
-                                let (sub_fields, _, _) =
-                                    self.decode_message_range(buf, payload_start, payload_end, None, None, depth + 1, &field_num_path, &tree_path);
-                                if self.errors.len() > err_before {
-                                    desc.push_str(" (inner decode error)");
-                                }
-                                (FieldValue::Struct, sub_fields)
-                            }
-                        }
-                        LenSchemaAction::Message(child_msg, _) => {
-                            if depth + 1 >= MAX_RECURSION_DEPTH {
-                                self.push_local_error(payload_start, WireDecodeErrorKind::RecursionLimitExceeded);
-                                desc.push_str(" (recursion limit exceeded)");
-                                (FieldValue::Struct, Vec::new())
-                            } else {
-                                let err_before = self.errors.len();
-                                let (sub_fields, _, _) =
-                                    self.decode_message_range(buf, payload_start, payload_end, Some(child_msg), None, depth + 1, &field_num_path, &tree_path);
-                                if self.errors.len() > err_before {
-                                    desc.push_str(" (inner decode error)");
-                                }
-                                (FieldValue::Struct, sub_fields)
-                            }
-                        }
-                        LenSchemaAction::Map(synthetic, _) => {
-                            if depth + 1 >= MAX_RECURSION_DEPTH {
-                                self.push_local_error(payload_start, WireDecodeErrorKind::RecursionLimitExceeded);
-                                desc.push_str(" (recursion limit exceeded)");
-                                (FieldValue::Struct, Vec::new())
-                            } else {
-                                let err_before = self.errors.len();
-                                let (sub_fields, _, _) =
-                                    self.decode_message_range(buf, payload_start, payload_end, Some(&synthetic), None, depth + 1, &field_num_path, &tree_path);
-                                if self.errors.len() > err_before {
-                                    desc.push_str(" (inner decode error)");
-                                }
-                                (FieldValue::Struct, sub_fields)
-                            }
-                        }
-                        LenSchemaAction::DecodeType(ProtobufDecodeType::Packed(elem_type), _, _) => {
-                            let (packed_children, has_err) =
-                                self.decode_packed_elements(buf, payload_start, payload_end, field_number, elem_type, None, &field_num_path, &tree_path);
-                            if has_err {
-                                desc.push_str(" (packed decode error)");
-                            }
-                            (FieldValue::Struct, packed_children)
-                        }
-                        LenSchemaAction::PackedEnum(enum_def, _) => {
-                            let (packed_children, has_err) = self.decode_packed_elements(
-                                buf,
-                                payload_start,
-                                payload_end,
-                                field_number,
-                                PackedElementType::Int32,
-                                Some(enum_def),
-                                &field_num_path,
-                                &tree_path,
-                            );
-                            if has_err {
-                                desc.push_str(" (packed decode error)");
-                            }
-                            (FieldValue::Struct, packed_children)
-                        }
-                        LenSchemaAction::DecodeType(_, _, _) => (FieldValue::Bytes(payload.to_vec()), Vec::new()),
-                    };
-
-                    let field = ParsedField {
-                        id: field_name,
-                        field_type: type_label,
-                        offset: self.base_offset.saturating_add(tag_start),
-                        size: payload_end - tag_start,
-                        value,
-                        color: field_color,
-                        description: Some(desc),
-                        children,
-                        enum_label: None,
-                        is_instance: false,
-                    };
-                    (field, payload_end, false)
-                }
-                WireType::SGroup => {
-                    if depth + 1 >= MAX_RECURSION_DEPTH {
-                        self.push_local_error(after_tag, WireDecodeErrorKind::RecursionLimitExceeded);
-                        return (fields, pos, false);
-                    }
-
-                    let (group_msg, type_label, mismatch_note) = if let Some(def) = field_def {
-                        match &def.field_type {
-                            ProtoFieldType::Group(msg_fqdn) => {
-                                let child_msg = self.schema().and_then(|s| s.messages.get(msg_fqdn));
-                                let label = child_msg
-                                    .map(|m| m.short_name.clone())
-                                    .unwrap_or_else(|| ProtobufDecodeType::Group.label().to_string());
-                                (child_msg, label, None)
-                            }
-                            other => {
-                                let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
-                                (
-                                    None,
-                                    ProtobufDecodeType::Group.label().to_string(),
-                                    Some(format!(", wire mismatch: expected {expected}")),
-                                )
-                            }
-                        }
-                    } else {
-                        (None, ProtobufDecodeType::Group.label().to_string(), None)
-                    };
-
-                    self.total_fields += 1;
-                    self.fields_by_tree_path.insert(
-                        tree_path.clone(),
-                        ProtobufFieldMeta {
-                            field_number,
-                            field_number_path: field_num_path.clone(),
-                            wire_type,
-                            active_decode_type: ProtobufDecodeType::Group,
-                            is_overridden: override_type.is_some(),
-                            has_schema_type,
-                            is_packed_element: false,
-                        },
-                    );
-                    let err_before = self.errors.len();
-                    let (children, group_end, closed) =
-                        self.decode_message_range(buf, after_tag, end, group_msg, Some(field_number), depth + 1, &field_num_path, &tree_path);
-                    let mut desc = format!("field #{field_number}, wire: group (tag {tag_bytes}B){oneof_suffix}");
-                    if let Some(note) = mismatch_note {
-                        desc.push_str(&note);
-                    }
-                    if !closed {
-                        if self.errors.len() == err_before {
-                            self.push_local_error(group_end, WireDecodeErrorKind::UnclosedGroup(field_number));
-                        }
-                        desc.push_str(" (unclosed group)");
-                    }
-                    let field = ParsedField {
-                        id: field_name,
-                        field_type: type_label,
-                        offset: self.base_offset.saturating_add(tag_start),
-                        size: group_end - tag_start,
-                        value: FieldValue::Struct,
-                        color: field_color,
-                        description: Some(desc),
-                        children,
-                        enum_label: None,
-                        is_instance: false,
-                    };
-                    (field, group_end, !closed)
-                }
+            let decoded = match wire_type {
+                WireType::Varint => self.decode_varint_field(scoped, &hdr),
+                WireType::I64 => self.decode_fixed64_field(scoped, end, &hdr),
+                WireType::I32 => self.decode_fixed32_field(scoped, end, &hdr),
+                WireType::Len => self.decode_len_field(buf, scoped, end, depth, &hdr),
+                WireType::SGroup => self.decode_group_field(buf, end, depth, &hdr),
                 WireType::EGroup => unreachable!("handled above"),
+            };
+
+            let Some((parsed_field, next_pos, should_stop_outer)) = decoded else {
+                return (fields, pos, false);
             };
 
             fields.push(parsed_field);
@@ -724,11 +321,451 @@ impl<'a> DecoderContext<'a> {
             }
         }
 
-        if expected_group.is_some() {
-            return (fields, pos, false);
+        (fields, pos, false)
+    }
+
+    fn decode_varint_field(&mut self, scoped: &[u8], hdr: &FieldHeader<'_>) -> Option<(ParsedField, usize, bool)> {
+        let (raw, after_val) = match read_varint(scoped, hdr.after_tag) {
+            Ok(res) => res,
+            Err(err) => {
+                self.push_wire_error(WireDecodeError::new(self.base_offset.saturating_add(err.offset), err.kind));
+                return None;
+            }
+        };
+        let val_bytes = after_val - hdr.after_tag;
+
+        let (decode_type, type_label, enum_label, mismatch_note) = if let Some(ov) = hdr.override_type {
+            (ov, ov.label().to_string(), None, None)
+        } else if let Some(def) = hdr.field_def {
+            match &def.field_type {
+                ProtoFieldType::Scalar(scalar) if scalar.expected_wire_type() == WireType::Varint => {
+                    (scalar.to_decode_type(), scalar.label().to_string(), None, None)
+                }
+                ProtoFieldType::Enum(enum_fqdn) => {
+                    let enum_def = self.schema().and_then(|s| s.enums.get(enum_fqdn));
+                    let type_label = enum_def.map(|e| e.short_name.clone()).unwrap_or_else(|| "enum".to_string());
+                    let label = enum_def.and_then(|e| e.label_for(raw as i32));
+                    (ProtobufDecodeType::Int32, type_label, label, None)
+                }
+                other => {
+                    let dt = ProtobufDecodeType::default_for_wire(WireType::Varint, None);
+                    let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
+                    (dt, dt.label().to_string(), None, Some(format!(", wire mismatch: expected {expected}")))
+                }
+            }
+        } else {
+            let dt = ProtobufDecodeType::default_for_wire(WireType::Varint, None);
+            (dt, dt.label().to_string(), None, None)
+        };
+
+        let value = decode_varint_value(raw, decode_type);
+        let mut desc = format!(
+            "field #{}, wire: {} (tag {}B, val {val_bytes}B){}",
+            hdr.field_number,
+            hdr.wire_type.label(),
+            hdr.tag_bytes,
+            hdr.oneof_suffix
+        );
+        if let Some(note) = mismatch_note {
+            desc.push_str(&note);
         }
 
-        (fields, pos, false)
+        self.record_field_meta(hdr, decode_type);
+        Some((
+            ParsedField {
+                id: hdr.field_name.clone(),
+                field_type: type_label,
+                offset: self.base_offset.saturating_add(hdr.tag_start),
+                size: after_val - hdr.tag_start,
+                value,
+                color: hdr.field_color,
+                description: Some(desc),
+                children: Vec::new(),
+                enum_label,
+                is_instance: false,
+            },
+            after_val,
+            false,
+        ))
+    }
+
+    fn resolve_fixed_scalar_type(&self, hdr: &FieldHeader<'_>, wire: WireType) -> (ProtobufDecodeType, String, Option<String>) {
+        if let Some(ov) = hdr.override_type {
+            return (ov, ov.label().to_string(), None);
+        }
+        if let Some(def) = hdr.field_def {
+            match &def.field_type {
+                ProtoFieldType::Scalar(scalar) if scalar.expected_wire_type() == wire => {
+                    return (scalar.to_decode_type(), scalar.label().to_string(), None);
+                }
+                other => {
+                    let dt = ProtobufDecodeType::default_for_wire(wire, None);
+                    let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
+                    return (dt, dt.label().to_string(), Some(format!(", wire mismatch: expected {expected}")));
+                }
+            }
+        }
+        let dt = ProtobufDecodeType::default_for_wire(wire, None);
+        (dt, dt.label().to_string(), None)
+    }
+
+    fn decode_fixed64_field(&mut self, scoped: &[u8], end: usize, hdr: &FieldHeader<'_>) -> Option<(ParsedField, usize, bool)> {
+        let Some(after_val) = hdr.after_tag.checked_add(8).filter(|&p| p <= end) else {
+            self.push_local_error(hdr.after_tag, WireDecodeErrorKind::TruncatedFixed64);
+            return None;
+        };
+        let bytes: [u8; 8] = scoped[hdr.after_tag..after_val].try_into().expect("8 bytes verified");
+        let (decode_type, type_label, mismatch_note) = self.resolve_fixed_scalar_type(hdr, WireType::I64);
+        let value = decode_i64_value(bytes, decode_type);
+        let mut desc = format!(
+            "field #{}, wire: {} (tag {}B, val 8B){}",
+            hdr.field_number,
+            hdr.wire_type.label(),
+            hdr.tag_bytes,
+            hdr.oneof_suffix
+        );
+        if let Some(note) = mismatch_note {
+            desc.push_str(&note);
+        }
+        self.record_field_meta(hdr, decode_type);
+        Some((
+            ParsedField {
+                id: hdr.field_name.clone(),
+                field_type: type_label,
+                offset: self.base_offset.saturating_add(hdr.tag_start),
+                size: after_val - hdr.tag_start,
+                value,
+                color: hdr.field_color,
+                description: Some(desc),
+                children: Vec::new(),
+                enum_label: None,
+                is_instance: false,
+            },
+            after_val,
+            false,
+        ))
+    }
+
+    fn decode_fixed32_field(&mut self, scoped: &[u8], end: usize, hdr: &FieldHeader<'_>) -> Option<(ParsedField, usize, bool)> {
+        let Some(after_val) = hdr.after_tag.checked_add(4).filter(|&p| p <= end) else {
+            self.push_local_error(hdr.after_tag, WireDecodeErrorKind::TruncatedFixed32);
+            return None;
+        };
+        let bytes: [u8; 4] = scoped[hdr.after_tag..after_val].try_into().expect("4 bytes verified");
+        let (decode_type, type_label, mismatch_note) = self.resolve_fixed_scalar_type(hdr, WireType::I32);
+        let value = decode_i32_value(bytes, decode_type);
+        let mut desc = format!(
+            "field #{}, wire: {} (tag {}B, val 4B){}",
+            hdr.field_number,
+            hdr.wire_type.label(),
+            hdr.tag_bytes,
+            hdr.oneof_suffix
+        );
+        if let Some(note) = mismatch_note {
+            desc.push_str(&note);
+        }
+        self.record_field_meta(hdr, decode_type);
+        Some((
+            ParsedField {
+                id: hdr.field_name.clone(),
+                field_type: type_label,
+                offset: self.base_offset.saturating_add(hdr.tag_start),
+                size: after_val - hdr.tag_start,
+                value,
+                color: hdr.field_color,
+                description: Some(desc),
+                children: Vec::new(),
+                enum_label: None,
+                is_instance: false,
+            },
+            after_val,
+            false,
+        ))
+    }
+
+    fn resolve_len_schema_action(&self, hdr: &FieldHeader<'_>, payload: &[u8]) -> LenSchemaAction<'a> {
+        if let Some(ov) = hdr.override_type {
+            return LenSchemaAction::DecodeType(ov, ov.label().to_string(), None);
+        }
+        let Some(def) = hdr.field_def else {
+            let dt = ProtobufDecodeType::default_for_wire(WireType::Len, Some(payload));
+            return LenSchemaAction::DecodeType(dt, dt.label().to_string(), None);
+        };
+        match &def.field_type {
+            ProtoFieldType::Scalar(scalar) if scalar.expected_wire_type() == WireType::Len => {
+                LenSchemaAction::DecodeType(scalar.to_decode_type(), scalar.label().to_string(), None)
+            }
+            ProtoFieldType::Scalar(scalar) if def.is_repeated => {
+                if let Some(elem) = scalar.to_packed_element_type() {
+                    LenSchemaAction::DecodeType(ProtobufDecodeType::Packed(elem), elem.packed_label().to_string(), None)
+                } else {
+                    let dt = ProtobufDecodeType::default_for_wire(WireType::Len, Some(payload));
+                    let expected = self.schema().map(|s| def.field_type.short_label(s)).unwrap_or_else(|| "other".to_string());
+                    LenSchemaAction::DecodeType(dt, dt.label().to_string(), Some(format!(", wire mismatch: expected {expected}")))
+                }
+            }
+            ProtoFieldType::Enum(enum_fqdn) if def.is_repeated => {
+                if let Some(enum_def) = self.schema().and_then(|s| s.enums.get(enum_fqdn)) {
+                    let type_label = format!("packed<{}>", enum_def.short_name);
+                    LenSchemaAction::PackedEnum(enum_def, type_label)
+                } else {
+                    LenSchemaAction::DecodeType(ProtobufDecodeType::Packed(PackedElementType::Int32), "packed<enum>".to_string(), None)
+                }
+            }
+            ProtoFieldType::Message(msg_fqdn) => {
+                if let Some(child_msg) = self.schema().and_then(|s| s.messages.get(msg_fqdn)) {
+                    LenSchemaAction::Message(child_msg, child_msg.short_name.clone())
+                } else {
+                    LenSchemaAction::DecodeType(ProtobufDecodeType::Message, "message".to_string(), None)
+                }
+            }
+            ProtoFieldType::Map { key, value } => {
+                let type_label = self
+                    .schema()
+                    .map(|s| format!("map<{}, {}>", key.label(), value.short_label(s)))
+                    .unwrap_or_else(|| "map".to_string());
+                let mut map_fields = BTreeMap::new();
+                map_fields.insert(
+                    1,
+                    ProtoFieldDef {
+                        name: "key".to_string(),
+                        number: 1,
+                        field_type: ProtoFieldType::Scalar(*key),
+                        is_repeated: false,
+                        packed: None,
+                        oneof_name: None,
+                    },
+                );
+                map_fields.insert(
+                    2,
+                    ProtoFieldDef {
+                        name: "value".to_string(),
+                        number: 2,
+                        field_type: (**value).clone(),
+                        is_repeated: false,
+                        packed: None,
+                        oneof_name: None,
+                    },
+                );
+                let synthetic = ProtoMessageDef {
+                    full_name: type_label.clone(),
+                    short_name: type_label.clone(),
+                    fields_by_number: map_fields,
+                };
+                LenSchemaAction::Map(synthetic, type_label)
+            }
+            other => {
+                let dt = ProtobufDecodeType::default_for_wire(WireType::Len, Some(payload));
+                let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
+                LenSchemaAction::DecodeType(dt, dt.label().to_string(), Some(format!(", wire mismatch: expected {expected}")))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_nested_message(
+        &mut self,
+        buf: &[u8],
+        payload_start: usize,
+        payload_end: usize,
+        msg_def: Option<&ProtoMessageDef>,
+        depth: usize,
+        hdr: &FieldHeader<'_>,
+        desc: &mut String,
+    ) -> (FieldValue, Vec<ParsedField>) {
+        if depth + 1 >= MAX_RECURSION_DEPTH {
+            self.push_local_error(payload_start, WireDecodeErrorKind::RecursionLimitExceeded);
+            desc.push_str(" (recursion limit exceeded)");
+            return (FieldValue::Struct, Vec::new());
+        }
+        let err_before = self.errors.len();
+        let (sub_fields, _, _) = self.decode_message_range(buf, payload_start, payload_end, msg_def, None, depth + 1, &hdr.field_num_path, &hdr.tree_path);
+        if self.errors.len() > err_before {
+            desc.push_str(" (inner decode error)");
+        }
+        (FieldValue::Struct, sub_fields)
+    }
+
+    fn decode_len_field(&mut self, buf: &[u8], scoped: &[u8], end: usize, depth: usize, hdr: &FieldHeader<'_>) -> Option<(ParsedField, usize, bool)> {
+        let (len_u64, payload_start) = match read_varint(scoped, hdr.after_tag) {
+            Ok(res) => res,
+            Err(err) => {
+                self.push_wire_error(WireDecodeError::new(self.base_offset.saturating_add(err.offset), err.kind));
+                return None;
+            }
+        };
+        let Ok(payload_len) = usize::try_from(len_u64) else {
+            self.push_local_error(hdr.after_tag, WireDecodeErrorKind::LengthExceedsLimit(len_u64));
+            return None;
+        };
+        let available = end.saturating_sub(payload_start);
+        if payload_len > available {
+            self.push_local_error(
+                hdr.after_tag,
+                WireDecodeErrorKind::TruncatedLengthPayload {
+                    declared: payload_len,
+                    available,
+                },
+            );
+            return None;
+        }
+        let payload_end = payload_start + payload_len;
+        let payload = &scoped[payload_start..payload_end];
+        let len_bytes = payload_start - hdr.after_tag;
+
+        let action = self.resolve_len_schema_action(hdr, payload);
+        let (active_decode_type, type_label, mismatch_note) = match &action {
+            LenSchemaAction::DecodeType(dt, label, note) => (*dt, label.clone(), note.clone()),
+            LenSchemaAction::Message(_, label) | LenSchemaAction::Map(_, label) => (ProtobufDecodeType::Message, label.clone(), None),
+            LenSchemaAction::PackedEnum(_, label) => (ProtobufDecodeType::Packed(PackedElementType::Int32), label.clone(), None),
+        };
+
+        self.record_field_meta(hdr, active_decode_type);
+
+        let mut desc = format!(
+            "field #{}, wire: {} (tag {}B, len {len_bytes}B, data {payload_len}B){}",
+            hdr.field_number,
+            hdr.wire_type.label(),
+            hdr.tag_bytes,
+            hdr.oneof_suffix
+        );
+        if let Some(note) = mismatch_note {
+            desc.push_str(&note);
+        }
+
+        let (value, children) = match action {
+            LenSchemaAction::DecodeType(ProtobufDecodeType::Bytes, _, _) => (FieldValue::Bytes(payload.to_vec()), Vec::new()),
+            LenSchemaAction::DecodeType(ProtobufDecodeType::String, _, _) => match std::str::from_utf8(payload) {
+                Ok(text) => (FieldValue::String(text.to_owned()), Vec::new()),
+                Err(_) => {
+                    desc.push_str(" (invalid UTF-8, lossy)");
+                    (FieldValue::String(String::from_utf8_lossy(payload).into_owned()), Vec::new())
+                }
+            },
+            LenSchemaAction::DecodeType(ProtobufDecodeType::Message, _, _) => {
+                self.decode_nested_message(buf, payload_start, payload_end, None, depth, hdr, &mut desc)
+            }
+            LenSchemaAction::Message(child_msg, _) => self.decode_nested_message(buf, payload_start, payload_end, Some(child_msg), depth, hdr, &mut desc),
+            LenSchemaAction::Map(synthetic, _) => self.decode_nested_message(buf, payload_start, payload_end, Some(&synthetic), depth, hdr, &mut desc),
+            LenSchemaAction::DecodeType(ProtobufDecodeType::Packed(elem_type), _, _) => {
+                let (packed_children, has_err) = self.decode_packed_elements(
+                    buf,
+                    payload_start,
+                    payload_end,
+                    hdr.field_number,
+                    elem_type,
+                    None,
+                    &hdr.field_num_path,
+                    &hdr.tree_path,
+                );
+                if has_err {
+                    desc.push_str(" (packed decode error)");
+                }
+                (FieldValue::Struct, packed_children)
+            }
+            LenSchemaAction::PackedEnum(enum_def, _) => {
+                let (packed_children, has_err) = self.decode_packed_elements(
+                    buf,
+                    payload_start,
+                    payload_end,
+                    hdr.field_number,
+                    PackedElementType::Int32,
+                    Some(enum_def),
+                    &hdr.field_num_path,
+                    &hdr.tree_path,
+                );
+                if has_err {
+                    desc.push_str(" (packed decode error)");
+                }
+                (FieldValue::Struct, packed_children)
+            }
+            LenSchemaAction::DecodeType(_, _, _) => (FieldValue::Bytes(payload.to_vec()), Vec::new()),
+        };
+
+        Some((
+            ParsedField {
+                id: hdr.field_name.clone(),
+                field_type: type_label,
+                offset: self.base_offset.saturating_add(hdr.tag_start),
+                size: payload_end - hdr.tag_start,
+                value,
+                color: hdr.field_color,
+                description: Some(desc),
+                children,
+                enum_label: None,
+                is_instance: false,
+            },
+            payload_end,
+            false,
+        ))
+    }
+
+    fn decode_group_field(&mut self, buf: &[u8], end: usize, depth: usize, hdr: &FieldHeader<'_>) -> Option<(ParsedField, usize, bool)> {
+        if depth + 1 >= MAX_RECURSION_DEPTH {
+            self.push_local_error(hdr.after_tag, WireDecodeErrorKind::RecursionLimitExceeded);
+            return None;
+        }
+
+        let (group_msg, type_label, mismatch_note) = if let Some(def) = hdr.field_def {
+            match &def.field_type {
+                ProtoFieldType::Group(msg_fqdn) => {
+                    let child_msg = self.schema().and_then(|s| s.messages.get(msg_fqdn));
+                    let label = child_msg
+                        .map(|m| m.short_name.clone())
+                        .unwrap_or_else(|| ProtobufDecodeType::Group.label().to_string());
+                    (child_msg, label, None)
+                }
+                other => {
+                    let expected = self.schema().map(|s| other.short_label(s)).unwrap_or_else(|| "other".to_string());
+                    (
+                        None,
+                        ProtobufDecodeType::Group.label().to_string(),
+                        Some(format!(", wire mismatch: expected {expected}")),
+                    )
+                }
+            }
+        } else {
+            (None, ProtobufDecodeType::Group.label().to_string(), None)
+        };
+
+        self.record_field_meta(hdr, ProtobufDecodeType::Group);
+        let err_before = self.errors.len();
+        let (children, group_end, closed) = self.decode_message_range(
+            buf,
+            hdr.after_tag,
+            end,
+            group_msg,
+            Some(hdr.field_number),
+            depth + 1,
+            &hdr.field_num_path,
+            &hdr.tree_path,
+        );
+        let mut desc = format!("field #{}, wire: group (tag {}B){}", hdr.field_number, hdr.tag_bytes, hdr.oneof_suffix);
+        if let Some(note) = mismatch_note {
+            desc.push_str(&note);
+        }
+        if !closed {
+            if self.errors.len() == err_before {
+                self.push_local_error(group_end, WireDecodeErrorKind::UnclosedGroup(hdr.field_number));
+            }
+            desc.push_str(" (unclosed group)");
+        }
+        Some((
+            ParsedField {
+                id: hdr.field_name.clone(),
+                field_type: type_label,
+                offset: self.base_offset.saturating_add(hdr.tag_start),
+                size: group_end - hdr.tag_start,
+                value: FieldValue::Struct,
+                color: hdr.field_color,
+                description: Some(desc),
+                children,
+                enum_label: None,
+                is_instance: false,
+            },
+            group_end,
+            !closed,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]

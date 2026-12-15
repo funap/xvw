@@ -1,7 +1,7 @@
 use crate::actions::{LoadChildren, OpenDiff, OpenFile, SelectForCompare, SelectItem};
 use crate::core::format::FileFormat;
-use crate::core::language::Language;
 use crate::core::recent_history::RecentFileEntry;
+use crate::settings::language::Language;
 use crate::ui::i18n::labels::file_format_label;
 use crate::ui::icon::IconName;
 use crate::ui::notification;

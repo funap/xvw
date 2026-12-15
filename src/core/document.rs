@@ -1,11 +1,9 @@
-#![allow(dead_code)]
-
 use crate::core::address_map::AddressMap;
 use crate::core::bookmark::BookmarkStore;
 use crate::core::buffer::Buffer;
 use crate::core::changes::UnsavedChanges;
-use crate::core::command::{Command, EditDelta};
-use crate::core::format::FileFormat;
+use crate::core::command::{DocumentEdit, EditDelta};
+use crate::core::format::{FileFormat, HexFormatOptions};
 use crate::core::history::History;
 use crate::core::layout::CustomLayoutRules;
 use crate::core::structure::protobuf::ProtobufParseConfig;
@@ -16,22 +14,40 @@ use std::sync::Arc;
 
 pub use crate::core::bookmark::FoldedBookmarkSummary;
 
+/// Active mutually-exclusive structure schema attached to a [`Document`].
+#[derive(Clone, Debug)]
+pub enum StructureSchema {
+    Kaitai(Arc<KsyDefinition>),
+    Protobuf(Arc<ProtobufParseConfig>),
+}
+
 /// Encapsulates metadata, annotations, structural analysis results,
 /// and formatting configuration associated with a [`Document`].
 #[derive(Debug, Clone, Default)]
 pub struct DocumentMetadata {
     pub bookmarks: BookmarkStore,
     pub custom_layout: CustomLayoutRules,
-    pub ksy_definition: Option<Arc<KsyDefinition>>,
-    pub protobuf_config: Option<Arc<ProtobufParseConfig>>,
+    pub structure_schema: Option<StructureSchema>,
     pub parse_result: Option<Arc<ParseResult>>,
     /// Monotonically increasing version counter used to invalidate derived layout caches.
     pub layout_version: usize,
 }
 
 impl DocumentMetadata {
-    pub fn new() -> Self {
-        Self::default()
+    /// Returns the attached Kaitai Struct definition if one is active.
+    pub fn ksy_definition(&self) -> Option<Arc<KsyDefinition>> {
+        match &self.structure_schema {
+            Some(StructureSchema::Kaitai(ksy)) => Some(Arc::clone(ksy)),
+            _ => None,
+        }
+    }
+
+    /// Returns the attached Protobuf parse configuration if one is active.
+    pub fn protobuf_config(&self) -> Option<Arc<ProtobufParseConfig>> {
+        match &self.structure_schema {
+            Some(StructureSchema::Protobuf(cfg)) => Some(Arc::clone(cfg)),
+            _ => None,
+        }
     }
 
     /// Increments the layout version counter.
@@ -61,15 +77,20 @@ pub fn shift_offset_after_edit(offset: usize, start: usize, old_len: usize, new_
 }
 
 /// Represents a document processing unit that bundles a file buffer, edit history, and metadata.
+///
+/// Byte and history mutations must go through [`Self::apply_edit`], [`Self::undo`],
+/// [`Self::redo`], or [`Self::replace_bytes`] so `read_only`, `changes`, `address_map`,
+/// `bookmarks`, `custom_layout`, and `layout_version` invariants stay synchronized.
 pub struct Document {
     pub path: PathBuf,
-    pub buffer: Buffer,
-    pub history: History,
+    buffer: Buffer,
+    history: History,
     changes: UnsavedChanges,
-    pub last_saved_version: usize,
+    last_saved_version: usize,
     read_only: bool,
     pub address_map: AddressMap,
     pub format: FileFormat,
+    pub format_options: HexFormatOptions,
     pub metadata: DocumentMetadata,
 }
 
@@ -84,6 +105,7 @@ impl Document {
             read_only: false,
             address_map: AddressMap::default(),
             format: FileFormat::Binary,
+            format_options: HexFormatOptions::default(),
             metadata: DocumentMetadata::default(),
         }
     }
@@ -98,6 +120,12 @@ impl Document {
     /// Sets the file format for this document and returns self.
     pub fn with_format(mut self, format: FileFormat) -> Self {
         self.format = format;
+        self
+    }
+
+    /// Sets the preserved export format options for this document and returns self.
+    pub fn with_format_options(mut self, format_options: HexFormatOptions) -> Self {
+        self.format_options = format_options;
         self
     }
 
@@ -165,6 +193,7 @@ impl Document {
     }
 
     /// Returns a slice of the document's byte data.
+    #[cfg(test)]
     pub fn data(&self) -> &[u8] {
         self.buffer.data()
     }
@@ -174,21 +203,6 @@ impl Document {
         &self.history
     }
 
-    /// Returns a reference to the document's address map.
-    pub fn address_map(&self) -> &AddressMap {
-        &self.address_map
-    }
-
-    /// Returns a reference to the document's metadata.
-    pub fn metadata(&self) -> &DocumentMetadata {
-        &self.metadata
-    }
-
-    /// Returns a mutable reference to the document's metadata.
-    pub fn metadata_mut(&mut self) -> &mut DocumentMetadata {
-        &mut self.metadata
-    }
-
     /// Changes the file path used by subsequent save operations.
     pub fn set_path(&mut self, path: PathBuf) {
         self.path = path;
@@ -196,19 +210,28 @@ impl Document {
 
     /// Atomically replaces bytes, adjusting address map and layout metadata.
     /// Does nothing and returns false if the document is read-only.
+    #[cfg(test)]
     pub fn replace_bytes(&mut self, offset: usize, old_len: usize, new_bytes: &[u8]) -> bool {
         if self.read_only {
             return false;
         }
-        self.changes.apply_edit(self.buffer.data(), offset, old_len, new_bytes);
-        let new_len = new_bytes.len();
-        self.buffer.replace_range(offset..offset.saturating_add(old_len), new_bytes);
-        self.address_map.adjust_after_edit(offset, old_len, new_len);
-        self.adjust_metadata_after_edit(offset, old_len, new_len);
+        Self::replace_bytes_inner(
+            &mut self.buffer,
+            &mut self.changes,
+            &mut self.address_map,
+            &mut self.metadata,
+            offset,
+            old_len,
+            new_bytes,
+        );
         true
     }
 
-    /// Returns true if the document has unsaved changes.
+    /// Returns true if the current undo-history state differs from the last-saved state ID.
+    ///
+    /// Note: unlike [`Self::has_unsaved_changes`] (which compares actual byte diffs against the
+    /// last-saved snapshot), this tracks whether the history pointer has returned to the exact
+    /// saved revision.
     pub fn is_dirty(&self) -> bool {
         self.history.state_id() != self.last_saved_version
     }
@@ -255,72 +278,87 @@ impl Document {
         self.metadata.bump_layout_version();
     }
 
-    /// Adjusts layout breaks, joins, empty lines, and bookmarks after a byte range edit.
-    pub fn adjust_metadata_after_edit(&mut self, start: usize, old_len: usize, new_len: usize) {
-        let shift = |offset: usize| shift_offset_after_edit(offset, start, old_len, new_len);
-
-        self.bump_layout_version();
-        self.metadata.custom_layout.adjust_after_edit(start, old_len, new_len, shift);
-        self.metadata.bookmarks.adjust_after_edit(start, old_len, new_len, shift);
+    /// Applies a raw byte replacement without checking `read_only`, returning the new buffer length.
+    fn replace_bytes_inner(
+        buffer: &mut Buffer,
+        changes: &mut UnsavedChanges,
+        address_map: &mut AddressMap,
+        metadata: &mut DocumentMetadata,
+        offset: usize,
+        old_len: usize,
+        new_bytes: &[u8],
+    ) -> usize {
+        changes.apply_edit(buffer.data(), offset, old_len, new_bytes);
+        let new_len = new_bytes.len();
+        buffer.replace_range(offset..offset.saturating_add(old_len), new_bytes);
+        address_map.adjust_after_edit(offset, old_len, new_len);
+        let shift = |o: usize| shift_offset_after_edit(o, offset, old_len, new_len);
+        metadata.bump_layout_version();
+        metadata.custom_layout.adjust_after_edit(offset, old_len, new_len, shift);
+        metadata.bookmarks.adjust_after_edit(offset, old_len, new_len, shift);
+        buffer.len()
     }
 
-    /// Executes a command on the document, recording it in history if it modified the document.
-    pub fn execute_command(&mut self, mut command: Box<dyn Command>) -> Option<EditDelta> {
-        if self.read_only {
+    /// Applies an edit to the document, recording it in history if it modified any bytes.
+    pub fn apply_edit(&mut self, edit: DocumentEdit) -> Option<EditDelta> {
+        if self.read_only || edit.is_noop() {
             return None;
         }
-        let delta = command.execute(self)?;
-        if command.is_noop() {
-            return None;
-        }
-        self.history.push(command);
+        let delta = edit.apply_with(self.buffer.len(), |offset, old_len, new_bytes| {
+            Self::replace_bytes_inner(
+                &mut self.buffer,
+                &mut self.changes,
+                &mut self.address_map,
+                &mut self.metadata,
+                offset,
+                old_len,
+                new_bytes,
+            )
+        })?;
+        self.history.push(edit);
         Some(delta)
     }
 
-    /// Undoes the last command in history, reverting the document modification.
+    /// Undoes the last edit in history, reverting the document modification.
     pub fn undo(&mut self) -> Option<EditDelta> {
         if self.read_only {
             return None;
         }
-        let mut command = self.history.pop_undo()?;
-        if command.is_noop() {
-            self.history.discard_pending_redo();
-            return None;
-        }
-        let delta = command.undo(self);
-        if delta.is_none() || command.is_noop() {
-            if command.is_noop() {
-                self.history.discard_pending_redo();
-            } else {
-                self.history.restore_undo(command);
-            }
-            return None;
-        }
-        self.history.push_redo(command);
-        delta
+        let edit = self.history.peek_undo()?;
+        let delta = edit.revert_with(self.buffer.len(), |offset, old_len, new_bytes| {
+            Self::replace_bytes_inner(
+                &mut self.buffer,
+                &mut self.changes,
+                &mut self.address_map,
+                &mut self.metadata,
+                offset,
+                old_len,
+                new_bytes,
+            )
+        })?;
+        self.history.commit_undo();
+        Some(delta)
     }
 
-    /// Redoes the last undone command in history, re-applying the modification.
+    /// Redoes the last undone edit in history, re-applying the modification.
     pub fn redo(&mut self) -> Option<EditDelta> {
         if self.read_only {
             return None;
         }
-        let mut command = self.history.pop_redo()?;
-        if command.is_noop() {
-            self.history.discard_pending_undo();
-            return None;
-        }
-        let delta = command.execute(self);
-        if delta.is_none() || command.is_noop() {
-            if command.is_noop() {
-                self.history.discard_pending_undo();
-            } else {
-                self.history.restore_redo(command);
-            }
-            return None;
-        }
-        self.history.push_undo(command);
-        delta
+        let edit = self.history.peek_redo()?;
+        let delta = edit.apply_with(self.buffer.len(), |offset, old_len, new_bytes| {
+            Self::replace_bytes_inner(
+                &mut self.buffer,
+                &mut self.changes,
+                &mut self.address_map,
+                &mut self.metadata,
+                offset,
+                old_len,
+                new_bytes,
+            )
+        })?;
+        self.history.commit_redo();
+        Some(delta)
     }
 
     /// Returns whether an undo operation is available.
@@ -355,10 +393,10 @@ impl Document {
 
 impl Drop for Document {
     fn drop(&mut self) {
-        let old_definition = self.metadata.ksy_definition.take();
+        let old_schema = self.metadata.structure_schema.take();
         let old_parse_result = self.metadata.parse_result.take();
-        if old_definition.is_some() || old_parse_result.is_some() {
-            crate::core::dealloc::discard_in_background((old_definition, old_parse_result));
+        if old_schema.is_some() || old_parse_result.is_some() {
+            crate::core::dealloc::discard_in_background((old_schema, old_parse_result));
         }
     }
 }
@@ -366,49 +404,29 @@ impl Drop for Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::command::{Command, EditDelta};
-
-    struct MockCommand;
-
-    impl Command for MockCommand {
-        fn execute(&mut self, _doc: &mut Document) -> Option<EditDelta> {
-            Some(EditDelta {
-                offset: 0,
-                old_len: 0,
-                new_len: 1,
-            })
-        }
-        fn undo(&mut self, _doc: &mut Document) -> Option<EditDelta> {
-            Some(EditDelta {
-                offset: 0,
-                old_len: 1,
-                new_len: 0,
-            })
-        }
-    }
+    use crate::core::command::{DocumentEdit, EditDelta};
 
     #[test]
     fn test_is_dirty() {
-        let mut doc = Document::new(PathBuf::from("test"), Buffer::empty());
+        let mut doc = Document::new(PathBuf::from("test"), Buffer::new(b"ab".to_vec()));
 
         // Initially clean
         assert!(!doc.is_dirty());
 
-        // Simulate modification (push command to history)
-        doc.history.push(Box::new(MockCommand));
+        // Modify document
+        doc.apply_edit(DocumentEdit::replace(0, b"a".to_vec(), b"A".to_vec())).expect("edit 1");
         assert!(doc.is_dirty());
 
-        // Simulate save
+        // Save
         doc.mark_as_saved();
         assert!(!doc.is_dirty());
 
         // Modify again
-        doc.history.push(Box::new(MockCommand));
+        doc.apply_edit(DocumentEdit::replace(1, b"b".to_vec(), b"B".to_vec())).expect("edit 2");
         assert!(doc.is_dirty());
 
-        // Undo
-        // Note: history.pop_undo() returns the command and removes it from undo stack
-        doc.history.pop_undo();
+        // Undo returns to saved state
+        doc.undo().expect("undo");
         assert!(!doc.is_dirty());
     }
 
@@ -464,15 +482,13 @@ mod tests {
     }
 
     #[test]
-    fn test_document_execute_command_undo_redo() {
-        use crate::core::command::ReplaceRangeCommand;
-
+    fn test_document_apply_edit_undo_redo() {
         let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(b"hello world".to_vec()));
         assert!(!doc.can_undo());
         assert!(!doc.can_redo());
 
         // Replace "world" with "rust"
-        let delta = doc.execute_command(Box::new(ReplaceRangeCommand::new(6, b"world".to_vec(), b"rust".to_vec())));
+        let delta = doc.apply_edit(DocumentEdit::replace(6, b"world".to_vec(), b"rust".to_vec()));
         assert_eq!(
             delta,
             Some(EditDelta {
@@ -526,12 +542,8 @@ mod tests {
         assert!(!doc.replace_bytes(0, 9, b"corrupted"));
         assert_eq!(doc.data(), b"immutable");
 
-        // Attempting execute_command should also return None
-        use crate::core::command::ReplaceRangeCommand;
-        assert!(
-            doc.execute_command(Box::new(ReplaceRangeCommand::new(0, b"immutable".to_vec(), b"corrupted".to_vec())))
-                .is_none()
-        );
+        // Attempting apply_edit should also return None
+        assert!(doc.apply_edit(DocumentEdit::replace(0, b"immutable".to_vec(), b"corrupted".to_vec())).is_none());
         assert_eq!(doc.data(), b"immutable");
     }
 
@@ -546,8 +558,6 @@ mod tests {
 
     #[test]
     fn test_undo_redo_empty_and_read_only_preserve_state() {
-        use crate::core::command::ReplaceRangeCommand;
-
         let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(b"hello".to_vec()));
         assert_eq!(doc.undo(), None);
         assert_eq!(doc.redo(), None);
@@ -555,13 +565,11 @@ mod tests {
         assert!(!doc.can_redo());
         assert!(!doc.is_dirty());
 
-        doc.execute_command(Box::new(ReplaceRangeCommand::new(0, b"h".to_vec(), b"H".to_vec())))
-            .expect("first edit");
+        doc.apply_edit(DocumentEdit::replace(0, b"h".to_vec(), b"H".to_vec())).expect("first edit");
         doc.mark_as_saved();
         assert!(!doc.is_dirty());
 
-        doc.execute_command(Box::new(ReplaceRangeCommand::new(1, b"e".to_vec(), b"E".to_vec())))
-            .expect("second edit");
+        doc.apply_edit(DocumentEdit::replace(1, b"e".to_vec(), b"E".to_vec())).expect("second edit");
         assert_eq!(doc.data(), b"HEllo");
         assert!(doc.is_dirty());
 
@@ -592,175 +600,30 @@ mod tests {
     }
 
     #[test]
-    fn test_execute_noop_command_does_not_pollute_history() {
-        use crate::core::command::ReplaceRangeCommand;
-
-        struct NoopCommandWithDelta;
-        impl Command for NoopCommandWithDelta {
-            fn execute(&mut self, _doc: &mut Document) -> Option<EditDelta> {
-                Some(EditDelta {
-                    offset: 0,
-                    old_len: 0,
-                    new_len: 0,
-                })
-            }
-
-            fn undo(&mut self, _doc: &mut Document) -> Option<EditDelta> {
-                None
-            }
-
-            fn is_noop(&self) -> bool {
-                true
-            }
-        }
-
+    fn test_apply_noop_edit_does_not_pollute_history() {
         let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(b"abc".to_vec()));
-        doc.execute_command(Box::new(ReplaceRangeCommand::new(0, b"a".to_vec(), b"z".to_vec())))
-            .expect("edit");
+        doc.apply_edit(DocumentEdit::replace(0, b"a".to_vec(), b"z".to_vec())).expect("edit");
         assert!(doc.undo().is_some());
         assert!(!doc.can_undo());
         assert!(doc.can_redo());
         assert!(!doc.is_dirty());
 
-        // Same-bytes ReplaceRangeCommand and explicit `is_noop() == true` commands must not record
-        // history entries or clear existing redo history.
-        assert_eq!(doc.execute_command(Box::new(ReplaceRangeCommand::new(0, b"a".to_vec(), b"a".to_vec()))), None);
-        assert_eq!(doc.execute_command(Box::new(NoopCommandWithDelta)), None);
+        // Same-bytes replace and empty batch edits must not record history entries or clear redo history.
+        assert_eq!(doc.apply_edit(DocumentEdit::replace(0, b"a".to_vec(), b"a".to_vec())), None);
+        assert_eq!(doc.apply_edit(DocumentEdit::batch(vec![(0, b"a".to_vec(), b"a".to_vec())])), None);
         assert!(!doc.can_undo());
         assert!(doc.can_redo());
         assert!(!doc.is_dirty());
-    }
-
-    #[test]
-    fn test_failed_undo_and_redo_preserve_history_stack_and_dirty_state() {
-        use crate::core::command::ReplaceRangeCommand;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        struct ConditionalReplaceCommand {
-            allow_execute: Arc<AtomicBool>,
-            allow_undo: Arc<AtomicBool>,
-        }
-
-        impl Command for ConditionalReplaceCommand {
-            fn execute(&mut self, doc: &mut Document) -> Option<EditDelta> {
-                if !self.allow_execute.load(Ordering::SeqCst) {
-                    return None;
-                }
-                if !doc.replace_bytes(0, 1, b"B") {
-                    return None;
-                }
-                Some(EditDelta {
-                    offset: 0,
-                    old_len: 1,
-                    new_len: 1,
-                })
-            }
-
-            fn undo(&mut self, doc: &mut Document) -> Option<EditDelta> {
-                if !self.allow_undo.load(Ordering::SeqCst) {
-                    return None;
-                }
-                if !doc.replace_bytes(0, 1, b"A") {
-                    return None;
-                }
-                Some(EditDelta {
-                    offset: 0,
-                    old_len: 1,
-                    new_len: 1,
-                })
-            }
-        }
-
-        let allow_execute = Arc::new(AtomicBool::new(true));
-        let allow_undo = Arc::new(AtomicBool::new(false));
-        let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(b"_tail".to_vec()));
-
-        doc.execute_command(Box::new(ReplaceRangeCommand::new(0, b"_".to_vec(), b"A".to_vec())))
-            .expect("base edit");
-        doc.mark_as_saved();
-        assert!(!doc.is_dirty());
-
-        doc.execute_command(Box::new(ConditionalReplaceCommand {
-            allow_execute: Arc::clone(&allow_execute),
-            allow_undo: Arc::clone(&allow_undo),
-        }))
-        .expect("conditional edit");
-        assert_eq!(doc.data(), b"Btail");
-        assert!(doc.is_dirty());
-
-        // Failing undo must restore the command on the undo stack and keep `is_dirty()` true.
-        assert_eq!(doc.undo(), None);
-        assert_eq!(doc.data(), b"Btail");
-        assert!(doc.can_undo());
-        assert!(!doc.can_redo());
-        assert!(doc.is_dirty());
-
-        // Allowing undo now reverts the document cleanly back to the saved state.
-        allow_undo.store(true, Ordering::SeqCst);
-        assert!(doc.undo().is_some());
-        assert_eq!(doc.data(), b"Atail");
-        assert!(!doc.is_dirty());
-        assert!(doc.can_redo());
-
-        // Failing redo must keep the entry on the redo stack and preserve `!is_dirty()`.
-        allow_execute.store(false, Ordering::SeqCst);
-        assert_eq!(doc.redo(), None);
-        assert_eq!(doc.data(), b"Atail");
-        assert!(doc.can_redo());
-        assert!(!doc.is_dirty());
-
-        // Allowing redo re-applies the command and marks the document dirty again.
-        allow_execute.store(true, Ordering::SeqCst);
-        assert!(doc.redo().is_some());
-        assert_eq!(doc.data(), b"Btail");
-        assert!(!doc.can_redo());
-        assert!(doc.is_dirty());
-    }
-
-    #[test]
-    fn test_stale_noop_entries_discarded_cleanly_on_undo_and_redo() {
-        struct StaleNoop;
-        impl Command for StaleNoop {
-            fn execute(&mut self, _doc: &mut Document) -> Option<EditDelta> {
-                unreachable!("is_noop commands should not be executed on redo")
-            }
-
-            fn undo(&mut self, _doc: &mut Document) -> Option<EditDelta> {
-                unreachable!("is_noop commands should not be undone")
-            }
-
-            fn is_noop(&self) -> bool {
-                true
-            }
-        }
-
-        let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(b"abc".to_vec()));
-        doc.history.push(Box::new(MockCommand));
-        doc.mark_as_saved();
-        doc.history.push(Box::new(StaleNoop));
-
-        assert_eq!(doc.undo(), None);
-        assert!(!doc.can_redo());
-        assert!(!doc.is_dirty());
-
-        doc.history.push_redo(Box::new(StaleNoop));
-        assert_eq!(doc.redo(), None);
-        assert!(!doc.can_redo());
-        assert!(!doc.is_dirty());
-        assert_eq!(doc.history.version(), 1);
     }
 
     #[test]
     fn test_document_unsaved_changes_undo_past_save_and_mixed_edits() {
-        use crate::core::command::{BatchReplaceCommand, DeleteCharCommand, InsertCharCommand, ReplaceRangeCommand};
-
         let initial = b"0123456789ABCDEF".to_vec();
         let mut doc = Document::new(PathBuf::from("test.bin"), Buffer::new(initial.clone()));
         assert!(!doc.has_unsaved_changes());
 
         // Make initial edit then save -> new baseline
-        doc.execute_command(Box::new(ReplaceRangeCommand::new(0, b"01".to_vec(), b"XX".to_vec())))
-            .expect("initial edit");
+        doc.apply_edit(DocumentEdit::replace(0, b"01".to_vec(), b"XX".to_vec())).expect("initial edit");
         doc.mark_as_saved();
         let saved_v1 = doc.data().to_vec();
         assert!(!doc.has_unsaved_changes());
@@ -778,15 +641,16 @@ mod tests {
         assert!(!doc.is_dirty());
         assert!(!doc.has_unsaved_changes());
 
-        // Exercise InsertCharCommand, DeleteCharCommand, BatchReplaceCommand + undo/redo + save
-        assert!(doc.execute_command(Box::new(InsertCharCommand::new(2, b'!'))).is_some());
+        // Exercise insert, delete, batch + undo/redo + save
+        assert!(doc.apply_edit(DocumentEdit::insert(2, vec![b'!'])).is_some());
         assert_eq!(doc.unsaved_changes().byte_change_kind(2), Some(crate::core::changes::ChangeKind::Inserted));
 
-        assert!(doc.execute_command(Box::new(DeleteCharCommand::new(5))).is_some());
+        let deleted_byte = doc.data()[5];
+        assert!(doc.apply_edit(DocumentEdit::delete(5, vec![deleted_byte])).is_some());
         assert!(doc.unsaved_changes().deletion_at(5).is_some());
 
-        let batch = BatchReplaceCommand::new(vec![(4, b"3".to_vec(), b"AA".to_vec()), (8, b"89".to_vec(), b"Z".to_vec())]);
-        assert!(doc.execute_command(Box::new(batch)).is_some());
+        let batch = DocumentEdit::batch(vec![(4, b"3".to_vec(), b"AA".to_vec()), (8, b"89".to_vec(), b"Z".to_vec())]);
+        assert!(doc.apply_edit(batch).is_some());
         assert!(doc.has_unsaved_changes());
 
         // Undo all 3 edits back to saved_v1
@@ -816,21 +680,21 @@ mod tests {
                     let len = (next_rand() % 3 + 1).min(cur_len - pos);
                     let old = doc.data()[pos..pos + len].to_vec();
                     let new: Vec<u8> = (0..len).map(|k| ((step + k) as u8).wrapping_mul(37).wrapping_add(b'a')).collect();
-                    doc.execute_command(Box::new(ReplaceRangeCommand::new(pos, old, new)));
+                    doc.apply_edit(DocumentEdit::replace(pos, old, new));
                 }
                 1 => {
                     // Insert 1..=3 bytes
                     let pos = if cur_len == 0 { 0 } else { next_rand() % (cur_len + 1) };
                     let len = next_rand() % 3 + 1;
                     let new: Vec<u8> = (0..len).map(|k| ((step + k) as u8).wrapping_add(b'A')).collect();
-                    doc.execute_command(Box::new(ReplaceRangeCommand::new(pos, Vec::new(), new)));
+                    doc.apply_edit(DocumentEdit::insert(pos, new));
                 }
                 2 if cur_len > 0 => {
                     // Delete 1..=2 bytes
                     let pos = next_rand() % cur_len;
                     let len = (next_rand() % 2 + 1).min(cur_len - pos);
                     let old = doc.data()[pos..pos + len].to_vec();
-                    doc.execute_command(Box::new(ReplaceRangeCommand::new(pos, old, Vec::new())));
+                    doc.apply_edit(DocumentEdit::delete(pos, old));
                 }
                 3 if doc.can_undo() => {
                     doc.undo();

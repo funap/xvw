@@ -1,7 +1,7 @@
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
-use crate::core::language::Language;
 use crate::core::search::{SearchMode, TextSearchFlags};
+use crate::settings::language::Language;
 use crate::ui::components::EventInterceptionExt;
 use crate::ui::icon::IconName;
 use crate::ui::panels::search_panel::SearchModeExt;

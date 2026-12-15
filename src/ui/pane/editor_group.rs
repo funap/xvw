@@ -107,7 +107,7 @@ pub struct EditorGroup {
 impl EditorGroup {
     pub fn new(id: usize, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        let _language_subscription = cx.observe_global::<crate::core::language::Language>(|_, cx| {
+        let _language_subscription = cx.observe_global::<crate::settings::language::Language>(|_, cx| {
             cx.notify();
         });
         Self {

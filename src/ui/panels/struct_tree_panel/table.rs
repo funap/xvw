@@ -3,12 +3,12 @@ use super::model::{
     TREE_INDICATOR_WIDTH, categorize_field_value, encode_field_number_path, estimated_text_width, format_child_count, resolve_field_at_path, value_text,
 };
 use super::{CopyFieldName, CopyFieldOffset, CopyFieldValue, ResetProtobufFieldType, SetProtobufFieldType, StructTreePanel};
-use crate::core::appearance::Appearance;
 use crate::core::format::format_with_commas;
 use crate::core::radix::{DisplayRadix, HexCase};
 use crate::core::structure::protobuf::decoder::ProtobufFieldMeta;
 use crate::core::structure::protobuf::wire::{PackedElementType, ProtobufDecodeType, WireType};
 use crate::core::structure::{ParseResult, ParsedField};
+use crate::settings::appearance::Appearance;
 use crate::ui::i18n::labels::display_radix_label;
 use crate::ui::icon::IconName;
 use crate::ui::views::hex_view::paint::DescriptionPalette;

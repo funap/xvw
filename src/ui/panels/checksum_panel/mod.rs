@@ -3,11 +3,11 @@ mod model;
 #[cfg(test)]
 mod tests;
 
-use crate::core::appearance::Appearance;
 use crate::core::checksum::{ChecksumAlgorithm, ChecksumCategory, ChecksumCompareStatus, ChecksumResults};
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
-use crate::core::language::Language;
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::i18n::labels::checksum_category_label;
 use crate::ui::icon::IconName;
 use gpui_kit::component::clipboard::Clipboard;
@@ -224,7 +224,7 @@ impl ChecksumPanel {
         let editor_entity = self.editor.as_ref()?;
         let editor = editor_entity.read(cx);
         let doc = editor.document.read().expect("document read lock");
-        let total_len = doc.buffer.len();
+        let total_len = doc.buffer().len();
         let selected_range = if self.calculation_range == CalculationRange::Selection {
             selected_range_for_checksum(editor)
         } else {
@@ -233,7 +233,7 @@ impl ChecksumPanel {
         let byte_range = resolve_target_range(self.calculation_range, selected_range, total_len);
         Some(CalculationSignature {
             editor_id: editor_entity.entity_id(),
-            content_state: doc.history.state_id(),
+            content_state: doc.history().state_id(),
             total_len,
             range_mode: self.calculation_range,
             byte_range,
@@ -387,7 +387,7 @@ impl ChecksumPanel {
         let buffer = {
             let editor = editor_entity.read(cx);
             let doc = editor.document.read().expect("document read lock");
-            doc.buffer.clone()
+            doc.buffer().clone()
         };
 
         // Compute small ranges synchronously to avoid 1-frame async loading flashes and preserve scroll state.

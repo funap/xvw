@@ -60,7 +60,7 @@ fn test_new_empty_file_document_properties() {
     let buffer = Buffer::new(data);
     let doc = Document::new(path.clone(), buffer);
     assert_eq!(doc.path, path);
-    assert_eq!(doc.buffer.len(), 0);
+    assert_eq!(doc.buffer().len(), 0);
     assert!(!doc.is_dirty());
     assert!(!doc.is_read_only());
 }
@@ -744,7 +744,7 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
     let deflate_bytes = deflate_enc.finish().unwrap();
 
     let zstd_bytes = ::zstd::encode_all(&payload[..], 3).unwrap();
-    let base64_bytes = export_base64(payload, &AddressMap::default()).into_bytes();
+    let base64_bytes = export_base64(payload, &AddressMap::default(), &crate::core::format::HexFormatOptions::default()).into_bytes();
 
     let mut blob = vec![0xDE, 0xAD, 0xBE, 0xEF];
     let zlib_range = blob.len()..blob.len() + zlib_bytes.len();

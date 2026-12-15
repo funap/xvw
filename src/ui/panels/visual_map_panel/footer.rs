@@ -1,11 +1,11 @@
 //! Status footer rendering for hovered pixel details, address offsets, and buffer stats.
 
 use super::legend::VisualMapByteCategoryExt;
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::entropy::EntropyLevel;
 use crate::core::format::HexCase;
 use crate::core::visual_map::{CgaColor, HoveredPixel, VisualMapByteCategory, VisualMapColorMode as ColorMode};
+use crate::settings::appearance::Appearance;
 use crate::ui::i18n::labels::{cga_color_label, entropy_level_label, visual_map_byte_category_label, visual_map_color_mode_label};
 use gpui_kit::component::{StyledExt, h_flex};
 use gpui_kit::prelude::*;
@@ -95,7 +95,7 @@ pub fn render_footer(
             let byte_val = editor
                 .and_then(|ed| {
                     let doc = ed.read(cx).document.read().ok()?;
-                    doc.buffer.get_range(offset, 1).first().copied()
+                    doc.buffer().get_range(offset, 1).first().copied()
                 })
                 .unwrap_or(0);
 
@@ -504,7 +504,7 @@ pub fn render_footer(
                 let cat = VisualMapByteCategory::of(byte);
                 let entropy_info = editor.and_then(|ed| {
                     let doc = ed.read(cx).document.read().ok()?;
-                    let h = crate::core::entropy::shannon_entropy_at(doc.buffer.data(), offset, entropy_window);
+                    let h = crate::core::entropy::shannon_entropy_at(doc.buffer().data(), offset, entropy_window);
                     let norm = (h / 8.0) as f32;
                     let idx = crate::core::entropy::normalized_to_lut_index(norm);
                     let [r, g, b, _] = crate::core::entropy::entropy_lut()[idx];

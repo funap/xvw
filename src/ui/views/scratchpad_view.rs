@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::core::format::HexCase;
-use crate::core::language::Language;
+use crate::settings::language::Language;
 use crate::settings::{DEFAULT_SCRATCHPAD_PANEL_WIDTH, DEFAULT_SPLIT_RATIO, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, ScratchpadSettings};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable, StyledExt, WindowExt as _,

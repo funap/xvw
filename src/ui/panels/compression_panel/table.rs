@@ -1,9 +1,9 @@
 use super::CompressionPanel;
 use super::model::{AddressLabelCache, CompressionResultRow, compression_cell_colors, sort_compression_indices};
-use crate::core::appearance::Appearance;
 use crate::core::compression::CompressionAlgorithm;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
+use crate::settings::appearance::Appearance;
 use crate::ui::icon::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::PopupMenu;

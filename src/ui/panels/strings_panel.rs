@@ -1,10 +1,10 @@
 use crate::core::address_map::AddressMap;
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
-use crate::core::language::Language;
 use crate::core::strings::{DEFAULT_MIN_STRING_LENGTH, StringMatch, find_strings_segmented_limited};
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState, NumberInput};
@@ -590,8 +590,8 @@ impl StringsPanel {
         let document = editor.document.read().expect("document read lock");
         Some(ScanSignature {
             encoding: editor.options.encoding,
-            content_state: document.history.state_id(),
-            byte_len: document.buffer.len(),
+            content_state: document.history().state_id(),
+            byte_len: document.buffer().len(),
         })
     }
 
@@ -641,7 +641,7 @@ impl StringsPanel {
         let (encoding, buffer_data, segment_ranges) = {
             let editor = editor_entity.read(cx);
             let document = editor.document.read().expect("document read lock");
-            (editor.options.encoding, document.buffer.clone(), document.address_map.segment_ranges())
+            (editor.options.encoding, document.buffer().clone(), document.address_map.segment_ranges())
         };
 
         self.is_scanning = true;

@@ -14,9 +14,55 @@ pub use intel_hex::*;
 pub use raw_binary::*;
 pub use srec::*;
 
-use crate::core::address_map::{AddressMap, HexFormatOptions, MemorySegment};
+use crate::core::address_map::{AddressMap, MemorySegment};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::path::Path;
+
+/// Formatting options and metadata for exporting Motorola S-Record, Intel HEX, and Base64 files.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HexFormatOptions {
+    /// Number of data bytes per record line (0 = format default: 20 / 0x14 for Motorola S-Record, 16 / 0x10 for Intel HEX)
+    pub record_data_length: usize,
+    /// Explicit address width in bytes (2 = S1, 3 = S2, 4 = S3; 0 = auto-detect)
+    pub address_width: usize,
+    /// Header string for S0 record (None = no S0 record)
+    pub header: Option<String>,
+    /// Optional execution entry point address for termination record
+    pub entry_point: Option<usize>,
+    /// Whether an S5/S6 record count was present
+    pub has_count_record: bool,
+    /// Preferred line ending (CRLF or LF)
+    pub crlf: bool,
+}
+
+/// Returns the recommended default file extension ("mot", "hex", "b64", or "bin")
+/// based on the current path, address map structure, and preserved format options.
+pub fn recommended_extension(current_path: &Path, address_map: &AddressMap, format_options: &HexFormatOptions) -> &'static str {
+    let ext = current_path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let is_mot = matches!(ext.as_str(), "mot" | "srec" | "s19" | "s28" | "s37");
+    let is_hex = matches!(ext.as_str(), "hex" | "ihex" | "ihx");
+    let is_b64 = matches!(ext.as_str(), "b64" | "base64");
+
+    if is_mot {
+        "mot"
+    } else if is_hex {
+        "hex"
+    } else if is_b64 {
+        "b64"
+    } else if address_map.has_gaps()
+        || format_options.address_width > 0
+        || format_options.header.is_some()
+        || format_options.has_count_record
+        || format_options.record_data_length == 20
+    {
+        "mot"
+    } else if format_options.record_data_length > 0 && address_map.base_address() > 0 {
+        "hex"
+    } else {
+        "bin"
+    }
+}
 
 /// Identifies the file format used when opening or importing a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -42,18 +88,6 @@ impl FileFormat {
         matches!(self, Self::IntelHex | Self::MotorolaSrec | Self::HexOrMot | Self::Base64)
     }
 
-    /// Returns the default file extension associated with this format.
-    #[allow(dead_code)]
-    pub fn default_extension(&self) -> &'static str {
-        match self {
-            Self::Binary => "bin",
-            Self::IntelHex => "hex",
-            Self::MotorolaSrec => "mot",
-            Self::HexOrMot => "hex",
-            Self::Base64 => "b64",
-        }
-    }
-
     /// Attempts to determine the format from a file path or extension.
     pub fn from_path(path: &std::path::Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
@@ -76,36 +110,13 @@ impl FileFormat {
         }
     }
 
-    /// Decodes textual content into binary data and address map according to format.
-    #[allow(dead_code)]
-    pub fn decode_text(&self, content: &str) -> Result<(Vec<u8>, AddressMap, Self), FormatDecodeError> {
+    /// Encodes binary data, address map, and format options into bytes for export.
+    pub fn encode_bytes(&self, data: &[u8], address_map: &AddressMap, options: &HexFormatOptions) -> Vec<u8> {
         match self {
-            Self::Base64 => {
-                let data = parse_base64(content).map_err(FormatDecodeError::Base64)?;
-                Ok((data, AddressMap::default(), Self::Base64))
-            }
-            Self::IntelHex => {
-                let res = parse_intel_hex(content).map_err(FormatDecodeError::IntelHex)?;
-                Ok((res.data, res.address_map, Self::IntelHex))
-            }
-            Self::MotorolaSrec => {
-                let res = parse_motorola_srec(content).map_err(FormatDecodeError::MotorolaSrec)?;
-                Ok((res.data, res.address_map, Self::from(res.format)))
-            }
-            Self::HexOrMot | Self::Binary => {
-                let res = parse_hex_or_mot(content).map_err(FormatDecodeError::HexOrMot)?;
-                Ok((res.data, res.address_map, Self::from(res.format)))
-            }
-        }
-    }
-
-    /// Encodes binary data and address map into bytes for export.
-    pub fn encode_bytes(&self, data: &[u8], address_map: &AddressMap) -> Vec<u8> {
-        match self {
-            Self::MotorolaSrec | Self::HexOrMot => export_motorola_srec(data, address_map).into_bytes(),
-            Self::IntelHex => export_intel_hex(data, address_map).into_bytes(),
+            Self::MotorolaSrec | Self::HexOrMot => export_motorola_srec(data, address_map, options).into_bytes(),
+            Self::IntelHex => export_intel_hex(data, address_map, options).into_bytes(),
             Self::Binary => export_raw_binary(data, address_map, 0x00),
-            Self::Base64 => export_base64(data, address_map).into_bytes(),
+            Self::Base64 => export_base64(data, address_map, options).into_bytes(),
         }
     }
 
@@ -169,6 +180,8 @@ pub struct HexImportResult {
     pub data: Vec<u8>,
     /// Address map containing all memory segments and physical addresses
     pub address_map: AddressMap,
+    /// Preserved source record formatting options for round-trip export
+    pub format_options: HexFormatOptions,
     /// Format of the imported file
     pub format: HexFormat,
     /// Optional execution start address / entry point
@@ -176,24 +189,6 @@ pub struct HexImportResult {
     /// Optional header string from S0 record
     pub header: Option<String>,
 }
-
-/// Structured error code returned when decoding a formatted text document.
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FormatDecodeError {
-    Base64(Base64ImportError),
-    IntelHex(HexImportError),
-    MotorolaSrec(HexImportError),
-    HexOrMot(HexImportError),
-}
-
-impl fmt::Display for FormatDecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
-    }
-}
-
-impl std::error::Error for FormatDecodeError {}
 
 /// Error type for parsing S-Record or Intel HEX files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +287,8 @@ pub(crate) fn assemble_chunks_into_result(
 
     Ok(HexImportResult {
         data: combined_data,
-        address_map: AddressMap::from_segments_with_options(segments, format_options),
+        address_map: AddressMap::from_segments(segments),
+        format_options,
         format,
         entry_point,
         header,
@@ -343,6 +339,47 @@ mod tests {
         assert_eq!(json, "\"base64\"");
         let deserialized: FileFormat = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized, FileFormat::Base64);
+    }
+
+    #[test]
+    fn test_recommended_extension() {
+        let default_map = AddressMap::default();
+        let default_opts = HexFormatOptions::default();
+        assert_eq!(default_opts.record_data_length, 0);
+        assert_eq!(recommended_extension(Path::new("firmware.dat"), &default_map, &default_opts), "bin");
+        assert_eq!(recommended_extension(Path::new("Untitled"), &default_map, &default_opts), "bin");
+        assert_eq!(
+            recommended_extension(Path::new("dump.dat"), &AddressMap::single_segment(0x1000, 100), &default_opts),
+            "bin"
+        );
+
+        assert_eq!(recommended_extension(Path::new("image.hex"), &default_map, &default_opts), "hex");
+        assert_eq!(recommended_extension(Path::new("image.mot"), &default_map, &default_opts), "mot");
+        assert_eq!(recommended_extension(Path::new("image.b64"), &default_map, &default_opts), "b64");
+
+        let srec_map = AddressMap::from_segments(vec![MemorySegment {
+            buffer_offset: 0,
+            address: 0x1000,
+            length: 20,
+        }]);
+        let srec_opts = HexFormatOptions {
+            record_data_length: 20,
+            address_width: 2,
+            ..Default::default()
+        };
+        assert_eq!(recommended_extension(Path::new("image.dat"), &srec_map, &srec_opts), "mot");
+
+        let hex_map = AddressMap::from_segments(vec![MemorySegment {
+            buffer_offset: 0,
+            address: 0x0800_0000,
+            length: 16,
+        }]);
+        let hex_opts = HexFormatOptions {
+            record_data_length: 16,
+            address_width: 0,
+            ..Default::default()
+        };
+        assert_eq!(recommended_extension(Path::new("image.dat"), &hex_map, &hex_opts), "hex");
     }
 
     #[test]

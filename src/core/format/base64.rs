@@ -1,6 +1,7 @@
 use crate::core::address_map::AddressMap;
 use crate::core::format::raw_binary::export_raw_binary;
 use std::fmt;
+#[cfg(test)]
 use std::path::Path;
 
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -111,8 +112,8 @@ pub fn parse_base64(content: &str) -> Result<Vec<u8>, Base64ImportError> {
 ///
 /// Any memory segment gaps are filled with `0x00`.
 /// Output lines are wrapped at 64 characters (RFC 1421 / PEM format),
-/// formatted using the line ending specified by `address_map.format_options.line_ending`.
-pub fn export_base64(data: &[u8], address_map: &AddressMap) -> String {
+/// formatted using the line ending specified by `format_options.crlf`.
+pub fn export_base64(data: &[u8], address_map: &AddressMap, format_options: &super::HexFormatOptions) -> String {
     if data.is_empty() {
         return String::new();
     }
@@ -122,7 +123,7 @@ pub fn export_base64(data: &[u8], address_map: &AddressMap) -> String {
         return String::new();
     }
 
-    let line_ending = if address_map.format_options.crlf { "\r\n" } else { "\n" };
+    let line_ending = if format_options.crlf { "\r\n" } else { "\n" };
 
     let total_encoded_len = linear_bytes.len().div_ceil(3) * 4;
     let lines_count = total_encoded_len.div_ceil(64);
@@ -163,7 +164,7 @@ pub fn export_base64(data: &[u8], address_map: &AddressMap) -> String {
 }
 
 /// Checks if the file path has a Base64 extension (`.b64` or `.base64`).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn is_base64_extension(path: &Path) -> bool {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     matches!(ext.as_str(), "b64" | "base64")
@@ -172,7 +173,8 @@ pub fn is_base64_extension(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::address_map::{HexFormatOptions, MemorySegment};
+    use crate::core::address_map::MemorySegment;
+    use crate::core::format::HexFormatOptions;
 
     #[test]
     fn test_parse_base64_rfc_vectors() {
@@ -220,14 +222,14 @@ mod tests {
     #[test]
     fn test_export_base64_empty() {
         let map = AddressMap::default();
-        assert_eq!(export_base64(&[], &map), "");
+        assert_eq!(export_base64(&[], &map, &HexFormatOptions::default()), "");
     }
 
     #[test]
     fn test_export_base64_basic_line_wrapping() {
         let data = vec![0x41; 60];
         let map = AddressMap::default();
-        let exported = export_base64(&data, &map);
+        let exported = export_base64(&data, &map, &HexFormatOptions::default());
         let lines: Vec<&str> = exported.lines().collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].len(), 64);
@@ -238,14 +240,12 @@ mod tests {
     #[test]
     fn test_export_base64_crlf_line_ending() {
         let data = vec![0x42; 60];
-        let map = AddressMap {
-            format_options: HexFormatOptions {
-                crlf: true,
-                ..Default::default()
-            },
+        let map = AddressMap::default();
+        let opts = HexFormatOptions {
+            crlf: true,
             ..Default::default()
         };
-        let exported = export_base64(&data, &map);
+        let exported = export_base64(&data, &map, &opts);
         assert!(exported.contains("\r\n"));
         assert_eq!(parse_base64(&exported).unwrap(), data);
     }
@@ -265,7 +265,7 @@ mod tests {
                 length: 2,
             },
         ]);
-        let exported = export_base64(&data, &map);
+        let exported = export_base64(&data, &map, &HexFormatOptions::default());
         let imported = parse_base64(&exported).unwrap();
         assert_eq!(imported, vec![0x00, 0x00, 0x11, 0x22, 0x00, 0x00, 0x33, 0x44]);
     }

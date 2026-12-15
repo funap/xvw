@@ -519,8 +519,8 @@ pub(crate) fn application_palette_commands_for_locale_with_scratches(
     recent_scratches: &[crate::service::scratch_service::ScratchEntry],
 ) -> Vec<PaletteCommand> {
     let menus = application_menus_for_locale_with_scratches(locale, recent_scratches);
-    if crate::core::language::supports_english_command_alias(locale) {
-        let english_menus = application_menus_for_locale_with_scratches(crate::core::language::LOCALE_EN, recent_scratches);
+    if crate::settings::language::supports_english_command_alias(locale) {
+        let english_menus = application_menus_for_locale_with_scratches(crate::settings::language::LOCALE_EN, recent_scratches);
         collect_palette_commands_with_aliases(&menus, &english_menus)
     } else {
         collect_palette_commands(&menus)
@@ -2806,7 +2806,7 @@ mod tests {
 
     #[test]
     fn test_application_menus_for_locale_translates_all_supported_locales() {
-        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
+        use crate::settings::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
 
         let en_menus = super::application_menus_for_locale_with_scratches(LOCALE_EN, &[]);
         let en_count = super::collect_palette_commands(&en_menus).len();
@@ -2860,7 +2860,7 @@ mod tests {
 
     #[test]
     fn test_application_palette_commands_for_locale_attaches_aliases_for_all_non_english_locales() {
-        use crate::core::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
+        use crate::settings::language::{LOCALE_EN, LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
 
         let en_commands = super::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
         assert!(!en_commands.is_empty());

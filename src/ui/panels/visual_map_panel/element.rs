@@ -105,7 +105,7 @@ impl Element for VisualMapElement {
         let Some(doc) = self.document.read().ok() else {
             return;
         };
-        let buffer = &doc.buffer;
+        let buffer = &doc.buffer();
         let buffer_len = buffer.len();
         let active_len = buffer_len.saturating_sub(self.header_offset);
 

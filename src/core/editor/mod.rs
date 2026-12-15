@@ -18,7 +18,7 @@ pub use view_options::{OverwriteDeleteBehavior, ViewOptions};
 
 use crate::core::bookmark::{BookmarkColor, BookmarkItem};
 use crate::core::color::RgbaColor;
-use crate::core::command::{Command, ReplaceRangeCommand};
+use crate::core::command::DocumentEdit;
 use crate::core::document::Document;
 use crate::core::encoding::Encoding;
 use crate::core::radix::{ByteGroupSize, DisplayRadix};
@@ -104,142 +104,98 @@ impl<'a> BookmarkSessionRef<'a> {
     }
 }
 
-/// Mutable session providing scoped modifications to document bookmarks, automatically updating layout cache.
+/// Mutable session providing scoped modifications to document bookmarks.
+///
+/// Mutations bump document/bookmark versions so [`LayoutEngine`] invalidates automatically.
 pub struct BookmarkSessionMut<'a> {
     document: &'a Arc<RwLock<Document>>,
-    layout: &'a LayoutEngine,
 }
 
 impl<'a> BookmarkSessionMut<'a> {
-    pub fn add(&mut self, item: BookmarkItem) -> String {
+    fn mutate_layout<R>(&mut self, f: impl FnOnce(&mut crate::core::bookmark::BookmarkStore, usize) -> R) -> R {
         let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
+        let total = doc.buffer().len();
         doc.bump_layout_version();
-        let id = doc.metadata.bookmarks.add(item, total);
-        self.layout.invalidate();
-        id
+        f(&mut doc.metadata.bookmarks, total)
+    }
+
+    fn mutate_meta<R>(&mut self, f: impl FnOnce(&mut crate::core::bookmark::BookmarkStore) -> R) -> R {
+        let mut doc = self.document.write().expect("document write lock");
+        f(&mut doc.metadata.bookmarks)
+    }
+
+    pub fn add(&mut self, item: BookmarkItem) -> String {
+        self.mutate_layout(|bm, total| bm.add(item, total))
     }
 
     pub fn add_custom(&mut self, range: Range<usize>, color: RgbaColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.add_custom(range, color, total);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, total| bm.add_custom(range, color, total));
     }
 
     pub fn update_comment(&mut self, id: &str, comment: impl Into<String>) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.metadata.bookmarks.update_comment(id, comment)
+        self.mutate_meta(|bm| bm.update_comment(id, comment))
     }
 
     pub fn update_color(&mut self, id: &str, color: BookmarkColor) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.metadata.bookmarks.update_color(id, color)
+        self.mutate_meta(|bm| bm.update_color(id, color))
     }
 
     pub fn update_range(&mut self, id: &str, offset: usize, size: usize) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
-        doc.bump_layout_version();
-        let ok = doc.metadata.bookmarks.update_range(id, offset, size, total);
-        self.layout.invalidate();
-        ok
+        self.mutate_layout(|bm, total| bm.update_range(id, offset, size, total))
     }
 
     pub fn remove_by_id(&mut self, id: &str) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        let ok = doc.metadata.bookmarks.remove_by_id(id);
-        self.layout.invalidate();
-        ok
+        self.mutate_layout(|bm, _| bm.remove_by_id(id))
     }
 
     pub fn remove_by_index(&mut self, index: usize) -> Option<BookmarkItem> {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        let item = doc.metadata.bookmarks.remove_by_index(index);
-        self.layout.invalidate();
-        item
+        self.mutate_layout(|bm, _| bm.remove_by_index(index))
     }
 
     pub fn clear_custom(&mut self, range: Range<usize>) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.clear_custom(range);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.clear_custom(range));
     }
 
     pub fn clear_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.clear_all();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.clear_all());
     }
 
     pub fn import_items(&mut self, items: Vec<BookmarkItem>) -> usize {
-        let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
-        doc.bump_layout_version();
-        let count = doc.metadata.bookmarks.import_items(items, total);
-        self.layout.invalidate();
-        count
+        self.mutate_layout(|bm, total| bm.import_items(items, total))
     }
 
     pub fn toggle_color(&mut self, color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.toggle_color(color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.toggle_color(color));
     }
 
     pub fn show_color(&mut self, color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.show_color(color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.show_color(color));
     }
 
     pub fn hide_color(&mut self, color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.hide_color(color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.hide_color(color));
     }
 
     pub fn show_only_color(&mut self, target_color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.show_only_color(target_color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.show_only_color(target_color));
     }
 
     pub fn show_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.show_all();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.show_all());
     }
 
     pub fn hide_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.hide_all();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.hide_all());
     }
 
     pub fn toggle_item_visibility(&mut self, id: &str) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.toggle_item_visibility(id);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.toggle_item_visibility(id));
     }
 
     pub fn unfold_at(&mut self, offset: usize, folded_regions: &std::collections::BTreeMap<usize, usize>) -> bool {
         let mut doc = self.document.write().expect("document write lock");
         if doc.metadata.bookmarks.unfold_at(offset, folded_regions) {
             doc.bump_layout_version();
-            self.layout.invalidate();
             true
         } else {
             false
@@ -247,17 +203,11 @@ impl<'a> BookmarkSessionMut<'a> {
     }
 
     pub fn toggle_hide_unbookmarked(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.toggle_hide_unbookmarked();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.toggle_hide_unbookmarked());
     }
 
     pub fn set_hide_unbookmarked(&mut self, hide: bool) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.set_hide_unbookmarked(hide);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.set_hide_unbookmarked(hide));
     }
 }
 
@@ -296,10 +246,11 @@ impl<'a> CustomLayoutSessionRef<'a> {
     }
 }
 
-/// Mutable session providing scoped modifications to custom layout rules, automatically updating layout cache.
+/// Mutable session providing scoped modifications to custom layout rules.
+///
+/// Mutations bump `DocumentMetadata::layout_version` so [`LayoutEngine`] invalidates automatically.
 pub struct CustomLayoutSessionMut<'a> {
     document: &'a Arc<RwLock<Document>>,
-    layout: &'a LayoutEngine,
     line_starts: LineMap,
     total_size: usize,
     cursor_offset: usize,
@@ -307,22 +258,30 @@ pub struct CustomLayoutSessionMut<'a> {
 }
 
 impl<'a> CustomLayoutSessionMut<'a> {
-    pub fn add_break(&mut self, offset: usize) {
+    fn mutate(&self, f: impl FnOnce(&mut crate::core::layout::CustomLayoutRules)) {
         let mut doc = self.document.write().expect("document write lock");
         doc.bump_layout_version();
-        doc.metadata.custom_layout.add_break(offset, &self.line_starts, self.total_size);
-        self.layout.invalidate();
+        f(&mut doc.metadata.custom_layout);
     }
 
-    pub fn remove_break(&mut self, offset: usize) -> bool {
+    fn mutate_if(&self, f: impl FnOnce(&mut crate::core::layout::CustomLayoutRules) -> bool) -> bool {
         let mut doc = self.document.write().expect("document write lock");
-        if doc.metadata.custom_layout.remove_break(offset) {
+        if f(&mut doc.metadata.custom_layout) {
             doc.bump_layout_version();
-            self.layout.invalidate();
             true
         } else {
             false
         }
+    }
+
+    pub fn add_break(&mut self, offset: usize) {
+        let line_starts = &self.line_starts;
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.add_break(offset, line_starts, total_size));
+    }
+
+    pub fn remove_break(&mut self, offset: usize) -> bool {
+        self.mutate_if(|rules| rules.remove_break(offset))
     }
 
     pub fn remove_breaks_in_range(&mut self, range: Range<usize>) -> usize {
@@ -330,34 +289,23 @@ impl<'a> CustomLayoutSessionMut<'a> {
         let removed = doc.metadata.custom_layout.remove_breaks_in_range(range);
         if removed > 0 {
             doc.bump_layout_version();
-            self.layout.invalidate();
         }
         removed
     }
 
     pub fn toggle_break(&mut self, offset: usize) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.toggle_break(offset, &self.line_starts, self.total_size);
-        self.layout.invalidate();
+        let line_starts = &self.line_starts;
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.toggle_break(offset, line_starts, total_size));
     }
 
     pub fn add_empty_line(&mut self, offset: usize) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.add_empty_line(offset, self.total_size);
-        self.layout.invalidate();
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.add_empty_line(offset, total_size));
     }
 
     pub fn remove_empty_line(&mut self, offset: usize) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        if doc.metadata.custom_layout.remove_empty_line(offset) {
-            doc.bump_layout_version();
-            self.layout.invalidate();
-            true
-        } else {
-            false
-        }
+        self.mutate_if(|rules| rules.remove_empty_line(offset))
     }
 
     pub fn join_line(&mut self) {
@@ -365,42 +313,32 @@ impl<'a> CustomLayoutSessionMut<'a> {
             self.join_range(range);
             return;
         }
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.join_line(&self.line_starts, self.cursor_offset);
-        self.layout.invalidate();
+        let line_starts = &self.line_starts;
+        let cursor_offset = self.cursor_offset;
+        self.mutate(|rules| rules.join_line(line_starts, cursor_offset));
     }
 
     pub fn join_range(&mut self, range: Range<usize>) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.join_range(range, &self.line_starts, self.total_size);
-        self.layout.invalidate();
+        let line_starts = &self.line_starts;
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.join_range(range, line_starts, total_size));
     }
 
     pub fn clear_breaks(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.clear_breaks();
-        self.layout.invalidate();
+        self.mutate(|rules| rules.clear_breaks());
     }
 
     pub fn clear_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.clear_all();
-        self.layout.invalidate();
+        self.mutate(|rules| rules.clear_all());
     }
 }
 
 impl Editor {
     pub fn new(document: Arc<RwLock<Document>>) -> Self {
-        let cached_layout_version = document.read().expect("document read lock").layout_version();
-
         Self {
             document,
             cursor: CursorModel::default(),
-            layout: LayoutEngine::new(cached_layout_version),
+            layout: LayoutEngine::new(),
             options: ViewOptions::default(),
             search_state: SearchState::default(),
             find_state: SearchState::default(),
@@ -427,12 +365,9 @@ impl Editor {
         }
     }
 
-    /// Mutable session for bookmark mutations, automatically updating layout cache.
+    /// Mutable session for bookmark mutations.
     pub fn bookmarks_mut(&mut self) -> BookmarkSessionMut<'_> {
-        BookmarkSessionMut {
-            document: &self.document,
-            layout: &self.layout,
-        }
+        BookmarkSessionMut { document: &self.document }
     }
 
     /// Read-only session for querying custom breaks, joins, and empty lines.
@@ -442,7 +377,7 @@ impl Editor {
         }
     }
 
-    /// Mutable session for custom layout mutations, automatically updating layout cache.
+    /// Mutable session for custom layout mutations.
     pub fn custom_layout_mut(&mut self) -> CustomLayoutSessionMut<'_> {
         let line_starts = self.line_starts();
         let total_size = self.total_size();
@@ -450,7 +385,6 @@ impl Editor {
         let selection_range = self.selection_range();
         CustomLayoutSessionMut {
             document: &self.document,
-            layout: &self.layout,
             line_starts,
             total_size,
             cursor_offset,
@@ -518,7 +452,7 @@ impl Editor {
 
     pub fn total_size(&self) -> usize {
         let binding = self.document.read().expect("document read lock");
-        let buffer = &binding.buffer;
+        let buffer = &binding.buffer();
         buffer.len()
     }
 
@@ -552,7 +486,7 @@ impl Editor {
 
     pub fn value_at_cursor(&self) -> Option<u8> {
         let binding = self.document.read().expect("document read lock");
-        let buffer = &binding.buffer;
+        let buffer = &binding.buffer();
         buffer.data().get(self.cursor.offset).copied()
     }
 
@@ -888,11 +822,17 @@ impl Editor {
 
     pub fn line_starts(&self) -> LineMap {
         let doc = self.document.read().expect("document read lock");
-        self.layout.line_starts_with_patterns(
-            &doc,
+        self.line_starts_for_doc(&doc)
+    }
+
+    /// Computes or retrieves the cached line map for an already-locked [`Document`].
+    pub fn line_starts_for_doc(&self, doc: &Document) -> LineMap {
+        self.layout.line_starts_with_versions(
+            doc,
             self.structure.show_inline_structure_view,
             self.structure.is_parse_in_progress(),
             &self.structure.collapsed_struct_ids,
+            Some(self.structure.layout_version()),
             self.pattern_state.breaks(),
             self.pattern_state.layout_version(),
         )
@@ -900,12 +840,7 @@ impl Editor {
 
     pub fn has_custom_layout(&self) -> bool {
         let doc = self.document.read().expect("document read lock");
-        LayoutEngine::has_custom_layout_with_patterns(
-            &doc,
-            self.structure.show_inline_structure_view,
-            self.structure.is_parse_in_progress(),
-            self.pattern_state.has_breaks(),
-        )
+        self.has_custom_layout_doc(&doc)
     }
 
     pub fn has_custom_layout_doc(&self, doc: &Document) -> bool {
@@ -917,42 +852,35 @@ impl Editor {
         )
     }
 
-    /// Applies an asynchronous pattern break scan result and invalidates cached layout if changed.
+    /// Applies an asynchronous pattern break scan result.
+    /// Cache invalidation happens automatically via `pattern_state.layout_version()`.
     pub fn apply_pattern_break_scan(&mut self, generation: u64, breaks: Vec<usize>, truncated: bool) -> bool {
-        let changed = self.pattern_state.apply_scan_result(generation, breaks, truncated);
-        if changed {
-            self.layout.invalidate();
-        }
-        changed
+        self.pattern_state.apply_scan_result(generation, breaks, truncated)
     }
 
-    /// Directly replaces active pattern breaks and invalidates cached layout if changed.
+    /// Directly replaces active pattern breaks.
     pub fn set_pattern_breaks(&mut self, breaks: Vec<usize>, truncated: bool) -> bool {
-        let changed = self.pattern_state.set_breaks(breaks, truncated);
-        if changed {
-            self.layout.invalidate();
-        }
-        changed
+        self.pattern_state.set_breaks(breaks, truncated)
     }
 
-    /// Clears dynamic pattern breaks and invalidates cached layout if breaks were previously active.
+    /// Clears dynamic pattern breaks.
     pub fn clear_pattern_breaks(&mut self) -> bool {
-        let changed = self.pattern_state.clear_breaks();
-        if changed {
-            self.layout.invalidate();
-        }
-        changed
+        self.pattern_state.clear_breaks()
     }
     pub fn parse_result(&self) -> Option<Arc<ParseResult>> {
         self.document.read().expect("document read lock").metadata.parse_result.clone()
     }
 
+    pub fn structure_schema(&self) -> Option<crate::core::document::StructureSchema> {
+        self.document.read().expect("document read lock").metadata.structure_schema.clone()
+    }
+
     pub fn ksy_definition(&self) -> Option<Arc<crate::core::structure::KsyDefinition>> {
-        self.document.read().expect("document read lock").metadata.ksy_definition.clone()
+        self.document.read().expect("document read lock").metadata.ksy_definition()
     }
 
     pub fn protobuf_config(&self) -> Option<Arc<crate::core::structure::protobuf::ProtobufParseConfig>> {
-        self.document.read().expect("document read lock").metadata.protobuf_config.clone()
+        self.document.read().expect("document read lock").metadata.protobuf_config()
     }
 
     pub fn replace_range(&mut self, range: Range<usize>, replacement: Vec<u8>) -> bool {
@@ -978,13 +906,19 @@ impl Editor {
         let total = self.total_size();
         let start = range.start.min(total);
         let end = range.end.min(total).max(start);
-        let old = self.document.read().expect("document read lock").buffer.get_range(start, end - start).to_vec();
+        let old = self
+            .document
+            .read()
+            .expect("document read lock")
+            .buffer()
+            .get_range(start, end - start)
+            .to_vec();
         if old == replacement {
             self.set_cursor_offset_exact(cursor_after);
             return false;
         }
 
-        let success = self.execute_command(Box::new(ReplaceRangeCommand::new(start, old, replacement)));
+        let success = self.apply_edit(DocumentEdit::replace(start, old, replacement));
         if success {
             self.set_cursor_offset_exact(cursor_after);
         }
@@ -1102,7 +1036,7 @@ impl Editor {
         let compiled = self.find_state.compiled_search(self.options.encoding).ok()?;
         let anchor = self.selection_range().map(|r| r.start).unwrap_or(self.cursor.offset);
         let doc = self.document.read().ok()?;
-        let data = doc.buffer.data();
+        let data = doc.buffer().data();
         let segments = doc.address_map.segment_ranges();
         let from_offset = anchor.saturating_add(1);
         let (range, wrapped) = crate::core::search::find_next_range_segmented(data, &compiled, from_offset, &segments)?;
@@ -1120,7 +1054,7 @@ impl Editor {
         let compiled = self.find_state.compiled_search(self.options.encoding).ok()?;
         let anchor = self.selection_range().map(|r| r.start).unwrap_or(self.cursor.offset);
         let doc = self.document.read().ok()?;
-        let data = doc.buffer.data();
+        let data = doc.buffer().data();
         let segments = doc.address_map.segment_ranges();
         let (range, wrapped) = crate::core::search::find_prev_range_segmented(data, &compiled, anchor, &segments)?;
         drop(doc);
@@ -1155,7 +1089,7 @@ impl Editor {
         let current_match = {
             let doc = self.document.read().ok()?;
             let segments = doc.address_map.segment_ranges();
-            crate::core::search::match_at_offset(doc.buffer.data(), &compiled, candidate_offset, &segments)
+            crate::core::search::match_at_offset(doc.buffer().data(), &compiled, candidate_offset, &segments)
         };
 
         if let Some(matched_range) = current_match {
@@ -1166,7 +1100,7 @@ impl Editor {
             let next = {
                 let doc = self.document.read().ok()?;
                 let segments = doc.address_map.segment_ranges();
-                crate::core::search::find_next_range_segmented(doc.buffer.data(), &compiled, after_replace, &segments)
+                crate::core::search::find_next_range_segmented(doc.buffer().data(), &compiled, after_replace, &segments)
             };
             if let Some((next_range, wrapped)) = next {
                 self.auto_unfold_if_needed(next_range.start);
@@ -1183,7 +1117,7 @@ impl Editor {
             let next = {
                 let doc = self.document.read().ok()?;
                 let segments = doc.address_map.segment_ranges();
-                crate::core::search::find_next_range_segmented(doc.buffer.data(), &compiled, candidate_offset, &segments)
+                crate::core::search::find_next_range_segmented(doc.buffer().data(), &compiled, candidate_offset, &segments)
             }?;
             self.auto_unfold_if_needed(next.0.start);
             self.set_selection_range(next.0.clone());
@@ -1204,7 +1138,7 @@ impl Editor {
             let Ok(doc) = self.document.read() else {
                 return 0;
             };
-            let data = doc.buffer.data();
+            let data = doc.buffer().data();
             let segments = doc.address_map.segment_ranges();
             let all_ranges = crate::core::search::find_ranges_segmented(data, &compiled, crate::core::search::SearchLimit::Unlimited, &segments, None, None);
             let mut non_overlapping = Vec::with_capacity(all_ranges.len());
@@ -1223,7 +1157,7 @@ impl Editor {
             return 0;
         }
         let first_offset = edits[0].0;
-        if self.execute_command(Box::new(crate::core::command::BatchReplaceCommand::new(edits))) {
+        if self.apply_edit(DocumentEdit::batch(edits)) {
             let total = self.total_size();
             let clamped = first_offset.min(total.saturating_sub(1));
             self.set_cursor_offset(clamped);
@@ -1233,22 +1167,26 @@ impl Editor {
         }
     }
 
+    fn jump_to_search_offset(&mut self, offset: usize) -> usize {
+        let origin = self.cursor.offset;
+        self.auto_unfold_if_needed(offset);
+        self.set_cursor_offset_exact(offset);
+        self.nav_history.record_jump(origin, self.cursor.offset);
+        self.cursor.offset
+    }
+
     /// Finds and navigates to the next occurrence starting after the current cursor offset,
     /// wrapping around if necessary. Updates cursor offset and returns the match offset.
     pub fn find_and_navigate_next(&mut self) -> Option<usize> {
         let compiled = self.search_state.compiled_search(self.options.encoding).ok()?;
         let next_offset = {
             let doc = self.document.read().ok()?;
-            let data = doc.buffer.data();
+            let data = doc.buffer().data();
             let segments = doc.address_map.segment_ranges();
             let from_offset = self.cursor.offset.saturating_add(1);
             crate::core::search::find_next_range_segmented(data, &compiled, from_offset, &segments)?.0.start
         };
-        let origin = self.cursor.offset;
-        self.auto_unfold_if_needed(next_offset);
-        self.cursor.offset = next_offset;
-        self.nav_history.record_jump(origin, next_offset);
-        Some(next_offset)
+        Some(self.jump_to_search_offset(next_offset))
     }
 
     /// Finds and navigates to the previous occurrence starting before the current cursor offset,
@@ -1257,26 +1195,18 @@ impl Editor {
         let compiled = self.search_state.compiled_search(self.options.encoding).ok()?;
         let prev_offset = {
             let doc = self.document.read().ok()?;
-            let data = doc.buffer.data();
+            let data = doc.buffer().data();
             let segments = doc.address_map.segment_ranges();
             crate::core::search::find_prev_range_segmented(data, &compiled, self.cursor.offset, &segments)?
                 .0
                 .start
         };
-        let origin = self.cursor.offset;
-        self.auto_unfold_if_needed(prev_offset);
-        self.cursor.offset = prev_offset;
-        self.nav_history.record_jump(origin, prev_offset);
-        Some(prev_offset)
+        Some(self.jump_to_search_offset(prev_offset))
     }
 
     pub fn next_search_result(&mut self) -> Option<usize> {
         if let Some(offset) = self.search_state.next_result_offset() {
-            let origin = self.cursor.offset;
-            self.auto_unfold_if_needed(offset);
-            self.cursor.offset = offset;
-            self.nav_history.record_jump(origin, offset);
-            Some(offset)
+            Some(self.jump_to_search_offset(offset))
         } else {
             self.find_and_navigate_next()
         }
@@ -1323,7 +1253,6 @@ impl Editor {
             && parse_res.unfold_collapsed_at(target_offset, Arc::make_mut(&mut self.structure.collapsed_struct_ids))
         {
             self.structure.bump_layout_version();
-            self.layout.invalidate();
             unfolded = true;
         }
         unfolded
@@ -1371,12 +1300,10 @@ impl Editor {
 
     pub fn toggle_struct_collapsed(&mut self, struct_id: &str) {
         self.structure.toggle_collapsed(struct_id);
-        self.layout.invalidate();
     }
 
     pub fn toggle_inline_structure_view(&mut self) {
         self.structure.toggle_inline_view();
-        self.layout.invalidate();
     }
 
     pub fn custom_layout_count(&self) -> usize {
@@ -1385,11 +1312,7 @@ impl Editor {
 
     pub fn prev_search_result(&mut self) -> Option<usize> {
         if let Some(offset) = self.search_state.prev_result_offset() {
-            let origin = self.cursor.offset;
-            self.auto_unfold_if_needed(offset);
-            self.cursor.offset = offset;
-            self.nav_history.record_jump(origin, offset);
-            Some(offset)
+            Some(self.jump_to_search_offset(offset))
         } else {
             self.find_and_navigate_prev()
         }
@@ -1399,11 +1322,11 @@ impl Editor {
         self.search_state.current_result()
     }
 
-    pub fn execute_command(&mut self, command: Box<dyn Command>) -> bool {
+    pub fn apply_edit(&mut self, edit: DocumentEdit) -> bool {
         if self.is_read_only() {
             return false;
         }
-        let delta = self.document.write().expect("document write lock").execute_command(command);
+        let delta = self.document.write().expect("document write lock").apply_edit(edit);
         if let Some(delta) = delta {
             self.adjust_after_edit(delta.offset, delta.old_len, delta.new_len);
             self.document_changed();
@@ -1457,17 +1380,8 @@ impl Editor {
     pub fn set_kaitai_definition(&mut self, ksy: Arc<crate::core::structure::KsyDefinition>) {
         self.cancel_structure_parsing();
         self.structure.is_async = false;
-        self.structure.sync_reparse_on_edit = true;
         self.structure.reparse_requested = false;
-        let old_proto = {
-            let mut doc = self.document.write().expect("document write lock");
-            doc.bump_layout_version();
-            doc.metadata.ksy_definition = Some(ksy);
-            doc.metadata.protobuf_config.take()
-        };
-        if let Some(old_proto) = old_proto {
-            crate::core::dealloc::discard_in_background(old_proto);
-        }
+        self.set_ksy_definition(ksy);
         self.reparse_structure();
     }
 
@@ -1475,34 +1389,29 @@ impl Editor {
     pub fn set_protobuf_analysis(&mut self, config: Arc<crate::core::structure::protobuf::ProtobufParseConfig>) {
         self.cancel_structure_parsing();
         self.structure.is_async = false;
-        self.structure.sync_reparse_on_edit = true;
         self.structure.reparse_requested = false;
         self.set_protobuf_config(config);
         self.reparse_structure();
     }
 
-    pub fn set_ksy_definition(&mut self, ksy: Arc<crate::core::structure::KsyDefinition>) {
-        let old_proto = {
+    /// Replaces the active mutually-exclusive structure schema, discarding any previous schema off the UI thread.
+    pub fn set_structure_schema(&mut self, schema: crate::core::document::StructureSchema) {
+        let old_schema = {
             let mut doc = self.document.write().expect("document write lock");
             doc.bump_layout_version();
-            doc.metadata.ksy_definition = Some(ksy);
-            doc.metadata.protobuf_config.take()
+            doc.metadata.structure_schema.replace(schema)
         };
-        if let Some(old_proto) = old_proto {
-            crate::core::dealloc::discard_in_background(old_proto);
+        if let Some(old_schema) = old_schema {
+            crate::core::dealloc::discard_in_background(old_schema);
         }
     }
 
+    pub fn set_ksy_definition(&mut self, ksy: Arc<crate::core::structure::KsyDefinition>) {
+        self.set_structure_schema(crate::core::document::StructureSchema::Kaitai(ksy));
+    }
+
     pub fn set_protobuf_config(&mut self, config: Arc<crate::core::structure::protobuf::ProtobufParseConfig>) {
-        let old_ksy = {
-            let mut doc = self.document.write().expect("document write lock");
-            doc.bump_layout_version();
-            doc.metadata.protobuf_config = Some(config);
-            doc.metadata.ksy_definition.take()
-        };
-        if let Some(old_ksy) = old_ksy {
-            crate::core::dealloc::discard_in_background(old_ksy);
-        }
+        self.set_structure_schema(crate::core::document::StructureSchema::Protobuf(config));
     }
 
     fn replace_parse_result_arc(&self, next: Arc<ParseResult>) {
@@ -1517,12 +1426,7 @@ impl Editor {
     }
 
     pub fn set_parse_result(&mut self, result: ParseResult) {
-        self.structure.progress_offset = result.total_parsed_bytes;
-        if self.structure.is_finalizing() {
-            self.structure.set_idle();
-        }
-        self.replace_parse_result_arc(Arc::new(result));
-        self.layout.invalidate();
+        self.set_parse_result_arc(Arc::new(result));
     }
 
     /// Starts a new partial structure result that can receive parse batches.
@@ -1531,7 +1435,6 @@ impl Editor {
         if self.structure.is_finalizing() {
             self.structure.set_idle();
         }
-        self.layout.invalidate();
     }
 
     /// Appends a batch of parsed root fields without cloning earlier batches.
@@ -1562,7 +1465,6 @@ impl Editor {
             self.structure.set_idle();
         }
         self.replace_parse_result_arc(result);
-        self.layout.invalidate();
     }
 
     pub fn update_parse_progress(&mut self, offset: usize, total_size: usize, intermediate_result: Option<ParseResult>) {
@@ -1570,7 +1472,6 @@ impl Editor {
         self.structure.total_size = total_size;
         if let Some(res) = intermediate_result {
             self.replace_parse_result_arc(Arc::new(res));
-            self.layout.invalidate();
         }
     }
 
@@ -1580,20 +1481,26 @@ impl Editor {
 
     #[cfg(test)]
     pub fn reparse_structure(&mut self) {
-        if let Some(ksy) = self.ksy_definition() {
-            let (buffer, ksy_clone) = {
-                let buffer_lock = self.document.read().expect("document read lock");
-                (buffer_lock.buffer.clone(), (*ksy).clone())
-            };
-            let mut stream = crate::core::structure::KaitaiStream::new(buffer.data());
-            let interpreter = crate::core::structure::KaitaiInterpreter::new(ksy_clone);
-            let result = interpreter.parse(&mut stream);
-            self.set_parse_result(result);
-        } else if let Some(proto_cfg) = self.protobuf_config() {
-            let buffer = self.document.read().expect("document read lock").buffer.clone();
-            let result =
-                crate::core::structure::protobuf::decoder::decode_protobuf_buffer(buffer.data(), &proto_cfg, None).with_structure_line_map(buffer.len());
-            self.set_parse_result(result);
+        match self.structure_schema() {
+            Some(crate::core::document::StructureSchema::Kaitai(ksy)) => {
+                let (buffer, ksy_clone) = {
+                    let buffer_lock = self.document.read().expect("document read lock");
+                    (buffer_lock.buffer().clone(), (*ksy).clone())
+                };
+                let mut stream = crate::core::structure::KaitaiStream::new(buffer.data());
+                let interpreter = crate::core::structure::KaitaiInterpreter::new(ksy_clone);
+                let result = interpreter.parse(&mut stream);
+                self.structure.finish_parse();
+                self.set_parse_result(result);
+            }
+            Some(crate::core::document::StructureSchema::Protobuf(proto_cfg)) => {
+                let buffer = self.document.read().expect("document read lock").buffer().clone();
+                let result =
+                    crate::core::structure::protobuf::decoder::decode_protobuf_buffer(buffer.data(), &proto_cfg, None).with_structure_line_map(buffer.len());
+                self.structure.finish_parse();
+                self.set_parse_result(result);
+            }
+            None => {}
         }
     }
 
@@ -1603,42 +1510,23 @@ impl Editor {
     /// pending until [`Self::take_structure_reparse_request`] starts it, so a
     /// newer edit can invalidate an older timer without racing the parser.
     pub fn pending_structure_reparse(&self) -> Option<(crate::core::editor::structure_state::StructureReparseTarget, usize)> {
-        self.structure.pending_reparse(self.ksy_definition().as_ref(), self.protobuf_config().as_ref())
+        self.structure.pending_reparse(self.structure_schema().as_ref())
     }
 
     /// Takes a deferred edit request if it still belongs to `generation`.
     pub fn take_structure_reparse_request(&mut self, generation: usize) -> Option<crate::core::editor::structure_state::StructureReparseTarget> {
-        self.structure
-            .take_reparse_request(generation, self.ksy_definition().as_ref(), self.protobuf_config().as_ref())
+        self.structure.take_reparse_request(generation, self.structure_schema().as_ref())
     }
 
     fn document_changed(&mut self) {
-        self.layout.invalidate();
         self.search_state.on_document_changed();
         self.find_state.on_document_changed();
 
-        #[cfg(test)]
-        if self.structure.sync_reparse_on_edit && !self.structure.is_async {
-            self.reparse_structure();
-            return;
-        }
-
-        if let Some(ksy) = self.ksy_definition() {
-            let definition_id = ksy.meta.id.clone();
-            self.cancel_structure_parsing();
-            self.structure.is_async = true;
-            self.structure.reparse_requested = true;
-            self.structure.set_parsing();
-            self.structure.progress_offset = 0;
-            self.structure.total_size = self.total_size();
-            self.begin_partial_parse_result(definition_id);
-        } else if self.protobuf_config().is_some() {
-            self.cancel_structure_parsing();
-            self.structure.is_async = true;
-            self.structure.reparse_requested = true;
-            self.structure.set_parsing();
-            self.structure.progress_offset = 0;
-            self.structure.total_size = self.total_size();
+        if let Some(schema) = self.structure_schema() {
+            self.structure.request_async_reparse(self.total_size());
+            if let crate::core::document::StructureSchema::Kaitai(ksy) = schema {
+                self.begin_partial_parse_result(ksy.meta.id.clone());
+            }
         }
     }
 
@@ -1649,25 +1537,16 @@ impl Editor {
     pub fn clear_structure_definition(&mut self) {
         self.cancel_structure_parsing();
         self.structure.is_async = false;
-        #[cfg(test)]
-        {
-            self.structure.sync_reparse_on_edit = false;
-        }
         self.structure.reparse_requested = false;
-        let (old_definition, old_protobuf, old) = {
+        let (old_schema, old_result) = {
             let mut doc = self.document.write().expect("document write lock");
             doc.bump_layout_version();
-            (
-                doc.metadata.ksy_definition.take(),
-                doc.metadata.protobuf_config.take(),
-                doc.metadata.parse_result.take(),
-            )
+            (doc.metadata.structure_schema.take(), doc.metadata.parse_result.take())
         };
-        if old_definition.is_some() || old_protobuf.is_some() || old.is_some() {
-            crate::core::dealloc::discard_in_background((old_definition, old_protobuf, old));
+        if old_schema.is_some() || old_result.is_some() {
+            crate::core::dealloc::discard_in_background((old_schema, old_result));
         }
         self.structure.reset_progress();
-        self.layout.invalidate();
     }
 }
 

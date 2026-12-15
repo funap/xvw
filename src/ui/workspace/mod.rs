@@ -479,13 +479,13 @@ impl Workspace {
         })
         .detach();
 
-        cx.observe_global::<crate::core::changes::ShowUnsavedChangeMarkers>(|this, cx| {
+        cx.observe_global::<crate::settings::ShowUnsavedChangeMarkers>(|this, cx| {
             this.sync_native_menus(cx);
             cx.notify();
         })
         .detach();
 
-        cx.observe_global::<crate::core::language::Language>(|this, cx| {
+        cx.observe_global::<crate::settings::language::Language>(|this, cx| {
             this.sync_title_bar(cx);
             this.last_native_menu_state.set(None);
             this.sync_native_menus(cx);
@@ -731,9 +731,9 @@ impl Workspace {
                 hide_unbookmarked,
                 has_unsaved_changes: ed.has_unsaved_changes(),
                 show_unsaved_change_markers: cx
-                    .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                    .try_global::<crate::settings::ShowUnsavedChangeMarkers>()
                     .map(|s| s.0)
-                    .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
+                    .unwrap_or(crate::settings::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
             }
         } else if let Some(diff) = active_diff {
             let (side_editor, side_hex_view, diff_encoding, has_diff_differences) = {
@@ -788,9 +788,9 @@ impl Workspace {
                 }),
                 has_unsaved_changes: ed.has_unsaved_changes(),
                 show_unsaved_change_markers: cx
-                    .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                    .try_global::<crate::settings::ShowUnsavedChangeMarkers>()
                     .map(|s| s.0)
-                    .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
+                    .unwrap_or(crate::settings::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
                 ..Default::default()
             }
         } else {
@@ -808,9 +808,9 @@ impl Workspace {
                 has_saved,
                 has_scratch,
                 show_unsaved_change_markers: cx
-                    .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                    .try_global::<crate::settings::ShowUnsavedChangeMarkers>()
                     .map(|s| s.0)
-                    .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
+                    .unwrap_or(crate::settings::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
                 ..Default::default()
             }
         }

@@ -181,18 +181,6 @@ impl ExprValue {
 }
 
 impl ExprEvaluator {
-    /// Legacy evaluate - returns i64
-    pub fn evaluate(expr: &str, context: &HashMap<String, i64>, base_path: &[String]) -> i64 {
-        let ctx = EvalContext::simple(context, base_path);
-        Self::evaluate_rich(expr, &ctx).to_i64()
-    }
-
-    /// Legacy evaluate_bool
-    pub fn evaluate_bool(expr: &str, context: &HashMap<String, i64>, base_path: &[String]) -> bool {
-        let ctx = EvalContext::simple(context, base_path);
-        Self::evaluate_rich(expr, &ctx).to_bool()
-    }
-
     /// Rich evaluation returning ExprValue
     pub fn evaluate_rich(expr: &str, ctx: &EvalContext) -> ExprValue {
         if let Some(ast) = ExprAST::compile(expr) {
@@ -219,6 +207,7 @@ impl ExprEvaluator {
     }
 
     /// Evaluate with full context, return string
+    #[cfg(test)]
     pub fn eval_string(expr: &str, ctx: &EvalContext) -> String {
         Self::evaluate_rich(expr, ctx).to_string_val()
     }
@@ -236,11 +225,6 @@ impl ExprEvaluator {
     /// Evaluate pre-compiled AST returning bool
     pub fn eval_ast_bool(ast: &ExprAST, ctx: &EvalContext) -> bool {
         ast.eval(ctx).to_bool()
-    }
-
-    /// Evaluate pre-compiled AST returning string
-    pub fn eval_ast_string(ast: &ExprAST, ctx: &EvalContext) -> String {
-        ast.eval(ctx).to_string_val()
     }
 }
 
@@ -717,140 +701,11 @@ impl ExprAST {
                 }
                 ExprValue::Int(0)
             }
-            ExprAST::Cast { base, target_type } => {
-                let val = base.eval(ctx);
-                match target_type.as_str() {
-                    "bytes" => val.as_bytes().map(ExprValue::Bytes).unwrap_or(val),
-                    "str" => ExprValue::Str(val.to_string_val()),
-                    "bool" => ExprValue::Bool(val.to_bool()),
-                    "u1" => ExprValue::Int((val.to_i64() as u8) as i64),
-                    "u2" | "u2le" | "u2be" => ExprValue::Int((val.to_i64() as u16) as i64),
-                    "u4" | "u4le" | "u4be" => ExprValue::Int((val.to_i64() as u32) as i64),
-                    "u8" | "u8le" | "u8be" => ExprValue::UInt(val.to_i64() as u64),
-                    "s1" => ExprValue::Int((val.to_i64() as i8) as i64),
-                    "s2" | "s2le" | "s2be" => ExprValue::Int((val.to_i64() as i16) as i64),
-                    "s4" | "s4le" | "s4be" => ExprValue::Int((val.to_i64() as i32) as i64),
-                    "s8" | "s8le" | "s8be" => ExprValue::Int(val.to_i64()),
-                    "f4" | "f4le" | "f4be" => ExprValue::Float((val.to_f64() as f32) as f64),
-                    "f8" | "f8le" | "f8be" => ExprValue::Float(val.to_f64()),
-                    _ => val,
-                }
-            }
+            ExprAST::Cast { base, target_type } => Self::eval_cast(base.eval(ctx), target_type),
             ExprAST::MemberAccess { base, member, is_enum } => self.eval_member_access(base, member, *is_enum, ctx),
-            ExprAST::IndexAccess { base, index } => {
-                let idx_i64 = index.eval(ctx).to_i64();
-                if idx_i64 < 0 {
-                    return ExprValue::Int(0);
-                }
-                let idx_val = idx_i64 as usize;
-
-                // First check if `base[idx]` is a repeated field element in context
-                if let Some(candidates) = self.collect_candidate_paths(ctx) {
-                    for path in &candidates {
-                        if let Some(val) = Self::lookup_ctx_path(path, ctx) {
-                            return val;
-                        }
-                    }
-                }
-
-                let base_val = base.eval(ctx);
-                match base_val {
-                    ExprValue::Array(ref arr) => arr.get(idx_val).cloned().unwrap_or(ExprValue::Int(0)),
-                    ExprValue::Bytes(ref b) => ExprValue::Int(b.get(idx_val).copied().unwrap_or(0) as i64),
-                    ExprValue::Str(ref s) => ExprValue::Int(s.as_bytes().get(idx_val).copied().unwrap_or(0) as i64),
-                    _ => ExprValue::Int(0),
-                }
-            }
-            ExprAST::MethodCall { base, method, args } => {
-                let base_val = base.eval(ctx);
-                match method.as_str() {
-                    "to_s" => {
-                        let encoding = args.first().map(|a| a.eval(ctx).to_string_val()).unwrap_or_else(|| "UTF-8".to_string());
-                        let decode_checked = |b: &[u8]| match try_decode_bytes(b, &encoding) {
-                            Ok(s) => s,
-                            Err(unknown_encoding) => {
-                                if let Some(err_cell) = ctx.errors {
-                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
-                                        crate::core::structure::types::ParseErrorKind::UnknownEncoding(unknown_encoding),
-                                        ctx.stream_pos,
-                                    ));
-                                }
-                                String::from_utf8_lossy(b).into_owned()
-                            }
-                        };
-                        match base_val {
-                            ExprValue::Bytes(ref b) => ExprValue::Str(decode_checked(b)),
-                            ExprValue::Array(_) => {
-                                if let Some(b) = base_val.as_bytes() {
-                                    ExprValue::Str(decode_checked(&b))
-                                } else {
-                                    ExprValue::Str(base_val.to_string_val())
-                                }
-                            }
-                            ExprValue::Int(v) => ExprValue::Str(v.to_string()),
-                            ExprValue::UInt(v) => ExprValue::Str(v.to_string()),
-                            ExprValue::Float(v) => ExprValue::Str(v.to_string()),
-                            ExprValue::Bool(v) => ExprValue::Str(v.to_string()),
-                            ExprValue::Null => ExprValue::Str("null".to_string()),
-                            ExprValue::StructRef(p) | ExprValue::IoRef(p) => ExprValue::Str(p),
-                            ExprValue::Str(s) => ExprValue::Str(s),
-                        }
-                    }
-                    "to_i" => {
-                        let radix = args.first().map(|a| a.eval(ctx).to_i64() as u32).unwrap_or(10);
-                        match base_val {
-                            ExprValue::Str(ref s) => match parse_str_to_int_checked(s, radix) {
-                                Ok(v) => v,
-                                Err(kind) => {
-                                    if let Some(err_cell) = ctx.errors {
-                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(kind, ctx.stream_pos));
-                                    }
-                                    ExprValue::Int(0)
-                                }
-                            },
-                            ExprValue::UInt(u) => ExprValue::UInt(u),
-                            _ => ExprValue::Int(base_val.to_i64()),
-                        }
-                    }
-                    "substring" => {
-                        let s = base_val.to_string_val();
-                        let from = args.first().map(|a| a.eval(ctx).to_i64().max(0) as usize).unwrap_or(0);
-                        let to = args.get(1).map(|a| a.eval(ctx).to_i64().max(0) as usize).unwrap_or_else(|| s.chars().count());
-                        let chars: Vec<char> = s.chars().collect();
-                        let start = from.min(chars.len());
-                        let end = to.min(chars.len()).max(start);
-                        let sub: String = chars[start..end].iter().collect();
-                        ExprValue::Str(sub)
-                    }
-                    other => Self::eval_builtin_property(base_val, other, ctx).unwrap_or(ExprValue::Int(0)),
-                }
-            }
-            ExprAST::Unary { op, operand } => {
-                let val = operand.eval(ctx);
-                match op {
-                    UnaryOp::Not => ExprValue::Bool(!val.to_bool()),
-                    UnaryOp::Neg => {
-                        if val.is_float() {
-                            ExprValue::Float(-val.to_f64())
-                        } else if let ExprValue::UInt(u) = val {
-                            if u == (i64::MAX as u64) + 1 {
-                                ExprValue::Int(i64::MIN)
-                            } else {
-                                ExprValue::Int((u as i64).wrapping_neg())
-                            }
-                        } else {
-                            ExprValue::Int(val.to_i64().wrapping_neg())
-                        }
-                    }
-                    UnaryOp::BitNot => {
-                        if let ExprValue::UInt(u) = val {
-                            ExprValue::UInt(!u)
-                        } else {
-                            ExprValue::Int(!val.to_i64())
-                        }
-                    }
-                }
-            }
+            ExprAST::IndexAccess { base, index } => self.eval_index_access(base, index, ctx),
+            ExprAST::MethodCall { base, method, args } => Self::eval_method_call(base.eval(ctx), method, args, ctx),
+            ExprAST::Unary { op, operand } => Self::eval_unary(*op, operand.eval(ctx)),
             ExprAST::Ternary {
                 cond,
                 then_branch,
@@ -862,230 +717,323 @@ impl ExprAST {
                     else_branch.eval(ctx)
                 }
             }
-            ExprAST::Binary { op, left, right } => match op {
-                BinaryOp::LogicalAnd => {
-                    let l = left.eval(ctx);
-                    if !l.to_bool() {
-                        return ExprValue::Bool(false);
-                    }
-                    let r = right.eval(ctx);
-                    ExprValue::Bool(r.to_bool())
+            ExprAST::Binary { op, left, right } => Self::eval_binary(*op, left, right, ctx),
+        }
+    }
+
+    fn eval_cast(val: ExprValue, target_type: &str) -> ExprValue {
+        match target_type {
+            "bytes" => val.as_bytes().map(ExprValue::Bytes).unwrap_or(val),
+            "str" => ExprValue::Str(val.to_string_val()),
+            "bool" => ExprValue::Bool(val.to_bool()),
+            "u1" => ExprValue::Int((val.to_i64() as u8) as i64),
+            "u2" | "u2le" | "u2be" => ExprValue::Int((val.to_i64() as u16) as i64),
+            "u4" | "u4le" | "u4be" => ExprValue::Int((val.to_i64() as u32) as i64),
+            "u8" | "u8le" | "u8be" => ExprValue::UInt(val.to_i64() as u64),
+            "s1" => ExprValue::Int((val.to_i64() as i8) as i64),
+            "s2" | "s2le" | "s2be" => ExprValue::Int((val.to_i64() as i16) as i64),
+            "s4" | "s4le" | "s4be" => ExprValue::Int((val.to_i64() as i32) as i64),
+            "s8" | "s8le" | "s8be" => ExprValue::Int(val.to_i64()),
+            "f4" | "f4le" | "f4be" => ExprValue::Float((val.to_f64() as f32) as f64),
+            "f8" | "f8le" | "f8be" => ExprValue::Float(val.to_f64()),
+            _ => val,
+        }
+    }
+
+    fn eval_index_access(&self, base: &ExprAST, index: &ExprAST, ctx: &EvalContext) -> ExprValue {
+        let idx_i64 = index.eval(ctx).to_i64();
+        if idx_i64 < 0 {
+            return ExprValue::Int(0);
+        }
+        let idx_val = idx_i64 as usize;
+
+        // First check if `base[idx]` is a repeated field element in context
+        if let Some(candidates) = self.collect_candidate_paths(ctx) {
+            for path in &candidates {
+                if let Some(val) = Self::lookup_ctx_path(path, ctx) {
+                    return val;
                 }
-                BinaryOp::LogicalOr => {
-                    let l = left.eval(ctx);
-                    if l.to_bool() {
-                        return ExprValue::Bool(true);
+            }
+        }
+
+        match base.eval(ctx) {
+            ExprValue::Array(ref arr) => arr.get(idx_val).cloned().unwrap_or(ExprValue::Int(0)),
+            ExprValue::Bytes(ref b) => ExprValue::Int(b.get(idx_val).copied().unwrap_or(0) as i64),
+            ExprValue::Str(ref s) => ExprValue::Int(s.as_bytes().get(idx_val).copied().unwrap_or(0) as i64),
+            _ => ExprValue::Int(0),
+        }
+    }
+
+    fn eval_method_call(base_val: ExprValue, method: &str, args: &[ExprAST], ctx: &EvalContext) -> ExprValue {
+        match method {
+            "to_s" => {
+                let encoding = args.first().map(|a| a.eval(ctx).to_string_val()).unwrap_or_else(|| "UTF-8".to_string());
+                let decode_checked = |b: &[u8]| match try_decode_bytes(b, &encoding) {
+                    Ok(s) => s,
+                    Err(unknown_encoding) => {
+                        if let Some(err_cell) = ctx.errors {
+                            err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                                crate::core::structure::types::ParseErrorKind::UnknownEncoding(unknown_encoding),
+                                ctx.stream_pos,
+                            ));
+                        }
+                        String::from_utf8_lossy(b).into_owned()
                     }
-                    let r = right.eval(ctx);
-                    ExprValue::Bool(r.to_bool())
-                }
-                _ => {
-                    let l = left.eval(ctx);
-                    let r = right.eval(ctx);
-                    let prefer_u = l.is_uint() || r.is_uint();
-                    match op {
-                        BinaryOp::Add => {
-                            if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
-                                ExprValue::Str(format!("{}{}", l.to_string_val(), r.to_string_val()))
-                            } else if l.is_float() || r.is_float() {
-                                ExprValue::Float(l.to_f64() + r.to_f64())
-                            } else if prefer_u {
-                                ExprValue::int_or_uint(l.to_i128() + r.to_i128(), true)
-                            } else {
-                                ExprValue::Int(l.to_i64().wrapping_add(r.to_i64()))
-                            }
+                };
+                match base_val {
+                    ExprValue::Bytes(ref b) => ExprValue::Str(decode_checked(b)),
+                    ExprValue::Array(_) => {
+                        if let Some(b) = base_val.as_bytes() {
+                            ExprValue::Str(decode_checked(&b))
+                        } else {
+                            ExprValue::Str(base_val.to_string_val())
                         }
-                        BinaryOp::Sub => {
-                            if l.is_float() || r.is_float() {
-                                ExprValue::Float(l.to_f64() - r.to_f64())
-                            } else if prefer_u {
-                                ExprValue::int_or_uint(l.to_i128() - r.to_i128(), true)
-                            } else {
-                                ExprValue::Int(l.to_i64().wrapping_sub(r.to_i64()))
-                            }
-                        }
-                        BinaryOp::Mul => {
-                            if l.is_float() || r.is_float() {
-                                ExprValue::Float(l.to_f64() * r.to_f64())
-                            } else if prefer_u {
-                                ExprValue::int_or_uint(l.to_i128().wrapping_mul(r.to_i128()), true)
-                            } else {
-                                ExprValue::Int(l.to_i64().wrapping_mul(r.to_i64()))
-                            }
-                        }
-                        BinaryOp::Div => {
-                            if l.is_float() || r.is_float() {
-                                let r_val = r.to_f64();
-                                if r_val == 0.0 {
-                                    if let Some(err_cell) = ctx.errors {
-                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
-                                            crate::core::structure::types::ParseErrorKind::DivisionByZeroFloat,
-                                            ctx.stream_pos,
-                                        ));
-                                    }
-                                    ExprValue::Float(0.0)
-                                } else {
-                                    ExprValue::Float(l.to_f64() / r_val)
-                                }
-                            } else {
-                                let l_val = l.to_i128();
-                                let r_val = r.to_i128();
-                                let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
-                                if r_val == 0 || is_i64_min_overflow {
-                                    if let Some(err_cell) = ctx.errors {
-                                        err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
-                                            if r_val == 0 {
-                                                crate::core::structure::types::ParseErrorKind::DivisionByZeroInt
-                                            } else {
-                                                crate::core::structure::types::ParseErrorKind::IntegerDivisionOverflow
-                                            },
-                                            ctx.stream_pos,
-                                        ));
-                                    }
-                                    ExprValue::Int(0)
-                                } else {
-                                    let q = l_val / r_val;
-                                    let rem = l_val % r_val;
-                                    let res = if rem != 0 && (l_val ^ r_val) < 0 { q - 1 } else { q };
-                                    ExprValue::int_or_uint(res, prefer_u)
-                                }
-                            }
-                        }
-                        BinaryOp::Mod => {
-                            let l_val = l.to_i128();
-                            let r_val = r.to_i128();
-                            let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
-                            if r_val == 0 || is_i64_min_overflow {
-                                if let Some(err_cell) = ctx.errors {
-                                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
-                                        if r_val == 0 {
-                                            crate::core::structure::types::ParseErrorKind::ModuloByZero
-                                        } else {
-                                            crate::core::structure::types::ParseErrorKind::IntegerModuloOverflow
-                                        },
-                                        ctx.stream_pos,
-                                    ));
-                                }
-                                ExprValue::Int(0)
-                            } else {
-                                let rem = l_val % r_val;
-                                let res = if r_val > 0 && rem < 0 { rem + r_val } else { rem };
-                                ExprValue::int_or_uint(res, prefer_u)
-                            }
-                        }
-                        BinaryOp::Shl => {
-                            if prefer_u {
-                                let res = (l.to_i64() as u64).wrapping_shl(r.to_i64() as u32);
-                                ExprValue::int_or_uint(res as i128, true)
-                            } else {
-                                ExprValue::Int(l.to_i64().wrapping_shl(r.to_i64() as u32))
-                            }
-                        }
-                        BinaryOp::Shr => {
-                            if let ExprValue::UInt(u) = l {
-                                let res = u.wrapping_shr(r.to_i64() as u32);
-                                ExprValue::int_or_uint(res as i128, true)
-                            } else {
-                                ExprValue::Int(l.to_i64().wrapping_shr(r.to_i64() as u32))
-                            }
-                        }
-                        BinaryOp::BitAnd => ExprValue::int_or_uint((l.to_i128() & r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
-                        BinaryOp::BitOr => ExprValue::int_or_uint((l.to_i128() | r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
-                        BinaryOp::BitXor => ExprValue::int_or_uint((l.to_i128() ^ r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
-                        BinaryOp::Equal => {
-                            if matches!(l, ExprValue::Null) || matches!(r, ExprValue::Null) {
-                                ExprValue::Bool(matches!((&l, &r), (ExprValue::Null, ExprValue::Null)))
-                            } else if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
-                                && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
-                            {
-                                ExprValue::Bool(b1 == b2)
-                            } else if let (ExprValue::Array(a1), ExprValue::Array(a2)) = (&l, &r) {
-                                ExprValue::Bool(a1 == a2)
-                            } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
-                                ExprValue::Bool(l.to_string_val() == r.to_string_val())
-                            } else if matches!(l, ExprValue::Bool(_)) || matches!(r, ExprValue::Bool(_)) {
-                                ExprValue::Bool(l.to_bool() == r.to_bool())
-                            } else if l.is_float() || r.is_float() {
-                                ExprValue::Bool(l.to_f64() == r.to_f64())
-                            } else {
-                                ExprValue::Bool(l.to_i128() == r.to_i128())
-                            }
-                        }
-                        BinaryOp::NotEqual => {
-                            if matches!(l, ExprValue::Null) || matches!(r, ExprValue::Null) {
-                                ExprValue::Bool(!matches!((&l, &r), (ExprValue::Null, ExprValue::Null)))
-                            } else if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
-                                && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
-                            {
-                                ExprValue::Bool(b1 != b2)
-                            } else if let (ExprValue::Array(a1), ExprValue::Array(a2)) = (&l, &r) {
-                                ExprValue::Bool(a1 != a2)
-                            } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
-                                ExprValue::Bool(l.to_string_val() != r.to_string_val())
-                            } else if matches!(l, ExprValue::Bool(_)) || matches!(r, ExprValue::Bool(_)) {
-                                ExprValue::Bool(l.to_bool() != r.to_bool())
-                            } else if l.is_float() || r.is_float() {
-                                ExprValue::Bool(l.to_f64() != r.to_f64())
-                            } else {
-                                ExprValue::Bool(l.to_i128() != r.to_i128())
-                            }
-                        }
-                        BinaryOp::Greater => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
-                                && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
-                            {
-                                ExprValue::Bool(b1 > b2)
-                            } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
-                                ExprValue::Bool(l.to_string_val() > r.to_string_val())
-                            } else if l.is_float() || r.is_float() {
-                                ExprValue::Bool(l.to_f64() > r.to_f64())
-                            } else {
-                                ExprValue::Bool(l.to_i128() > r.to_i128())
-                            }
-                        }
-                        BinaryOp::GreaterEqual => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
-                                && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
-                            {
-                                ExprValue::Bool(b1 >= b2)
-                            } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
-                                ExprValue::Bool(l.to_string_val() >= r.to_string_val())
-                            } else if l.is_float() || r.is_float() {
-                                ExprValue::Bool(l.to_f64() >= r.to_f64())
-                            } else {
-                                ExprValue::Bool(l.to_i128() >= r.to_i128())
-                            }
-                        }
-                        BinaryOp::Less => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
-                                && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
-                            {
-                                ExprValue::Bool(b1 < b2)
-                            } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
-                                ExprValue::Bool(l.to_string_val() < r.to_string_val())
-                            } else if l.is_float() || r.is_float() {
-                                ExprValue::Bool(l.to_f64() < r.to_f64())
-                            } else {
-                                ExprValue::Bool(l.to_i128() < r.to_i128())
-                            }
-                        }
-                        BinaryOp::LessEqual => {
-                            if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
-                                && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
-                            {
-                                ExprValue::Bool(b1 <= b2)
-                            } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
-                                ExprValue::Bool(l.to_string_val() <= r.to_string_val())
-                            } else if l.is_float() || r.is_float() {
-                                ExprValue::Bool(l.to_f64() <= r.to_f64())
-                            } else {
-                                ExprValue::Bool(l.to_i128() <= r.to_i128())
-                            }
-                        }
-                        BinaryOp::LogicalAnd | BinaryOp::LogicalOr => unreachable!(),
                     }
+                    ExprValue::Int(v) => ExprValue::Str(v.to_string()),
+                    ExprValue::UInt(v) => ExprValue::Str(v.to_string()),
+                    ExprValue::Float(v) => ExprValue::Str(v.to_string()),
+                    ExprValue::Bool(v) => ExprValue::Str(v.to_string()),
+                    ExprValue::Null => ExprValue::Str("null".to_string()),
+                    ExprValue::StructRef(p) | ExprValue::IoRef(p) => ExprValue::Str(p),
+                    ExprValue::Str(s) => ExprValue::Str(s),
                 }
-            },
+            }
+            "to_i" => {
+                let radix = args.first().map(|a| a.eval(ctx).to_i64() as u32).unwrap_or(10);
+                match base_val {
+                    ExprValue::Str(ref s) => match parse_str_to_int_checked(s, radix) {
+                        Ok(v) => v,
+                        Err(kind) => {
+                            if let Some(err_cell) = ctx.errors {
+                                err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(kind, ctx.stream_pos));
+                            }
+                            ExprValue::Int(0)
+                        }
+                    },
+                    ExprValue::UInt(u) => ExprValue::UInt(u),
+                    _ => ExprValue::Int(base_val.to_i64()),
+                }
+            }
+            "substring" => {
+                let s = base_val.to_string_val();
+                let from = args.first().map(|a| a.eval(ctx).to_i64().max(0) as usize).unwrap_or(0);
+                let to = args.get(1).map(|a| a.eval(ctx).to_i64().max(0) as usize).unwrap_or_else(|| s.chars().count());
+                let chars: Vec<char> = s.chars().collect();
+                let start = from.min(chars.len());
+                let end = to.min(chars.len()).max(start);
+                let sub: String = chars[start..end].iter().collect();
+                ExprValue::Str(sub)
+            }
+            other => Self::eval_builtin_property(base_val, other, ctx).unwrap_or(ExprValue::Int(0)),
+        }
+    }
+
+    fn eval_unary(op: UnaryOp, val: ExprValue) -> ExprValue {
+        match op {
+            UnaryOp::Not => ExprValue::Bool(!val.to_bool()),
+            UnaryOp::Neg => {
+                if val.is_float() {
+                    ExprValue::Float(-val.to_f64())
+                } else if let ExprValue::UInt(u) = val {
+                    if u == (i64::MAX as u64) + 1 {
+                        ExprValue::Int(i64::MIN)
+                    } else {
+                        ExprValue::Int((u as i64).wrapping_neg())
+                    }
+                } else {
+                    ExprValue::Int(val.to_i64().wrapping_neg())
+                }
+            }
+            UnaryOp::BitNot => {
+                if let ExprValue::UInt(u) = val {
+                    ExprValue::UInt(!u)
+                } else {
+                    ExprValue::Int(!val.to_i64())
+                }
+            }
+        }
+    }
+
+    fn values_equal(l: &ExprValue, r: &ExprValue) -> bool {
+        if matches!(l, ExprValue::Null) || matches!(r, ExprValue::Null) {
+            matches!((l, r), (ExprValue::Null, ExprValue::Null))
+        } else if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
+            && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
+        {
+            b1 == b2
+        } else if let (ExprValue::Array(a1), ExprValue::Array(a2)) = (l, r) {
+            a1 == a2
+        } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
+            l.to_string_val() == r.to_string_val()
+        } else if matches!(l, ExprValue::Bool(_)) || matches!(r, ExprValue::Bool(_)) {
+            l.to_bool() == r.to_bool()
+        } else if l.is_float() || r.is_float() {
+            l.to_f64() == r.to_f64()
+        } else {
+            l.to_i128() == r.to_i128()
+        }
+    }
+
+    fn compare_values(l: &ExprValue, r: &ExprValue) -> Option<std::cmp::Ordering> {
+        if (matches!(l, ExprValue::Bytes(_)) || matches!(r, ExprValue::Bytes(_)))
+            && let (Some(b1), Some(b2)) = (l.as_bytes(), r.as_bytes())
+        {
+            Some(b1.cmp(&b2))
+        } else if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
+            Some(l.to_string_val().cmp(&r.to_string_val()))
+        } else if l.is_float() || r.is_float() {
+            l.to_f64().partial_cmp(&r.to_f64())
+        } else {
+            Some(l.to_i128().cmp(&r.to_i128()))
+        }
+    }
+
+    fn eval_binary(op: BinaryOp, left: &ExprAST, right: &ExprAST, ctx: &EvalContext) -> ExprValue {
+        match op {
+            BinaryOp::LogicalAnd => {
+                if !left.eval(ctx).to_bool() {
+                    return ExprValue::Bool(false);
+                }
+                return ExprValue::Bool(right.eval(ctx).to_bool());
+            }
+            BinaryOp::LogicalOr => {
+                if left.eval(ctx).to_bool() {
+                    return ExprValue::Bool(true);
+                }
+                return ExprValue::Bool(right.eval(ctx).to_bool());
+            }
+            _ => {}
+        }
+
+        let l = left.eval(ctx);
+        let r = right.eval(ctx);
+        let prefer_u = l.is_uint() || r.is_uint();
+        match op {
+            BinaryOp::Add => {
+                if matches!(l, ExprValue::Str(_)) || matches!(r, ExprValue::Str(_)) {
+                    ExprValue::Str(format!("{}{}", l.to_string_val(), r.to_string_val()))
+                } else if l.is_float() || r.is_float() {
+                    ExprValue::Float(l.to_f64() + r.to_f64())
+                } else if prefer_u {
+                    ExprValue::int_or_uint(l.to_i128() + r.to_i128(), true)
+                } else {
+                    ExprValue::Int(l.to_i64().wrapping_add(r.to_i64()))
+                }
+            }
+            BinaryOp::Sub => {
+                if l.is_float() || r.is_float() {
+                    ExprValue::Float(l.to_f64() - r.to_f64())
+                } else if prefer_u {
+                    ExprValue::int_or_uint(l.to_i128() - r.to_i128(), true)
+                } else {
+                    ExprValue::Int(l.to_i64().wrapping_sub(r.to_i64()))
+                }
+            }
+            BinaryOp::Mul => {
+                if l.is_float() || r.is_float() {
+                    ExprValue::Float(l.to_f64() * r.to_f64())
+                } else if prefer_u {
+                    ExprValue::int_or_uint(l.to_i128().wrapping_mul(r.to_i128()), true)
+                } else {
+                    ExprValue::Int(l.to_i64().wrapping_mul(r.to_i64()))
+                }
+            }
+            BinaryOp::Div => Self::eval_div(&l, &r, prefer_u, ctx),
+            BinaryOp::Mod => Self::eval_mod(&l, &r, prefer_u, ctx),
+            BinaryOp::Shl => {
+                if prefer_u {
+                    let res = (l.to_i64() as u64).wrapping_shl(r.to_i64() as u32);
+                    ExprValue::int_or_uint(res as i128, true)
+                } else {
+                    ExprValue::Int(l.to_i64().wrapping_shl(r.to_i64() as u32))
+                }
+            }
+            BinaryOp::Shr => {
+                if let ExprValue::UInt(u) = l {
+                    let res = u.wrapping_shr(r.to_i64() as u32);
+                    ExprValue::int_or_uint(res as i128, true)
+                } else {
+                    ExprValue::Int(l.to_i64().wrapping_shr(r.to_i64() as u32))
+                }
+            }
+            BinaryOp::BitAnd => ExprValue::int_or_uint((l.to_i128() & r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
+            BinaryOp::BitOr => ExprValue::int_or_uint((l.to_i128() | r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
+            BinaryOp::BitXor => ExprValue::int_or_uint((l.to_i128() ^ r.to_i128()) & 0xFFFF_FFFF_FFFF_FFFF, prefer_u),
+            BinaryOp::Equal => ExprValue::Bool(Self::values_equal(&l, &r)),
+            BinaryOp::NotEqual => ExprValue::Bool(!Self::values_equal(&l, &r)),
+            BinaryOp::Greater => ExprValue::Bool(Self::compare_values(&l, &r) == Some(std::cmp::Ordering::Greater)),
+            BinaryOp::GreaterEqual => ExprValue::Bool(matches!(
+                Self::compare_values(&l, &r),
+                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            )),
+            BinaryOp::Less => ExprValue::Bool(Self::compare_values(&l, &r) == Some(std::cmp::Ordering::Less)),
+            BinaryOp::LessEqual => ExprValue::Bool(matches!(
+                Self::compare_values(&l, &r),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            )),
+            BinaryOp::LogicalAnd | BinaryOp::LogicalOr => unreachable!(),
+        }
+    }
+
+    fn eval_div(l: &ExprValue, r: &ExprValue, prefer_u: bool, ctx: &EvalContext) -> ExprValue {
+        if l.is_float() || r.is_float() {
+            let r_val = r.to_f64();
+            if r_val == 0.0 {
+                if let Some(err_cell) = ctx.errors {
+                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                        crate::core::structure::types::ParseErrorKind::DivisionByZeroFloat,
+                        ctx.stream_pos,
+                    ));
+                }
+                ExprValue::Float(0.0)
+            } else {
+                ExprValue::Float(l.to_f64() / r_val)
+            }
+        } else {
+            let l_val = l.to_i128();
+            let r_val = r.to_i128();
+            let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
+            if r_val == 0 || is_i64_min_overflow {
+                if let Some(err_cell) = ctx.errors {
+                    err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                        if r_val == 0 {
+                            crate::core::structure::types::ParseErrorKind::DivisionByZeroInt
+                        } else {
+                            crate::core::structure::types::ParseErrorKind::IntegerDivisionOverflow
+                        },
+                        ctx.stream_pos,
+                    ));
+                }
+                ExprValue::Int(0)
+            } else {
+                let q = l_val / r_val;
+                let rem = l_val % r_val;
+                let res = if rem != 0 && (l_val ^ r_val) < 0 { q - 1 } else { q };
+                ExprValue::int_or_uint(res, prefer_u)
+            }
+        }
+    }
+
+    fn eval_mod(l: &ExprValue, r: &ExprValue, prefer_u: bool, ctx: &EvalContext) -> ExprValue {
+        let l_val = l.to_i128();
+        let r_val = r.to_i128();
+        let is_i64_min_overflow = matches!(l, ExprValue::Int(i64::MIN)) && r_val == -1;
+        if r_val == 0 || is_i64_min_overflow {
+            if let Some(err_cell) = ctx.errors {
+                err_cell.borrow_mut().push(crate::core::structure::types::ParseError::new(
+                    if r_val == 0 {
+                        crate::core::structure::types::ParseErrorKind::ModuloByZero
+                    } else {
+                        crate::core::structure::types::ParseErrorKind::IntegerModuloOverflow
+                    },
+                    ctx.stream_pos,
+                ));
+            }
+            ExprValue::Int(0)
+        } else {
+            let rem = l_val % r_val;
+            let res = if r_val > 0 && rem < 0 { rem + r_val } else { rem };
+            ExprValue::int_or_uint(res, prefer_u)
         }
     }
 

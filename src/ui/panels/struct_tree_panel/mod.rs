@@ -6,7 +6,6 @@ mod tests;
 
 use crate::core::editor::Editor;
 use crate::core::format::format_size_friendly;
-use crate::core::language::Language;
 use crate::core::radix::{DisplayRadix, HexCase};
 use crate::core::structure::protobuf::decoder::ProtobufParseConfig;
 use crate::core::structure::protobuf::schema::ProtoSchema;
@@ -15,6 +14,7 @@ use crate::core::structure::{
     ParseResult, ParsedField, StructureYamlIncludeOffsets, StructureYamlShaThreshold, YamlExportOptions, format_parse_result_as_text,
     format_parse_result_as_yaml_with_options,
 };
+use crate::settings::language::Language;
 use crate::ui::icon::IconName;
 use gpui_kit::component::input::{self, Input, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -417,7 +417,7 @@ impl StructTreePanel {
     fn sync_fields(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let (current_parse_id, cursor_offset, has_proto_cfg, has_ksy_def) = {
             let editor_lock = editor.read(cx);
-            let doc_version = editor_lock.document.read().ok().map(|d| d.history.version()).unwrap_or(0);
+            let doc_version = editor_lock.document.read().ok().map(|d| d.history().version()).unwrap_or(0);
             let parse_id = editor_lock.parse_result().map(|r| {
                 (
                     r.definition_id.clone(),

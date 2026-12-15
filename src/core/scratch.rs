@@ -97,8 +97,8 @@ pub fn is_same_target_file(path_a: &Path, path_b: &Path) -> bool {
     if path_a == path_b {
         return true;
     }
-    let norm_a = normalize_path(path_a);
-    let norm_b = normalize_path(path_b);
+    let norm_a = crate::core::recent_history::normalize_path(path_a);
+    let norm_b = crate::core::recent_history::normalize_path(path_b);
     if norm_a == norm_b {
         return true;
     }
@@ -109,31 +109,6 @@ pub fn is_same_target_file(path_a: &Path, path_b: &Path) -> bool {
         return true;
     }
     false
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    use std::path::Component;
-
-    let mut normalized: Vec<Component<'_>> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match normalized.last() {
-                Some(Component::Normal(_)) => {
-                    normalized.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                Some(Component::ParentDir) | None => normalized.push(component),
-                Some(Component::CurDir) => unreachable!(),
-            },
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => normalized.push(component),
-        }
-    }
-    if normalized.is_empty() {
-        PathBuf::from(".")
-    } else {
-        normalized.into_iter().collect()
-    }
 }
 
 /// Display mode for the Markdown scratchpad editor.

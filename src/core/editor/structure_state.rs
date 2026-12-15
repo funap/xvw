@@ -1,15 +1,10 @@
-use crate::core::structure::KsyDefinition;
-use crate::core::structure::protobuf::ProtobufParseConfig;
+use crate::core::document::StructureSchema;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Active structure target queued for debounced asynchronous reparse.
-#[derive(Clone, Debug)]
-pub enum StructureReparseTarget {
-    Kaitai(Arc<KsyDefinition>),
-    Protobuf(Arc<ProtobufParseConfig>),
-}
+pub type StructureReparseTarget = StructureSchema;
 
 /// Represents the lifecycle status of structure parsing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,7 +15,7 @@ pub enum StructureParseStatus {
     Finalizing,
 }
 
-/// Encapsulates Kaitai Struct parsing and inline visualization state for [`Editor`].
+/// Encapsulates structure parsing and inline visualization state for [`Editor`].
 #[derive(Clone, Debug)]
 pub struct EditorStructureState {
     pub status: StructureParseStatus,
@@ -30,8 +25,6 @@ pub struct EditorStructureState {
     pub cancel_token: Option<Arc<AtomicBool>>,
     /// Enables background reparsing after document edits.
     pub is_async: bool,
-    #[cfg(test)]
-    pub(crate) sync_reparse_on_edit: bool,
     /// Set after an edit until the UI starts the debounced background parse.
     pub reparse_requested: bool,
     pub collapsed_struct_ids: Arc<HashSet<String>>,
@@ -48,8 +41,6 @@ impl Default for EditorStructureState {
             generation: 0,
             cancel_token: None,
             is_async: false,
-            #[cfg(test)]
-            sync_reparse_on_edit: false,
             reparse_requested: false,
             collapsed_struct_ids: Arc::new(HashSet::new()),
             show_inline_structure_view: true,
@@ -160,41 +151,33 @@ impl EditorStructureState {
         self.bump_layout_version();
     }
 
-    pub fn pending_reparse(&self, ksy: Option<&Arc<KsyDefinition>>, protobuf: Option<&Arc<ProtobufParseConfig>>) -> Option<(StructureReparseTarget, usize)> {
+    pub fn pending_reparse(&self, schema: Option<&StructureSchema>) -> Option<(StructureReparseTarget, usize)> {
         if !self.reparse_requested {
             return None;
         }
-        if let Some(k) = ksy {
-            Some((StructureReparseTarget::Kaitai(k.clone()), self.generation))
-        } else {
-            protobuf.map(|cfg| (StructureReparseTarget::Protobuf(cfg.clone()), self.generation))
-        }
+        schema.cloned().map(|target| (target, self.generation))
     }
 
-    pub fn take_reparse_request(
-        &mut self,
-        generation: usize,
-        ksy: Option<&Arc<KsyDefinition>>,
-        protobuf: Option<&Arc<ProtobufParseConfig>>,
-    ) -> Option<StructureReparseTarget> {
+    pub fn take_reparse_request(&mut self, generation: usize, schema: Option<&StructureSchema>) -> Option<StructureReparseTarget> {
         if !self.reparse_requested || self.generation != generation {
             return None;
         }
         self.reparse_requested = false;
-        if let Some(k) = ksy {
-            Some(StructureReparseTarget::Kaitai(k.clone()))
-        } else {
-            protobuf.map(|cfg| StructureReparseTarget::Protobuf(cfg.clone()))
-        }
+        schema.cloned()
+    }
+
+    pub fn request_async_reparse(&mut self, total_size: usize) {
+        self.cancel();
+        self.is_async = true;
+        self.reparse_requested = true;
+        self.set_parsing();
+        self.progress_offset = 0;
+        self.total_size = total_size;
     }
 
     pub fn start_async_parse(&mut self, total_size: usize, cancel_token: Arc<AtomicBool>) {
         self.cancel();
         self.is_async = true;
-        #[cfg(test)]
-        {
-            self.sync_reparse_on_edit = false;
-        }
         self.reparse_requested = false;
         self.status = StructureParseStatus::Parsing;
         self.progress_offset = 0;

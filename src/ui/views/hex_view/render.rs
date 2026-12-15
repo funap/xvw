@@ -144,7 +144,7 @@ impl Render for HexView {
                     let chunk_len = next_offset.saturating_sub(line_offset).min(crate::core::layout::MAX_BYTES_PER_ROW.max(64));
                     editor.document.read().ok().map(|doc| {
                         let source = build_hex_text_source(
-                            doc.buffer.get_range(line_offset, chunk_len),
+                            doc.buffer().get_range(line_offset, chunk_len),
                             line_offset,
                             self.radix,
                             self.group_size,
@@ -809,7 +809,7 @@ impl Render for HexView {
                                         .document
                                         .read()
                                         .ok()
-                                        .and_then(|doc| crate::core::editor::cursor::ascii_word_range(doc.buffer.data(), target_pos))
+                                        .and_then(|doc| crate::core::editor::cursor::ascii_word_range(doc.buffer().data(), target_pos))
                                 } else {
                                     crate::core::editor::cursor::hex_double_click_range(target_pos, editor.options.group_size, total)
                                 }
@@ -834,13 +834,13 @@ impl Render for HexView {
 
                         let (selection_anchor, total_size, is_read_only, clicked_byte) = {
                             let editor = this.editor.read(cx);
-                            let byte = editor.document.read().ok().and_then(|doc| doc.buffer.data().get(target_pos).copied());
+                            let byte = editor.document.read().ok().and_then(|doc| doc.buffer().data().get(target_pos).copied());
                             (editor.selection().anchor(), editor.total_size(), editor.is_read_only(), byte)
                         };
                         let (char_start, char_end) = if is_ascii {
                             let editor = this.editor.read(cx);
                             if let Ok(doc) = editor.document.read() {
-                                let range = this.encoding.char_range_at(doc.buffer.data(), target_pos);
+                                let range = this.encoding.char_range_at(doc.buffer().data(), target_pos);
                                 (range.start, range.end)
                             } else {
                                 (target_pos, target_pos.saturating_add(1))
@@ -1049,7 +1049,7 @@ impl Render for HexView {
                         let (char_start, char_end) = if is_ascii {
                             let editor = this.editor.read(cx);
                             if let Ok(doc) = editor.document.read() {
-                                let range = this.encoding.char_range_at(doc.buffer.data(), target_pos);
+                                let range = this.encoding.char_range_at(doc.buffer().data(), target_pos);
                                 (range.start, range.end)
                             } else {
                                 (target_pos, target_pos.saturating_add(1))
@@ -1165,7 +1165,7 @@ impl Render for HexView {
                         let target_drag_pos = if is_ascii && !insert_mode {
                             let editor = this.editor.read(cx);
                             if let Ok(doc) = editor.document.read() {
-                                let char_range = this.encoding.char_range_at(doc.buffer.data(), target_pos);
+                                let char_range = this.encoding.char_range_at(doc.buffer().data(), target_pos);
                                 let anchor = mouse_selection_anchor.unwrap_or(editor.cursor.offset);
                                 if target_pos >= anchor { char_range.end } else { char_range.start }
                             } else {
@@ -1413,7 +1413,7 @@ impl Render for HexView {
                         let visible_rows = (list_h / row_height).ceil() as usize + 1;
                         let top_row = scroll_offset.min(total_rows.saturating_sub(1));
                         let end_row = (top_row + visible_rows).min(total_rows);
-                        let total_size = doc.buffer.len();
+                        let total_size = doc.buffer().len();
                         let has_folded_bookmarks = doc.has_folded_regions();
                         let has_address_gaps = doc.address_map.has_gaps();
                         let vp_start = line_starts.get(top_row).unwrap_or(total_size);
@@ -1429,11 +1429,11 @@ impl Render for HexView {
                             pat_cache.ensure_updated(
                                 collection,
                                 revision,
-                                doc.history.state_id(),
+                                doc.history().state_id(),
                                 doc.layout_version(),
                                 pattern_layout_version,
                                 structure_layout_version,
-                                doc.buffer.data(),
+                                doc.buffer().data(),
                                 encoding,
                                 vp_start,
                                 vp_end,
@@ -1488,7 +1488,7 @@ impl Render for HexView {
                         let mut active_leaf_cache = cached_active_leaf_field.borrow_mut();
                         let active_leaf_field = active_leaf_cache.resolve(parse_result.as_ref(), active_cursor_offset);
                         let ascii_cursor_char_range = if active_column == EditColumn::Ascii && !insert_mode {
-                            Some(encoding.char_range_at(doc.buffer.data(), cursor_offset))
+                            Some(encoding.char_range_at(doc.buffer().data(), cursor_offset))
                         } else {
                             None
                         };
@@ -1507,7 +1507,7 @@ impl Render for HexView {
                         let mut scratch_borrow = paint_row_scratch.borrow_mut();
                         scratch_borrow.fade_runs.clear();
                         cache_borrow.validate(RowRenderCacheKey {
-                            generation: doc.history.state_id(),
+                            generation: doc.history().state_id(),
                             layout_version: doc.layout_version(),
                             pattern_layout_version,
                             bytes_per_row: line_starts.bytes_per_row(),
@@ -1528,9 +1528,9 @@ impl Render for HexView {
                         });
 
                         let show_unsaved_change_markers = cx
-                            .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                            .try_global::<crate::settings::ShowUnsavedChangeMarkers>()
                             .map(|s| s.0)
-                            .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
+                            .unwrap_or(crate::settings::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
 
                         for (k, row_idx) in (top_row..end_row).enumerate() {
                             let row_y = bounds.top() + px((k + top_overscroll_rows) as f32 * row_height);
@@ -1640,7 +1640,7 @@ impl Render for HexView {
                         };
                         let mut sb_cache = cached_scrollbar_marks.borrow_mut();
                         let sb_key = ScrollbarMarksCacheKey {
-                            generation: doc.history.state_id(),
+                            generation: doc.history().state_id(),
                             has_unsaved_changes: doc.has_unsaved_changes(),
                             layout_version: doc.layout_version(),
                             structure_layout_version,

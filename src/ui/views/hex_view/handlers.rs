@@ -484,7 +484,7 @@ impl HexView {
             let action = {
                 let editor = self.editor.read(cx);
                 if let Ok(doc) = editor.document.read() {
-                    let buf = doc.buffer.data();
+                    let buf = doc.buffer().data();
                     let current = editor.cursor.offset;
                     let target = encoding.prev_char_boundary(buf, current);
                     let char_range = encoding.char_range_at(buf, target);
@@ -529,7 +529,7 @@ impl HexView {
             let action = {
                 let editor = self.editor.read(cx);
                 if let Ok(doc) = editor.document.read() {
-                    let buf = doc.buffer.data();
+                    let buf = doc.buffer().data();
                     let current = editor.cursor.offset;
                     let target = encoding.next_char_boundary(buf, current);
                     let char_range = encoding.char_range_at(buf, target);
@@ -579,7 +579,7 @@ impl HexView {
             let drag_params = {
                 let editor = self.editor.read(cx);
                 if let Ok(doc) = editor.document.read() {
-                    let buf = doc.buffer.data();
+                    let buf = doc.buffer().data();
                     let anchor = if editor.has_selection() {
                         editor.selection().anchor()
                     } else {
@@ -624,7 +624,7 @@ impl HexView {
             let drag_params = {
                 let editor = self.editor.read(cx);
                 if let Ok(doc) = editor.document.read() {
-                    let buf = doc.buffer.data();
+                    let buf = doc.buffer().data();
                     let anchor = if editor.has_selection() {
                         editor.selection().anchor()
                     } else {
@@ -1031,12 +1031,12 @@ impl HexView {
             selection,
             insert_mode,
             editor.cursor.offset,
-            doc.buffer.len(),
+            doc.buffer().len(),
             self.input.active_column(),
             self.radix,
             self.group_size,
             self.encoding,
-            doc.buffer.data(),
+            doc.buffer().data(),
         )
     }
 

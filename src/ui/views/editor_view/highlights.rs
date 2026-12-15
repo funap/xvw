@@ -24,7 +24,7 @@ pub(super) struct HighlightSyncState {
 
 impl HighlightSyncState {
     pub(super) fn from_snapshot(ed: &Editor, has_search: bool, scroll_top_row: Option<usize>, viewport_byte_range: Option<(usize, usize)>) -> Self {
-        let doc_generation = ed.document.read().map(|d| d.history.state_id()).unwrap_or(0);
+        let doc_generation = ed.document.read().map(|d| d.history().state_id()).unwrap_or(0);
         Self {
             cursor_offset: Some(ed.cursor.offset),
             search_generation: ed.search_state.generation,

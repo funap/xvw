@@ -1,11 +1,23 @@
 use crate::core::format::FileFormat;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The maximum number of entries kept in recent path histories.
 pub const MAX_RECENT_PATHS: usize = 10;
 /// The number of binary files kept in the recent history.
 pub const MAX_RECENT_FILES: usize = MAX_RECENT_PATHS;
+
+fn mru_upsert<T>(items: &mut Vec<T>, item: T, limit: usize, same_key: impl Fn(&T) -> bool) {
+    items.retain(|entry| !same_key(entry));
+    items.insert(0, item);
+    items.truncate(limit);
+}
+
+fn mru_remove<T>(items: &mut Vec<T>, matches: impl Fn(&T) -> bool) -> bool {
+    let old_len = items.len();
+    items.retain(|entry| !matches(entry));
+    items.len() != old_len
+}
 
 /// Stores paths in most-recently-used order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,18 +37,15 @@ impl RecentPathHistory {
 
     /// Records a path, moving an existing entry to the front.
     pub fn record(&mut self, path: PathBuf) {
-        let path = normalize_path(path);
-        self.paths.retain(|entry| entry != &path);
-        self.paths.insert(0, path);
-        self.paths.truncate(MAX_RECENT_PATHS);
+        let path = normalize_path(&path);
+        let key = path.clone();
+        mru_upsert(&mut self.paths, path, MAX_RECENT_PATHS, |entry| entry == &key);
     }
 
     /// Removes a path and reports whether an entry was removed.
-    pub fn remove(&mut self, path: &std::path::Path) -> bool {
-        let path = normalize_path(path.to_path_buf());
-        let old_len = self.paths.len();
-        self.paths.retain(|entry| entry != &path);
-        self.paths.len() != old_len
+    pub fn remove(&mut self, path: &Path) -> bool {
+        let path = normalize_path(path);
+        mru_remove(&mut self.paths, |entry| entry == &path)
     }
 
     /// Returns paths from newest to oldest.
@@ -56,7 +65,7 @@ pub struct RecentFileEntry {
 impl RecentFileEntry {
     pub fn new(path: PathBuf, format: Option<FileFormat>) -> Self {
         Self {
-            path: normalize_path(path),
+            path: normalize_path(&path),
             format,
         }
     }
@@ -95,18 +104,15 @@ impl FileHistory {
 
     /// Records a path and its open format, moving an existing entry to the front.
     pub fn record(&mut self, path: PathBuf, format: Option<FileFormat>) {
-        let path = normalize_path(path);
-        self.entries.retain(|entry| entry.path != path);
-        self.entries.insert(0, RecentFileEntry::new(path, format));
-        self.entries.truncate(MAX_RECENT_FILES);
+        let path = normalize_path(&path);
+        let entry = RecentFileEntry { path: path.clone(), format };
+        mru_upsert(&mut self.entries, entry, MAX_RECENT_FILES, |existing| existing.path == path);
     }
 
     /// Removes a path and reports whether an entry was removed.
-    pub fn remove(&mut self, path: &std::path::Path) -> bool {
-        let path = normalize_path(path.to_path_buf());
-        let old_len = self.entries.len();
-        self.entries.retain(|entry| entry.path != path);
-        self.entries.len() != old_len
+    pub fn remove(&mut self, path: &Path) -> bool {
+        let path = normalize_path(path);
+        mru_remove(&mut self.entries, |entry| entry.path == path)
     }
 
     /// Returns entries from newest to oldest.
@@ -121,11 +127,11 @@ impl FileHistory {
 }
 
 /// Lexically normalizes `.` and `..` components without blocking filesystem I/O.
-fn normalize_path(path: PathBuf) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     use std::path::Component;
 
     if path.as_os_str().is_empty() {
-        return path;
+        return PathBuf::new();
     }
 
     let mut normalized: Vec<Component<'_>> = Vec::new();
