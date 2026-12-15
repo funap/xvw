@@ -27,19 +27,7 @@ fn is_bidi_or_control(c: char) -> bool {
 
 fn write_escaped_str<W: Write>(w: &mut W, text: &str) -> std::io::Result<()> {
     for ch in text.chars() {
-        let safe = if is_bidi_or_control(ch) { '.' } else { ch };
-        match safe {
-            '&' => w.write_all(b"&amp;")?,
-            '<' => w.write_all(b"&lt;")?,
-            '>' => w.write_all(b"&gt;")?,
-            '"' => w.write_all(b"&quot;")?,
-            '\'' => w.write_all(b"&#39;")?,
-            _ => {
-                let mut buf = [0u8; 4];
-                let encoded = safe.encode_utf8(&mut buf);
-                w.write_all(encoded.as_bytes())?;
-            }
-        }
+        write_escaped_char(w, ch)?;
     }
     Ok(())
 }
@@ -419,121 +407,137 @@ fn write_side_content<W: Write>(
     w.write_all(b"</div>")
 }
 
-/// Streams a complete self-contained HTML5 diff report to `writer`.
-pub fn write_diff_html<W: Write>(
-    writer: &mut W,
-    left: &DiffHtmlSideInput<'_>,
-    right: &DiffHtmlSideInput<'_>,
-    diff: &DiffResult,
-    config: &DiffHtmlExportConfig,
-) -> std::io::Result<DiffHtmlExportSummary> {
-    let settings = config.settings.clone().sanitized();
-    let display = resolve_effective_display(config.display, &settings);
-    let bpr = display.bytes_per_row.max(1);
-    let max_len = left.data.len().max(right.data.len());
+struct HtmlReportRenderer<'a> {
+    left: &'a DiffHtmlSideInput<'a>,
+    right: &'a DiffHtmlSideInput<'a>,
+    config: &'a DiffHtmlExportConfig,
+    settings: super::DiffHtmlExportSettings,
+    display: DiffHtmlDisplayConfig,
+    bpr: usize,
+    max_len: usize,
+    stats: DiffByteStats,
+    plan: DiffHtmlPlanEstimate,
+    modified_chunks: Vec<(usize, usize)>,
+    addr_width: usize,
+    has_custom_addr: bool,
+    emit_inspector_attrs: bool,
+}
 
-    let stats = compute_diff_byte_stats(left.data.len(), right.data.len(), diff);
-    let plan = estimate_diff_html_plan(left.data.len(), right.data.len(), diff, &settings, bpr);
-    let modified_chunks = collect_modified_chunks(diff, max_len);
-    let addr_width = compute_address_width(left, right, max_len);
-    let has_custom_addr = is_non_trivial_address_map(left.address_map, left.data.len()) || is_non_trivial_address_map(right.address_map, right.data.len());
+impl<'a> HtmlReportRenderer<'a> {
+    fn new(left: &'a DiffHtmlSideInput<'a>, right: &'a DiffHtmlSideInput<'a>, diff: &DiffResult, config: &'a DiffHtmlExportConfig) -> Self {
+        let settings = config.settings.clone().sanitized();
+        let display = resolve_effective_display(config.display, &settings);
+        let bpr = display.bytes_per_row.max(1);
+        let max_len = left.data.len().max(right.data.len());
+        let stats = compute_diff_byte_stats(left.data.len(), right.data.len(), diff);
+        let plan = estimate_diff_html_plan(left.data.len(), right.data.len(), diff, &settings, bpr);
+        let modified_chunks = collect_modified_chunks(diff, max_len);
+        let addr_width = compute_address_width(left, right, max_len);
+        let has_custom_addr = is_non_trivial_address_map(left.address_map, left.data.len()) || is_non_trivial_address_map(right.address_map, right.data.len());
+        let emit_inspector_attrs = settings.interactive && settings.interactive_inspector;
 
-    let (left_sha, left_crc) = if settings.include_checksums {
-        (
-            Some(left.sha256.unwrap_or_else(|| sha256(left.data))),
-            Some(left.crc32.unwrap_or_else(|| crc32(left.data))),
-        )
-    } else {
-        (None, None)
-    };
-    let (right_sha, right_crc) = if settings.include_checksums {
-        (
-            Some(right.sha256.unwrap_or_else(|| sha256(right.data))),
-            Some(right.crc32.unwrap_or_else(|| crc32(right.data))),
-        )
-    } else {
-        (None, None)
-    };
-
-    let layout_attr = settings.layout.cli_value();
-    let mode_attr = if config.palette.is_dark { "dark" } else { "light" };
-    let has_any_script = settings.has_any_interactive_script();
-    let emit_inspector_attrs = settings.interactive && settings.interactive_inspector;
-
-    // Document Head
-    writeln!(writer, "<!DOCTYPE html>")?;
-    writeln!(writer, "<html lang=\"en\" data-theme-mode=\"{mode_attr}\">")?;
-    writeln!(writer, "<head>")?;
-    writeln!(writer, "<meta charset=\"utf-8\">")?;
-    writeln!(writer, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")?;
-    write!(writer, "<title>Diff Report: ")?;
-    write_escaped_str(writer, left.display_name)?;
-    write!(writer, " &harr; ")?;
-    write_escaped_str(writer, right.display_name)?;
-    writeln!(writer, "</title>")?;
-    writeln!(writer, "<style>")?;
-    write_palette_css_root(writer, &config.palette)?;
-    writeln!(writer, "{REPORT_CSS}</style>")?;
-    writeln!(writer, "</head>")?;
-
-    writeln!(writer, "<body>")?;
-    writeln!(writer, "<div class=\"page\">")?;
-
-    // Header
-    writeln!(writer, "<header class=\"report-header\">")?;
-    writeln!(writer, "<div class=\"header-top\">")?;
-    write!(writer, "<h1>")?;
-    write_escaped_str(writer, left.display_name)?;
-    write!(writer, " <span class=\"arrow\">&harr;</span> ")?;
-    write_escaped_str(writer, right.display_name)?;
-    writeln!(writer, "</h1>")?;
-    write!(writer, "<div class=\"generated-at\">Generated: ")?;
-    write_escaped_str(writer, &config.generated_at_utc)?;
-    writeln!(writer, "</div>")?;
-    writeln!(writer, "</div>")?;
-
-    // Summary Cards Grid
-    writeln!(writer, "<div class=\"summary-grid\">")?;
-    write_side_summary_card(
-        writer,
-        "Left (-)",
-        "card-left",
-        left,
-        right.data.len(),
-        left_sha.as_ref(),
-        left_crc,
-        settings.include_full_paths,
-        display.hex_case,
-    )?;
-    write_side_summary_card(
-        writer,
-        "Right (+)",
-        "card-right",
-        right,
-        left.data.len(),
-        right_sha.as_ref(),
-        right_crc,
-        settings.include_full_paths,
-        display.hex_case,
-    )?;
-    write_diff_summary_card(writer, &stats, &plan)?;
-    writeln!(writer, "</div>")?;
-    writeln!(writer, "</header>")?;
-
-    // Truncation banner (top)
-    if plan.truncated {
-        write_truncation_banner(writer, &plan, addr_width, display.hex_case)?;
+        Self {
+            left,
+            right,
+            config,
+            settings,
+            display,
+            bpr,
+            max_len,
+            stats,
+            plan,
+            modified_chunks,
+            addr_width,
+            has_custom_addr,
+            emit_inspector_attrs,
+        }
     }
 
-    // Diff Chunk Index
-    if !modified_chunks.is_empty() {
-        let open_attr = if modified_chunks.len() <= 25 { " open" } else { "" };
+    fn side_checksums(&self, side: &DiffHtmlSideInput<'_>) -> (Option<[u8; 32]>, Option<u32>) {
+        if self.settings.include_checksums {
+            (
+                Some(side.sha256.unwrap_or_else(|| sha256(side.data))),
+                Some(side.crc32.unwrap_or_else(|| crc32(side.data))),
+            )
+        } else {
+            (None, None)
+        }
+    }
+
+    fn write_head<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let mode_attr = if self.config.palette.is_dark { "dark" } else { "light" };
+        writeln!(writer, "<!DOCTYPE html>")?;
+        writeln!(writer, "<html lang=\"en\" data-theme-mode=\"{mode_attr}\">")?;
+        writeln!(writer, "<head>")?;
+        writeln!(writer, "<meta charset=\"utf-8\">")?;
+        writeln!(writer, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")?;
+        write!(writer, "<title>Diff Report: ")?;
+        write_escaped_str(writer, self.left.display_name)?;
+        write!(writer, " &harr; ")?;
+        write_escaped_str(writer, self.right.display_name)?;
+        writeln!(writer, "</title>")?;
+        writeln!(writer, "<style>")?;
+        write_palette_css_root(writer, &self.config.palette)?;
+        writeln!(writer, "{REPORT_CSS}</style>")?;
+        writeln!(writer, "</head>")
+    }
+
+    fn write_header<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let (left_sha, left_crc) = self.side_checksums(self.left);
+        let (right_sha, right_crc) = self.side_checksums(self.right);
+
+        writeln!(writer, "<header class=\"report-header\">")?;
+        writeln!(writer, "<div class=\"header-top\">")?;
+        write!(writer, "<h1>")?;
+        write_escaped_str(writer, self.left.display_name)?;
+        write!(writer, " <span class=\"arrow\">&harr;</span> ")?;
+        write_escaped_str(writer, self.right.display_name)?;
+        writeln!(writer, "</h1>")?;
+        write!(writer, "<div class=\"generated-at\">Generated: ")?;
+        write_escaped_str(writer, &self.config.generated_at_utc)?;
+        writeln!(writer, "</div>")?;
+        writeln!(writer, "</div>")?;
+
+        writeln!(writer, "<div class=\"summary-grid\">")?;
+        write_side_summary_card(
+            writer,
+            "Left (-)",
+            "card-left",
+            self.left,
+            self.right.data.len(),
+            left_sha.as_ref(),
+            left_crc,
+            self.settings.include_full_paths,
+            self.display.hex_case,
+        )?;
+        write_side_summary_card(
+            writer,
+            "Right (+)",
+            "card-right",
+            self.right,
+            self.left.data.len(),
+            right_sha.as_ref(),
+            right_crc,
+            self.settings.include_full_paths,
+            self.display.hex_case,
+        )?;
+        write_diff_summary_card(writer, &self.stats, &self.plan)?;
+        writeln!(writer, "</div>")?;
+        writeln!(writer, "</header>")
+    }
+
+    fn write_chunk_index<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        if self.modified_chunks.is_empty() {
+            return Ok(());
+        }
+
+        let open_attr = if self.modified_chunks.len() <= 25 { " open" } else { "" };
         writeln!(writer, "<details class=\"chunk-index\"{open_attr}>")?;
         writeln!(
             writer,
             "<summary>Difference Index ({} {})</summary>",
-            format_with_commas(modified_chunks.len()),
-            if modified_chunks.len() == 1 { "chunk" } else { "chunks" }
+            format_with_commas(self.modified_chunks.len()),
+            if self.modified_chunks.len() == 1 { "chunk" } else { "chunks" }
         )?;
         writeln!(writer, "<div class=\"chunk-index-wrap\">")?;
         writeln!(
@@ -541,18 +545,18 @@ pub fn write_diff_html<W: Write>(
             "<table class=\"index-table\"><thead><tr><th>#</th><th>Offset Range</th><th>Length</th><th>Kind</th><th>Preview (Left &rarr; Right)</th></tr></thead><tbody>"
         )?;
 
-        let shown_chunks = modified_chunks.len().min(DEFAULT_DIFF_HTML_MAX_INDEX_CHUNKS);
-        for (idx, &(offset, length)) in modified_chunks.iter().take(shown_chunks).enumerate() {
+        let shown_chunks = self.modified_chunks.len().min(DEFAULT_DIFF_HTML_MAX_INDEX_CHUNKS);
+        for (idx, &(offset, length)) in self.modified_chunks.iter().take(shown_chunks).enumerate() {
             let end_incl = offset.saturating_add(length - 1);
-            let start_str = display.hex_case.format_prefixed_pad(offset, addr_width);
-            let end_str = display.hex_case.format_prefixed_pad(end_incl, addr_width);
-            let (kind_label, kind_cls) = classify_chunk_kind(offset, length, left.data.len(), right.data.len());
-            let left_prev = format_preview_bytes(left.data, offset, length.min(8), display.hex_case);
-            let right_prev = format_preview_bytes(right.data, offset, length.min(8), display.hex_case);
+            let start_str = self.display.hex_case.format_prefixed_pad(offset, self.addr_width);
+            let end_str = self.display.hex_case.format_prefixed_pad(end_incl, self.addr_width);
+            let (kind_label, kind_cls) = classify_chunk_kind(offset, length, self.left.data.len(), self.right.data.len());
+            let left_prev = format_preview_bytes(self.left.data, offset, length.min(8), self.display.hex_case);
+            let right_prev = format_preview_bytes(self.right.data, offset, length.min(8), self.display.hex_case);
             let ellipsis = if length > 8 { " &hellip;" } else { "" };
 
             write!(writer, "<tr>")?;
-            if idx < plan.exported_diff_chunks {
+            if idx < self.plan.exported_diff_chunks {
                 write!(writer, "<td><a href=\"#chunk-{idx}\">#{}</a></td>", idx + 1)?;
             } else {
                 write!(writer, "<td>#{} <span class=\"muted\">(omitted)</span></td>", idx + 1)?;
@@ -565,23 +569,30 @@ pub fn write_diff_html<W: Write>(
         }
 
         writeln!(writer, "</tbody></table>")?;
-        if modified_chunks.len() > DEFAULT_DIFF_HTML_MAX_INDEX_CHUNKS {
+        if self.modified_chunks.len() > DEFAULT_DIFF_HTML_MAX_INDEX_CHUNKS {
             writeln!(
                 writer,
                 "<div class=\"index-note\">Showing first {} of {} differing chunks.</div>",
                 DEFAULT_DIFF_HTML_MAX_INDEX_CHUNKS,
-                format_with_commas(modified_chunks.len())
+                format_with_commas(self.modified_chunks.len())
             )?;
         }
-        writeln!(writer, "</div></details>")?;
+        writeln!(writer, "</div></details>")
     }
 
-    // Sticky Toolbar (only emitted when interactive toolbar controls are enabled)
-    if settings.interactive && (settings.interactive_view_toggles || settings.interactive_navigation) {
+    fn write_toolbar<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        if !(self.settings.interactive && (self.settings.interactive_view_toggles || self.settings.interactive_navigation)) {
+            return Ok(());
+        }
+
         writeln!(writer, "<div class=\"toolbar\" id=\"xvw-toolbar\">")?;
-        if settings.interactive_view_toggles {
-            let sbs_active = if settings.layout == DiffHtmlLayout::SideBySide { " is-active" } else { "" };
-            let uni_active = if settings.layout == DiffHtmlLayout::Unified { " is-active" } else { "" };
+        if self.settings.interactive_view_toggles {
+            let sbs_active = if self.settings.layout == DiffHtmlLayout::SideBySide {
+                " is-active"
+            } else {
+                ""
+            };
+            let uni_active = if self.settings.layout == DiffHtmlLayout::Unified { " is-active" } else { "" };
             writeln!(writer, "<div class=\"tb-group\" role=\"group\" aria-label=\"Layout\">")?;
             writeln!(
                 writer,
@@ -594,8 +605,8 @@ pub fn write_diff_html<W: Write>(
             writeln!(writer, "</div>")?;
         }
 
-        if settings.interactive_navigation {
-            let nav_disabled = if plan.exported_diff_chunks == 0 { " disabled" } else { "" };
+        if self.settings.interactive_navigation {
+            let nav_disabled = if self.plan.exported_diff_chunks == 0 { " disabled" } else { "" };
             writeln!(writer, "<div class=\"tb-group tb-nav\">")?;
             writeln!(
                 writer,
@@ -608,7 +619,7 @@ pub fn write_diff_html<W: Write>(
             writeln!(
                 writer,
                 "<span class=\"nav-status\" id=\"diff-nav-status\" data-total=\"{}\">Diff 0/{}</span>",
-                plan.exported_diff_chunks, plan.exported_diff_chunks
+                self.plan.exported_diff_chunks, self.plan.exported_diff_chunks
             )?;
             writeln!(
                 writer,
@@ -617,78 +628,85 @@ pub fn write_diff_html<W: Write>(
             writeln!(writer, "<span class=\"kbd-hint\">n / p</span>")?;
             writeln!(writer, "</div>")?;
         }
-        writeln!(writer, "</div>")?;
+        writeln!(writer, "</div>")
     }
 
-    // Main Diff Table
-    let custom_addr_attr = if has_custom_addr { "true" } else { "false" };
-    let text_col_attr = if settings.include_text_column { "true" } else { "false" };
-    writeln!(
-        writer,
-        "<main id=\"diff-main\" class=\"diff-main\" data-layout=\"{layout_attr}\" data-diff-only=\"false\" data-custom-addr=\"{custom_addr_attr}\" data-text-col=\"{text_col_attr}\" style=\"--gutter-w: calc({addr_width}ch + 22px);\">"
-    )?;
-    writeln!(writer, "<div class=\"diff-table\" id=\"diff-table\">")?;
+    fn write_diff_table_header<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        writeln!(writer, "<div class=\"diff-header-row\">")?;
+        writeln!(writer, "<div class=\"row-gutter\">Offset</div>")?;
+        write!(writer, "<div class=\"side-hdr side-left\" title=\"Left (-): ")?;
+        write_escaped_str(writer, self.left.display_name)?;
+        write!(writer, "\">Left (-): ")?;
+        write_escaped_str(writer, self.left.display_name)?;
+        writeln!(writer, "</div>")?;
+        write!(writer, "<div class=\"side-hdr side-right\" title=\"Right (+): ")?;
+        write_escaped_str(writer, self.right.display_name)?;
+        write!(writer, "\">Right (+): ")?;
+        write_escaped_str(writer, self.right.display_name)?;
+        writeln!(writer, "</div>")?;
+        write!(writer, "<div class=\"side-hdr side-hdr-unified\" title=\"Left (-): ")?;
+        write_escaped_str(writer, self.left.display_name)?;
+        write!(writer, " / Right (+): ")?;
+        write_escaped_str(writer, self.right.display_name)?;
+        write!(writer, "\">Left (-): ")?;
+        write_escaped_str(writer, self.left.display_name)?;
+        write!(writer, " <span class=\"arrow\">/</span> Right (+): ")?;
+        write_escaped_str(writer, self.right.display_name)?;
+        writeln!(writer, "</div>")?;
+        writeln!(writer, "</div>")
+    }
 
-    // Header row
-    writeln!(writer, "<div class=\"diff-header-row\">")?;
-    writeln!(writer, "<div class=\"row-gutter\">Offset</div>")?;
-    write!(writer, "<div class=\"side-hdr side-left\" title=\"Left (-): ")?;
-    write_escaped_str(writer, left.display_name)?;
-    write!(writer, "\">Left (-): ")?;
-    write_escaped_str(writer, left.display_name)?;
-    writeln!(writer, "</div>")?;
-    write!(writer, "<div class=\"side-hdr side-right\" title=\"Right (+): ")?;
-    write_escaped_str(writer, right.display_name)?;
-    write!(writer, "\">Right (+): ")?;
-    write_escaped_str(writer, right.display_name)?;
-    writeln!(writer, "</div>")?;
-    write!(writer, "<div class=\"side-hdr side-hdr-unified\" title=\"Left (-): ")?;
-    write_escaped_str(writer, left.display_name)?;
-    write!(writer, " / Right (+): ")?;
-    write_escaped_str(writer, right.display_name)?;
-    write!(writer, "\">Left (-): ")?;
-    write_escaped_str(writer, left.display_name)?;
-    write!(writer, " <span class=\"arrow\">/</span> Right (+): ")?;
-    write_escaped_str(writer, right.display_name)?;
-    writeln!(writer, "</div>")?;
-    writeln!(writer, "</div>")?;
+    fn write_diff_table_rows<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        if self.stats.max_len == 0 {
+            return writeln!(writer, "<div class=\"gap-row\">Both files are empty (0 bytes).</div>");
+        }
+        if self.plan.row_ranges.is_empty() {
+            return write_folded_gap_row(
+                writer,
+                0..self.plan.total_file_rows,
+                self.bpr,
+                self.max_len,
+                self.addr_width,
+                self.display.hex_case,
+            );
+        }
 
-    if stats.max_len == 0 {
-        writeln!(writer, "<div class=\"gap-row\">Both files are empty (0 bytes).</div>")?;
-    } else if plan.row_ranges.is_empty() {
-        write_folded_gap_row(writer, 0..plan.total_file_rows, bpr, max_len, addr_width, display.hex_case)?;
-    } else {
         let mut prev_end_row = 0usize;
         let mut next_chunk_to_anchor = 0usize;
 
-        for range in &plan.row_ranges {
+        for range in &self.plan.row_ranges {
             if range.start > prev_end_row {
-                write_folded_gap_row(writer, prev_end_row..range.start, bpr, max_len, addr_width, display.hex_case)?;
+                write_folded_gap_row(
+                    writer,
+                    prev_end_row..range.start,
+                    self.bpr,
+                    self.max_len,
+                    self.addr_width,
+                    self.display.hex_case,
+                )?;
             }
 
             for row_idx in range.clone() {
-                let row_start = row_idx.saturating_mul(bpr);
-                let row_end = row_start.saturating_add(bpr).min(max_len);
+                let row_start = row_idx.saturating_mul(self.bpr);
+                let row_end = row_start.saturating_add(self.bpr).min(self.max_len);
 
-                // Find modified chunks overlapping this row
-                let overlap_start = modified_chunks.partition_point(|&(off, len)| off.saturating_add(len) <= row_start);
-                let overlap_end = modified_chunks[overlap_start..].partition_point(|&(off, _)| off < row_end) + overlap_start;
-                let row_chunks = &modified_chunks[overlap_start..overlap_end];
+                let overlap_start = self.modified_chunks.partition_point(|&(off, len)| off.saturating_add(len) <= row_start);
+                let overlap_end = self.modified_chunks[overlap_start..].partition_point(|&(off, _)| off < row_end) + overlap_start;
+                let row_chunks = &self.modified_chunks[overlap_start..overlap_end];
 
-                // Determine if any chunk starts on this row
-                while next_chunk_to_anchor < modified_chunks.len() && modified_chunks[next_chunk_to_anchor].0 / bpr < row_idx {
+                while next_chunk_to_anchor < self.modified_chunks.len() && self.modified_chunks[next_chunk_to_anchor].0 / self.bpr < row_idx {
                     next_chunk_to_anchor += 1;
                 }
                 let anchor_start = next_chunk_to_anchor;
-                while next_chunk_to_anchor < modified_chunks.len() && modified_chunks[next_chunk_to_anchor].0 / bpr == row_idx {
+                while next_chunk_to_anchor < self.modified_chunks.len() && self.modified_chunks[next_chunk_to_anchor].0 / self.bpr == row_idx {
                     next_chunk_to_anchor += 1;
                 }
 
                 let row_kind_cls = if row_chunks.is_empty() { "is-equal" } else { "is-diff" };
-                let row_offset_str = display.hex_case.format_offset(row_start, addr_width);
+                let row_offset_str = self.display.hex_case.format_offset(row_start, self.addr_width);
 
                 write!(writer, "<div class=\"diff-row {row_kind_cls}\"")?;
-                if emit_inspector_attrs {
+                if self.emit_inspector_attrs {
                     write!(writer, " data-off=\"{row_start}\"")?;
                 }
                 if anchor_start < next_chunk_to_anchor {
@@ -696,39 +714,37 @@ pub fn write_diff_html<W: Write>(
                 }
                 writer.write_all(b">")?;
 
-                // Gutter
                 write!(writer, "<div class=\"row-gutter\">")?;
                 for chunk_idx in anchor_start..next_chunk_to_anchor {
                     write!(writer, "<a id=\"chunk-{chunk_idx}\" class=\"chunk-anchor\" data-chunk-idx=\"{chunk_idx}\"></a>")?;
                 }
                 write!(writer, "{row_offset_str}</div>")?;
 
-                // Left & Right panes
                 write_side_content(
                     writer,
                     true,
                     row_start,
-                    bpr,
-                    left,
-                    right.data.len(),
+                    self.bpr,
+                    self.left,
+                    self.right.data.len(),
                     row_chunks,
-                    &display,
-                    addr_width,
-                    settings.include_text_column,
-                    emit_inspector_attrs,
+                    &self.display,
+                    self.addr_width,
+                    self.settings.include_text_column,
+                    self.emit_inspector_attrs,
                 )?;
                 write_side_content(
                     writer,
                     false,
                     row_start,
-                    bpr,
-                    right,
-                    left.data.len(),
+                    self.bpr,
+                    self.right,
+                    self.left.data.len(),
                     row_chunks,
-                    &display,
-                    addr_width,
-                    settings.include_text_column,
-                    emit_inspector_attrs,
+                    &self.display,
+                    self.addr_width,
+                    self.settings.include_text_column,
+                    self.emit_inspector_attrs,
                 )?;
 
                 writeln!(writer, "</div>")?;
@@ -737,53 +753,101 @@ pub fn write_diff_html<W: Write>(
             prev_end_row = range.end;
         }
 
-        if !plan.truncated && prev_end_row < plan.total_file_rows {
-            write_folded_gap_row(writer, prev_end_row..plan.total_file_rows, bpr, max_len, addr_width, display.hex_case)?;
+        if !self.plan.truncated && prev_end_row < self.plan.total_file_rows {
+            write_folded_gap_row(
+                writer,
+                prev_end_row..self.plan.total_file_rows,
+                self.bpr,
+                self.max_len,
+                self.addr_width,
+                self.display.hex_case,
+            )?;
         }
+        Ok(())
     }
 
-    writeln!(writer, "</div>")?;
-    writeln!(writer, "</main>")?;
-
-    if plan.truncated {
-        write_truncation_banner(writer, &plan, addr_width, display.hex_case)?;
-    }
-
-    writeln!(writer, "</div>")?;
-
-    if emit_inspector_attrs {
+    fn write_diff_table<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let layout_attr = self.settings.layout.cli_value();
+        let custom_addr_attr = if self.has_custom_addr { "true" } else { "false" };
+        let text_col_attr = if self.settings.include_text_column { "true" } else { "false" };
         writeln!(
             writer,
-            "<div id=\"xvw-inspector\" class=\"inspector-bar\" aria-live=\"polite\">Hover or click any byte cell to inspect offset, Left/Right values, and delta.</div>"
+            "<main id=\"diff-main\" class=\"diff-main\" data-layout=\"{layout_attr}\" data-diff-only=\"false\" data-custom-addr=\"{custom_addr_attr}\" data-text-col=\"{text_col_attr}\" style=\"--gutter-w: calc({}ch + 22px);\">",
+            self.addr_width
         )?;
+        writeln!(writer, "<div class=\"diff-table\" id=\"diff-table\">")?;
+        self.write_diff_table_header(writer)?;
+        self.write_diff_table_rows(writer)?;
+        writeln!(writer, "</div>")?;
+        writeln!(writer, "</main>")
     }
 
-    if has_any_script {
-        writeln!(writer, "<script>")?;
-        writeln!(writer, "(function(){{")?;
-        if settings.interactive_view_toggles {
-            writeln!(writer, "{JS_VIEW_TOGGLES}")?;
+    fn write_interactive_footer<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        if self.emit_inspector_attrs {
+            writeln!(
+                writer,
+                "<div id=\"xvw-inspector\" class=\"inspector-bar\" aria-live=\"polite\">Hover or click any byte cell to inspect offset, Left/Right values, and delta.</div>"
+            )?;
         }
-        if settings.interactive_navigation {
-            writeln!(writer, "{JS_NAVIGATION}")?;
+
+        if self.settings.has_any_interactive_script() {
+            writeln!(writer, "<script>")?;
+            writeln!(writer, "(function(){{")?;
+            if self.settings.interactive_view_toggles {
+                writeln!(writer, "{JS_VIEW_TOGGLES}")?;
+            }
+            if self.settings.interactive_navigation {
+                writeln!(writer, "{JS_NAVIGATION}")?;
+            }
+            if self.settings.interactive_inspector {
+                writeln!(writer, "{JS_INSPECTOR}")?;
+            }
+            writeln!(writer, "}})();")?;
+            writeln!(writer, "</script>")?;
         }
-        if settings.interactive_inspector {
-            writeln!(writer, "{JS_INSPECTOR}")?;
-        }
-        writeln!(writer, "}})();")?;
-        writeln!(writer, "</script>")?;
+        Ok(())
     }
 
+    fn summary(&self) -> DiffHtmlExportSummary {
+        DiffHtmlExportSummary {
+            stats: self.stats,
+            exported_rows: self.plan.exported_rows,
+            planned_rows: self.plan.planned_rows,
+            truncated: self.plan.truncated,
+            omitted_diff_chunks: self.plan.omitted_diff_chunks,
+        }
+    }
+}
+
+/// Streams a complete self-contained HTML5 diff report to `writer`.
+pub fn write_diff_html<W: Write>(
+    writer: &mut W,
+    left: &DiffHtmlSideInput<'_>,
+    right: &DiffHtmlSideInput<'_>,
+    diff: &DiffResult,
+    config: &DiffHtmlExportConfig,
+) -> std::io::Result<DiffHtmlExportSummary> {
+    let renderer = HtmlReportRenderer::new(left, right, diff, config);
+
+    renderer.write_head(writer)?;
+    writeln!(writer, "<body>")?;
+    writeln!(writer, "<div class=\"page\">")?;
+    renderer.write_header(writer)?;
+    if renderer.plan.truncated {
+        write_truncation_banner(writer, &renderer.plan, renderer.addr_width, renderer.display.hex_case)?;
+    }
+    renderer.write_chunk_index(writer)?;
+    renderer.write_toolbar(writer)?;
+    renderer.write_diff_table(writer)?;
+    if renderer.plan.truncated {
+        write_truncation_banner(writer, &renderer.plan, renderer.addr_width, renderer.display.hex_case)?;
+    }
+    writeln!(writer, "</div>")?;
+    renderer.write_interactive_footer(writer)?;
     writeln!(writer, "</body>")?;
     writeln!(writer, "</html>")?;
 
-    Ok(DiffHtmlExportSummary {
-        stats,
-        exported_rows: plan.exported_rows,
-        planned_rows: plan.planned_rows,
-        truncated: plan.truncated,
-        omitted_diff_chunks: plan.omitted_diff_chunks,
-    })
+    Ok(renderer.summary())
 }
 
 /// Convenience helper that renders a diff HTML report directly into a `String`.
