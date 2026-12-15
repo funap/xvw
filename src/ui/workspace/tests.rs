@@ -744,7 +744,7 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
     let deflate_bytes = deflate_enc.finish().unwrap();
 
     let zstd_bytes = ::zstd::encode_all(&payload[..], 3).unwrap();
-    let base64_bytes = export_base64(payload, &AddressMap::default()).into_bytes();
+    let base64_bytes = export_base64(payload, &AddressMap::default(), &crate::core::format::HexFormatOptions::default()).into_bytes();
 
     let mut blob = vec![0xDE, 0xAD, 0xBE, 0xEF];
     let zlib_range = blob.len()..blob.len() + zlib_bytes.len();

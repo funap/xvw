@@ -553,7 +553,7 @@ mod tests {
         let zstd_bytes = ::zstd::encode_all(&zstd_payload[..], 3).unwrap();
 
         let base64_payload = b"dispatched base64 payload";
-        let base64_bytes = export_base64(base64_payload, &AddressMap::default()).into_bytes();
+        let base64_bytes = export_base64(base64_payload, &AddressMap::default(), &crate::core::format::HexFormatOptions::default()).into_bytes();
 
         let mut blob = Vec::new();
         let zlib_off = blob.len();

@@ -79,10 +79,7 @@ mod tests {
 
         // Default map (usize::MAX sentinel) and explicitly empty segment list return full buffer directly.
         assert_eq!(export_raw_binary(&data, &AddressMap::default(), 0xFF), data);
-        let literally_empty = AddressMap {
-            segments: Vec::new(),
-            format_options: Default::default(),
-        };
+        let literally_empty = AddressMap { segments: Vec::new() };
         assert_eq!(export_raw_binary(&data, &literally_empty, 0xFF), data);
 
         // Unbounded sentinel segment starting at non-zero buffer_offset/address still stays bounded by `data.len()`.

@@ -1,65 +1,12 @@
+//! Maps contiguous linear buffer offsets to physical memory addresses across
+//! one or more [`MemorySegment`]s.
+//!
+//! Sparse object formats (Intel HEX, Motorola S-Record) can have non-zero base
+//! addresses and unmapped gaps between segments. Linear buffer indices and
+//! physical display/source addresses are distinct concepts and are translated
+//! through [`AddressMap::offset_to_address`] and [`AddressMap::address_to_offset`].
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-
-/// Strongly typed offset within a contiguous linear buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct BufferOffset(pub usize);
-
-impl BufferOffset {
-    #[inline]
-    pub const fn new(offset: usize) -> Self {
-        Self(offset)
-    }
-
-    #[inline]
-    pub const fn as_usize(self) -> usize {
-        self.0
-    }
-}
-
-impl From<usize> for BufferOffset {
-    #[inline]
-    fn from(offset: usize) -> Self {
-        Self(offset)
-    }
-}
-
-impl From<BufferOffset> for usize {
-    #[inline]
-    fn from(offset: BufferOffset) -> Self {
-        offset.0
-    }
-}
-
-/// Strongly typed physical/memory address mapped from an imported structure/object file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct PhysicalAddress(pub usize);
-
-impl PhysicalAddress {
-    #[inline]
-    pub const fn new(addr: usize) -> Self {
-        Self(addr)
-    }
-
-    #[inline]
-    pub const fn as_usize(self) -> usize {
-        self.0
-    }
-}
-
-impl From<usize> for PhysicalAddress {
-    #[inline]
-    fn from(addr: usize) -> Self {
-        Self(addr)
-    }
-}
-
-impl From<PhysicalAddress> for usize {
-    #[inline]
-    fn from(addr: PhysicalAddress) -> Self {
-        addr.0
-    }
-}
 
 /// Represents a contiguous range of memory from an imported object file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,39 +31,15 @@ impl MemorySegment {
     }
 
     #[inline]
-    #[allow(dead_code)]
-    pub fn contains_buffer_offset(&self, offset: usize) -> bool {
-        offset >= self.buffer_offset && offset < self.end_buffer_offset()
-    }
-
-    #[inline]
     pub fn contains_address(&self, addr: usize) -> bool {
         addr >= self.address && addr < self.end_address()
     }
-}
-
-/// Formatting options and metadata for exporting Motorola S-Record and Intel HEX files.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HexFormatOptions {
-    /// Number of data bytes per record line (0 = format default: 20 / 0x14 for Motorola S-Record, 16 / 0x10 for Intel HEX)
-    pub record_data_length: usize,
-    /// Explicit address width in bytes (2 = S1, 3 = S2, 4 = S3; 0 = auto-detect)
-    pub address_width: usize,
-    /// Header string for S0 record (None = no S0 record)
-    pub header: Option<String>,
-    /// Optional execution entry point address for termination record
-    pub entry_point: Option<usize>,
-    /// Whether an S5/S6 record count was present
-    pub has_count_record: bool,
-    /// Preferred line ending (CRLF or LF)
-    pub crlf: bool,
 }
 
 /// Maps buffer offsets to physical memory addresses across one or more segments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressMap {
     pub segments: Vec<MemorySegment>,
-    pub format_options: HexFormatOptions,
 }
 
 impl Default for AddressMap {
@@ -127,14 +50,13 @@ impl Default for AddressMap {
                 address: 0,
                 length: usize::MAX,
             }],
-            format_options: HexFormatOptions::default(),
         }
     }
 }
 
 impl AddressMap {
     /// Creates a single contiguous address map with a custom base address.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn single_segment(base_address: usize, total_size: usize) -> Self {
         Self {
             segments: vec![MemorySegment {
@@ -142,26 +64,12 @@ impl AddressMap {
                 address: base_address,
                 length: total_size,
             }],
-            format_options: HexFormatOptions::default(),
         }
     }
 
     /// Creates an AddressMap from a list of memory segments.
-    #[allow(dead_code)]
     pub fn from_segments(segments: Vec<MemorySegment>) -> Self {
-        Self::from_segments_with_options(segments, HexFormatOptions::default())
-    }
-
-    /// Creates an AddressMap from memory segments and format options.
-    pub fn from_segments_with_options(segments: Vec<MemorySegment>, format_options: HexFormatOptions) -> Self {
-        if segments.is_empty() {
-            Self {
-                format_options,
-                ..Self::default()
-            }
-        } else {
-            Self { segments, format_options }
-        }
+        if segments.is_empty() { Self::default() } else { Self { segments } }
     }
 
     /// Returns the lowest base address of the first segment.
@@ -322,33 +230,6 @@ impl AddressMap {
             let start = range.start.min(total_size);
             let end = range.end.min(total_size).max(start);
             start..end
-        }
-    }
-
-    /// Returns the recommended default file extension ("mot", "hex", or "bin") based on the current path and address map structure.
-    pub fn default_extension(&self, current_path: &Path) -> &'static str {
-        let ext = current_path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-        let is_mot = matches!(ext.as_str(), "mot" | "srec" | "s19" | "s28" | "s37");
-        let is_hex = matches!(ext.as_str(), "hex" | "ihex" | "ihx");
-        let is_b64 = matches!(ext.as_str(), "b64" | "base64");
-
-        if is_mot {
-            "mot"
-        } else if is_hex {
-            "hex"
-        } else if is_b64 {
-            "b64"
-        } else if self.has_gaps()
-            || self.format_options.address_width > 0
-            || self.format_options.header.is_some()
-            || self.format_options.has_count_record
-            || self.format_options.record_data_length == 20
-        {
-            "mot"
-        } else if self.format_options.record_data_length > 0 && self.base_address() > 0 {
-            "hex"
-        } else {
-            "bin"
         }
     }
 
@@ -631,46 +512,6 @@ mod tests {
         assert_eq!(map.offset_to_address(6), 0x00FD_0006);
         assert_eq!(map.offset_to_address(7), 0x0100_0000);
         assert_eq!(map.offset_to_address(16), 0x0100_0009);
-    }
-
-    #[test]
-    fn test_address_map_default_extension() {
-        assert_eq!(HexFormatOptions::default().record_data_length, 0);
-        assert_eq!(AddressMap::default().default_extension(Path::new("firmware.dat")), "bin");
-        assert_eq!(AddressMap::default().default_extension(Path::new("Untitled")), "bin");
-        assert_eq!(AddressMap::single_segment(0x1000, 100).default_extension(Path::new("dump.dat")), "bin");
-
-        assert_eq!(AddressMap::default().default_extension(Path::new("image.hex")), "hex");
-        assert_eq!(AddressMap::default().default_extension(Path::new("image.mot")), "mot");
-        assert_eq!(AddressMap::default().default_extension(Path::new("image.b64")), "b64");
-
-        let srec_map = AddressMap::from_segments_with_options(
-            vec![MemorySegment {
-                buffer_offset: 0,
-                address: 0x1000,
-                length: 20,
-            }],
-            HexFormatOptions {
-                record_data_length: 20,
-                address_width: 2,
-                ..Default::default()
-            },
-        );
-        assert_eq!(srec_map.default_extension(Path::new("image.dat")), "mot");
-
-        let hex_map = AddressMap::from_segments_with_options(
-            vec![MemorySegment {
-                buffer_offset: 0,
-                address: 0x0800_0000,
-                length: 16,
-            }],
-            HexFormatOptions {
-                record_data_length: 16,
-                address_width: 0,
-                ..Default::default()
-            },
-        );
-        assert_eq!(hex_map.default_extension(Path::new("image.dat")), "hex");
     }
 
     #[test]

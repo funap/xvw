@@ -2,7 +2,7 @@ use crate::core::address_map::AddressMap;
 use crate::core::buffer::Buffer;
 use crate::core::document::Document;
 use crate::core::editor::Editor;
-use crate::core::format::FileFormat;
+use crate::core::format::{FileFormat, HexFormatOptions};
 use gpui_kit::{App, Entity, EntityId, Task, WeakEntity};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,8 @@ pub fn determine_export_format(path: &Path, fallback_format: FileFormat) -> File
 }
 
 /// Serializes raw buffer bytes and address map into the bytes corresponding to the target format.
-pub fn export_document_bytes(contents: &[u8], address_map: &AddressMap, format: FileFormat) -> Vec<u8> {
-    format.encode_bytes(contents, address_map)
+pub fn export_document_bytes(contents: &[u8], address_map: &AddressMap, format: FileFormat, format_options: &HexFormatOptions) -> Vec<u8> {
+    format.encode_bytes(contents, address_map, format_options)
 }
 
 /// Typed format classification for documents opened or imported via [`DocumentService`].
@@ -289,6 +289,7 @@ impl DocumentService {
                     let buffer = Buffer::new(parse_result.data);
                     let doc = Document::new_read_only(path_clone, buffer)
                         .with_address_map(parse_result.address_map)
+                        .with_format_options(parse_result.format_options)
                         .with_format(file_format);
                     Ok((doc, file_format, opened_format, gaps))
                 }
@@ -345,7 +346,7 @@ impl DocumentService {
     /// Writes the current document snapshot to its path on a background
     /// executor. The document lock is released before any filesystem await.
     pub fn save_document(&self, document: Arc<RwLock<Document>>, cx: &App) -> Task<Result<(), DocumentServiceError>> {
-        let (path, buffer, address_map, format) = {
+        let (path, buffer, address_map, format, format_options) = {
             let document = document.read().expect("document read lock");
             if document.is_read_only() {
                 return cx.background_executor().spawn(async { Err(DocumentServiceError::ReadOnly) });
@@ -355,10 +356,11 @@ impl DocumentService {
                 document.buffer().clone(),
                 document.address_map.clone(),
                 document.format,
+                document.format_options.clone(),
             )
         };
         cx.background_executor().spawn(async move {
-            let bytes_to_write = export_document_bytes(buffer.data(), &address_map, format);
+            let bytes_to_write = export_document_bytes(buffer.data(), &address_map, format, &format_options);
             std::fs::write(path, bytes_to_write)?;
             Ok(())
         })
@@ -367,13 +369,18 @@ impl DocumentService {
     /// Writes a document snapshot to an explicit path on a background
     /// executor. This is used by Save As workflows.
     pub fn save_document_to_path(&self, document: Arc<RwLock<Document>>, path: PathBuf, cx: &App) -> Task<Result<(), DocumentServiceError>> {
-        let (buffer, address_map, format) = {
+        let (buffer, address_map, format, format_options) = {
             let document = document.read().expect("document read lock");
             let target_format = determine_export_format(&path, document.format);
-            (document.buffer().clone(), document.address_map.clone(), target_format)
+            (
+                document.buffer().clone(),
+                document.address_map.clone(),
+                target_format,
+                document.format_options.clone(),
+            )
         };
         cx.background_executor().spawn(async move {
-            let bytes_to_write = export_document_bytes(buffer.data(), &address_map, format);
+            let bytes_to_write = export_document_bytes(buffer.data(), &address_map, format, &format_options);
             std::fs::write(path, bytes_to_write)?;
             Ok(())
         })
@@ -384,15 +391,15 @@ impl DocumentService {
         &self,
         document: Arc<RwLock<Document>>,
         path: PathBuf,
-        export_fn: fn(&[u8], &AddressMap) -> Vec<u8>,
+        export_fn: fn(&[u8], &AddressMap, &HexFormatOptions) -> Vec<u8>,
         cx: &App,
     ) -> Task<Result<(), DocumentServiceError>> {
-        let (contents, address_map) = {
+        let (contents, address_map, format_options) = {
             let doc = document.read().expect("document read lock");
-            (doc.buffer().data().to_vec(), doc.address_map.clone())
+            (doc.buffer().data().to_vec(), doc.address_map.clone(), doc.format_options.clone())
         };
         cx.background_executor().spawn(async move {
-            let bytes = export_fn(&contents, &address_map);
+            let bytes = export_fn(&contents, &address_map, &format_options);
             std::fs::write(path, bytes)?;
             Ok(())
         })
@@ -500,7 +507,7 @@ mod tests {
         assert_eq!(bin_bytes.len(), 10);
         assert_eq!(bin_bytes, vec![0, 0, 0, 0, 0x11, 0x22, 0, 0, 0x33, 0x44]);
 
-        let mot_string = crate::core::format::export_motorola_srec(doc.buffer().data(), &doc.address_map);
+        let mot_string = crate::core::format::export_motorola_srec(doc.buffer().data(), &doc.address_map, &doc.format_options);
         assert!(mot_string.contains("S1") || mot_string.contains("S2") || mot_string.contains("S3"));
     }
 
@@ -528,7 +535,7 @@ mod tests {
         let b64_path = PathBuf::from("output.b64");
         assert!(crate::core::format::is_base64_extension(&b64_path));
 
-        let b64_string = crate::core::format::export_base64(doc.buffer().data(), &map);
+        let b64_string = crate::core::format::export_base64(doc.buffer().data(), &map, &doc.format_options);
         assert_eq!(b64_string.trim(), "SGVsbG8=");
         let parsed = crate::core::format::parse_base64(&b64_string).expect("parse exported base64");
         assert_eq!(parsed, b"Hello");
@@ -557,10 +564,11 @@ mod tests {
         let contents = b"Test binary data";
         let map = AddressMap::default();
 
-        let raw = export_document_bytes(contents, &map, FileFormat::Binary);
+        let opts = HexFormatOptions::default();
+        let raw = export_document_bytes(contents, &map, FileFormat::Binary, &opts);
         assert_eq!(raw, contents);
 
-        let b64 = export_document_bytes(contents, &map, FileFormat::Base64);
+        let b64 = export_document_bytes(contents, &map, FileFormat::Base64, &opts);
         let b64_str = String::from_utf8(b64).expect("valid utf-8 base64");
         let decoded = crate::core::format::parse_base64(&b64_str).expect("decode base64");
         assert_eq!(decoded, contents);

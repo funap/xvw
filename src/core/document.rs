@@ -3,7 +3,7 @@ use crate::core::bookmark::BookmarkStore;
 use crate::core::buffer::Buffer;
 use crate::core::changes::UnsavedChanges;
 use crate::core::command::{DocumentEdit, EditDelta};
-use crate::core::format::FileFormat;
+use crate::core::format::{FileFormat, HexFormatOptions};
 use crate::core::history::History;
 use crate::core::layout::CustomLayoutRules;
 use crate::core::structure::protobuf::ProtobufParseConfig;
@@ -90,6 +90,7 @@ pub struct Document {
     read_only: bool,
     pub address_map: AddressMap,
     pub format: FileFormat,
+    pub format_options: HexFormatOptions,
     pub metadata: DocumentMetadata,
 }
 
@@ -104,6 +105,7 @@ impl Document {
             read_only: false,
             address_map: AddressMap::default(),
             format: FileFormat::Binary,
+            format_options: HexFormatOptions::default(),
             metadata: DocumentMetadata::default(),
         }
     }
@@ -118,6 +120,12 @@ impl Document {
     /// Sets the file format for this document and returns self.
     pub fn with_format(mut self, format: FileFormat) -> Self {
         self.format = format;
+        self
+    }
+
+    /// Sets the preserved export format options for this document and returns self.
+    pub fn with_format_options(mut self, format_options: HexFormatOptions) -> Self {
+        self.format_options = format_options;
         self
     }
 
