@@ -104,142 +104,98 @@ impl<'a> BookmarkSessionRef<'a> {
     }
 }
 
-/// Mutable session providing scoped modifications to document bookmarks, automatically updating layout cache.
+/// Mutable session providing scoped modifications to document bookmarks.
+///
+/// Mutations bump document/bookmark versions so [`LayoutEngine`] invalidates automatically.
 pub struct BookmarkSessionMut<'a> {
     document: &'a Arc<RwLock<Document>>,
-    layout: &'a LayoutEngine,
 }
 
 impl<'a> BookmarkSessionMut<'a> {
-    pub fn add(&mut self, item: BookmarkItem) -> String {
+    fn mutate_layout<R>(&mut self, f: impl FnOnce(&mut crate::core::bookmark::BookmarkStore, usize) -> R) -> R {
         let mut doc = self.document.write().expect("document write lock");
         let total = doc.buffer.len();
         doc.bump_layout_version();
-        let id = doc.metadata.bookmarks.add(item, total);
-        self.layout.invalidate();
-        id
+        f(&mut doc.metadata.bookmarks, total)
+    }
+
+    fn mutate_meta<R>(&mut self, f: impl FnOnce(&mut crate::core::bookmark::BookmarkStore) -> R) -> R {
+        let mut doc = self.document.write().expect("document write lock");
+        f(&mut doc.metadata.bookmarks)
+    }
+
+    pub fn add(&mut self, item: BookmarkItem) -> String {
+        self.mutate_layout(|bm, total| bm.add(item, total))
     }
 
     pub fn add_custom(&mut self, range: Range<usize>, color: RgbaColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.add_custom(range, color, total);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, total| bm.add_custom(range, color, total));
     }
 
     pub fn update_comment(&mut self, id: &str, comment: impl Into<String>) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.metadata.bookmarks.update_comment(id, comment)
+        self.mutate_meta(|bm| bm.update_comment(id, comment))
     }
 
     pub fn update_color(&mut self, id: &str, color: BookmarkColor) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.metadata.bookmarks.update_color(id, color)
+        self.mutate_meta(|bm| bm.update_color(id, color))
     }
 
     pub fn update_range(&mut self, id: &str, offset: usize, size: usize) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
-        doc.bump_layout_version();
-        let ok = doc.metadata.bookmarks.update_range(id, offset, size, total);
-        self.layout.invalidate();
-        ok
+        self.mutate_layout(|bm, total| bm.update_range(id, offset, size, total))
     }
 
     pub fn remove_by_id(&mut self, id: &str) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        let ok = doc.metadata.bookmarks.remove_by_id(id);
-        self.layout.invalidate();
-        ok
+        self.mutate_layout(|bm, _| bm.remove_by_id(id))
     }
 
     pub fn remove_by_index(&mut self, index: usize) -> Option<BookmarkItem> {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        let item = doc.metadata.bookmarks.remove_by_index(index);
-        self.layout.invalidate();
-        item
+        self.mutate_layout(|bm, _| bm.remove_by_index(index))
     }
 
     pub fn clear_custom(&mut self, range: Range<usize>) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.clear_custom(range);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.clear_custom(range));
     }
 
     pub fn clear_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.clear_all();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.clear_all());
     }
 
     pub fn import_items(&mut self, items: Vec<BookmarkItem>) -> usize {
-        let mut doc = self.document.write().expect("document write lock");
-        let total = doc.buffer.len();
-        doc.bump_layout_version();
-        let count = doc.metadata.bookmarks.import_items(items, total);
-        self.layout.invalidate();
-        count
+        self.mutate_layout(|bm, total| bm.import_items(items, total))
     }
 
     pub fn toggle_color(&mut self, color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.toggle_color(color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.toggle_color(color));
     }
 
     pub fn show_color(&mut self, color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.show_color(color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.show_color(color));
     }
 
     pub fn hide_color(&mut self, color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.hide_color(color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.hide_color(color));
     }
 
     pub fn show_only_color(&mut self, target_color: BookmarkColor) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.show_only_color(target_color);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.show_only_color(target_color));
     }
 
     pub fn show_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.show_all();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.show_all());
     }
 
     pub fn hide_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.hide_all();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.hide_all());
     }
 
     pub fn toggle_item_visibility(&mut self, id: &str) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.toggle_item_visibility(id);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.toggle_item_visibility(id));
     }
 
     pub fn unfold_at(&mut self, offset: usize, folded_regions: &std::collections::BTreeMap<usize, usize>) -> bool {
         let mut doc = self.document.write().expect("document write lock");
         if doc.metadata.bookmarks.unfold_at(offset, folded_regions) {
             doc.bump_layout_version();
-            self.layout.invalidate();
             true
         } else {
             false
@@ -247,17 +203,11 @@ impl<'a> BookmarkSessionMut<'a> {
     }
 
     pub fn toggle_hide_unbookmarked(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.toggle_hide_unbookmarked();
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.toggle_hide_unbookmarked());
     }
 
     pub fn set_hide_unbookmarked(&mut self, hide: bool) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.bookmarks.set_hide_unbookmarked(hide);
-        self.layout.invalidate();
+        self.mutate_layout(|bm, _| bm.set_hide_unbookmarked(hide));
     }
 }
 
@@ -296,10 +246,11 @@ impl<'a> CustomLayoutSessionRef<'a> {
     }
 }
 
-/// Mutable session providing scoped modifications to custom layout rules, automatically updating layout cache.
+/// Mutable session providing scoped modifications to custom layout rules.
+///
+/// Mutations bump `DocumentMetadata::layout_version` so [`LayoutEngine`] invalidates automatically.
 pub struct CustomLayoutSessionMut<'a> {
     document: &'a Arc<RwLock<Document>>,
-    layout: &'a LayoutEngine,
     line_starts: LineMap,
     total_size: usize,
     cursor_offset: usize,
@@ -307,22 +258,30 @@ pub struct CustomLayoutSessionMut<'a> {
 }
 
 impl<'a> CustomLayoutSessionMut<'a> {
-    pub fn add_break(&mut self, offset: usize) {
+    fn mutate(&self, f: impl FnOnce(&mut crate::core::layout::CustomLayoutRules)) {
         let mut doc = self.document.write().expect("document write lock");
         doc.bump_layout_version();
-        doc.metadata.custom_layout.add_break(offset, &self.line_starts, self.total_size);
-        self.layout.invalidate();
+        f(&mut doc.metadata.custom_layout);
     }
 
-    pub fn remove_break(&mut self, offset: usize) -> bool {
+    fn mutate_if(&self, f: impl FnOnce(&mut crate::core::layout::CustomLayoutRules) -> bool) -> bool {
         let mut doc = self.document.write().expect("document write lock");
-        if doc.metadata.custom_layout.remove_break(offset) {
+        if f(&mut doc.metadata.custom_layout) {
             doc.bump_layout_version();
-            self.layout.invalidate();
             true
         } else {
             false
         }
+    }
+
+    pub fn add_break(&mut self, offset: usize) {
+        let line_starts = &self.line_starts;
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.add_break(offset, line_starts, total_size));
+    }
+
+    pub fn remove_break(&mut self, offset: usize) -> bool {
+        self.mutate_if(|rules| rules.remove_break(offset))
     }
 
     pub fn remove_breaks_in_range(&mut self, range: Range<usize>) -> usize {
@@ -330,34 +289,23 @@ impl<'a> CustomLayoutSessionMut<'a> {
         let removed = doc.metadata.custom_layout.remove_breaks_in_range(range);
         if removed > 0 {
             doc.bump_layout_version();
-            self.layout.invalidate();
         }
         removed
     }
 
     pub fn toggle_break(&mut self, offset: usize) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.toggle_break(offset, &self.line_starts, self.total_size);
-        self.layout.invalidate();
+        let line_starts = &self.line_starts;
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.toggle_break(offset, line_starts, total_size));
     }
 
     pub fn add_empty_line(&mut self, offset: usize) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.add_empty_line(offset, self.total_size);
-        self.layout.invalidate();
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.add_empty_line(offset, total_size));
     }
 
     pub fn remove_empty_line(&mut self, offset: usize) -> bool {
-        let mut doc = self.document.write().expect("document write lock");
-        if doc.metadata.custom_layout.remove_empty_line(offset) {
-            doc.bump_layout_version();
-            self.layout.invalidate();
-            true
-        } else {
-            false
-        }
+        self.mutate_if(|rules| rules.remove_empty_line(offset))
     }
 
     pub fn join_line(&mut self) {
@@ -365,42 +313,32 @@ impl<'a> CustomLayoutSessionMut<'a> {
             self.join_range(range);
             return;
         }
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.join_line(&self.line_starts, self.cursor_offset);
-        self.layout.invalidate();
+        let line_starts = &self.line_starts;
+        let cursor_offset = self.cursor_offset;
+        self.mutate(|rules| rules.join_line(line_starts, cursor_offset));
     }
 
     pub fn join_range(&mut self, range: Range<usize>) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.join_range(range, &self.line_starts, self.total_size);
-        self.layout.invalidate();
+        let line_starts = &self.line_starts;
+        let total_size = self.total_size;
+        self.mutate(|rules| rules.join_range(range, line_starts, total_size));
     }
 
     pub fn clear_breaks(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.clear_breaks();
-        self.layout.invalidate();
+        self.mutate(|rules| rules.clear_breaks());
     }
 
     pub fn clear_all(&mut self) {
-        let mut doc = self.document.write().expect("document write lock");
-        doc.bump_layout_version();
-        doc.metadata.custom_layout.clear_all();
-        self.layout.invalidate();
+        self.mutate(|rules| rules.clear_all());
     }
 }
 
 impl Editor {
     pub fn new(document: Arc<RwLock<Document>>) -> Self {
-        let cached_layout_version = document.read().expect("document read lock").layout_version();
-
         Self {
             document,
             cursor: CursorModel::default(),
-            layout: LayoutEngine::new(cached_layout_version),
+            layout: LayoutEngine::new(),
             options: ViewOptions::default(),
             search_state: SearchState::default(),
             find_state: SearchState::default(),
@@ -427,12 +365,9 @@ impl Editor {
         }
     }
 
-    /// Mutable session for bookmark mutations, automatically updating layout cache.
+    /// Mutable session for bookmark mutations.
     pub fn bookmarks_mut(&mut self) -> BookmarkSessionMut<'_> {
-        BookmarkSessionMut {
-            document: &self.document,
-            layout: &self.layout,
-        }
+        BookmarkSessionMut { document: &self.document }
     }
 
     /// Read-only session for querying custom breaks, joins, and empty lines.
@@ -442,7 +377,7 @@ impl Editor {
         }
     }
 
-    /// Mutable session for custom layout mutations, automatically updating layout cache.
+    /// Mutable session for custom layout mutations.
     pub fn custom_layout_mut(&mut self) -> CustomLayoutSessionMut<'_> {
         let line_starts = self.line_starts();
         let total_size = self.total_size();
@@ -450,7 +385,6 @@ impl Editor {
         let selection_range = self.selection_range();
         CustomLayoutSessionMut {
             document: &self.document,
-            layout: &self.layout,
             line_starts,
             total_size,
             cursor_offset,
@@ -888,11 +822,17 @@ impl Editor {
 
     pub fn line_starts(&self) -> LineMap {
         let doc = self.document.read().expect("document read lock");
-        self.layout.line_starts_with_patterns(
-            &doc,
+        self.line_starts_for_doc(&doc)
+    }
+
+    /// Computes or retrieves the cached line map for an already-locked [`Document`].
+    pub fn line_starts_for_doc(&self, doc: &Document) -> LineMap {
+        self.layout.line_starts_with_versions(
+            doc,
             self.structure.show_inline_structure_view,
             self.structure.is_parse_in_progress(),
             &self.structure.collapsed_struct_ids,
+            Some(self.structure.layout_version()),
             self.pattern_state.breaks(),
             self.pattern_state.layout_version(),
         )
@@ -900,12 +840,7 @@ impl Editor {
 
     pub fn has_custom_layout(&self) -> bool {
         let doc = self.document.read().expect("document read lock");
-        LayoutEngine::has_custom_layout_with_patterns(
-            &doc,
-            self.structure.show_inline_structure_view,
-            self.structure.is_parse_in_progress(),
-            self.pattern_state.has_breaks(),
-        )
+        self.has_custom_layout_doc(&doc)
     }
 
     pub fn has_custom_layout_doc(&self, doc: &Document) -> bool {
@@ -917,31 +852,20 @@ impl Editor {
         )
     }
 
-    /// Applies an asynchronous pattern break scan result and invalidates cached layout if changed.
+    /// Applies an asynchronous pattern break scan result.
+    /// Cache invalidation happens automatically via `pattern_state.layout_version()`.
     pub fn apply_pattern_break_scan(&mut self, generation: u64, breaks: Vec<usize>, truncated: bool) -> bool {
-        let changed = self.pattern_state.apply_scan_result(generation, breaks, truncated);
-        if changed {
-            self.layout.invalidate();
-        }
-        changed
+        self.pattern_state.apply_scan_result(generation, breaks, truncated)
     }
 
-    /// Directly replaces active pattern breaks and invalidates cached layout if changed.
+    /// Directly replaces active pattern breaks.
     pub fn set_pattern_breaks(&mut self, breaks: Vec<usize>, truncated: bool) -> bool {
-        let changed = self.pattern_state.set_breaks(breaks, truncated);
-        if changed {
-            self.layout.invalidate();
-        }
-        changed
+        self.pattern_state.set_breaks(breaks, truncated)
     }
 
-    /// Clears dynamic pattern breaks and invalidates cached layout if breaks were previously active.
+    /// Clears dynamic pattern breaks.
     pub fn clear_pattern_breaks(&mut self) -> bool {
-        let changed = self.pattern_state.clear_breaks();
-        if changed {
-            self.layout.invalidate();
-        }
-        changed
+        self.pattern_state.clear_breaks()
     }
     pub fn parse_result(&self) -> Option<Arc<ParseResult>> {
         self.document.read().expect("document read lock").metadata.parse_result.clone()
@@ -1233,6 +1157,14 @@ impl Editor {
         }
     }
 
+    fn jump_to_search_offset(&mut self, offset: usize) -> usize {
+        let origin = self.cursor.offset;
+        self.auto_unfold_if_needed(offset);
+        self.set_cursor_offset_exact(offset);
+        self.nav_history.record_jump(origin, self.cursor.offset);
+        self.cursor.offset
+    }
+
     /// Finds and navigates to the next occurrence starting after the current cursor offset,
     /// wrapping around if necessary. Updates cursor offset and returns the match offset.
     pub fn find_and_navigate_next(&mut self) -> Option<usize> {
@@ -1244,11 +1176,7 @@ impl Editor {
             let from_offset = self.cursor.offset.saturating_add(1);
             crate::core::search::find_next_range_segmented(data, &compiled, from_offset, &segments)?.0.start
         };
-        let origin = self.cursor.offset;
-        self.auto_unfold_if_needed(next_offset);
-        self.cursor.offset = next_offset;
-        self.nav_history.record_jump(origin, next_offset);
-        Some(next_offset)
+        Some(self.jump_to_search_offset(next_offset))
     }
 
     /// Finds and navigates to the previous occurrence starting before the current cursor offset,
@@ -1263,20 +1191,12 @@ impl Editor {
                 .0
                 .start
         };
-        let origin = self.cursor.offset;
-        self.auto_unfold_if_needed(prev_offset);
-        self.cursor.offset = prev_offset;
-        self.nav_history.record_jump(origin, prev_offset);
-        Some(prev_offset)
+        Some(self.jump_to_search_offset(prev_offset))
     }
 
     pub fn next_search_result(&mut self) -> Option<usize> {
         if let Some(offset) = self.search_state.next_result_offset() {
-            let origin = self.cursor.offset;
-            self.auto_unfold_if_needed(offset);
-            self.cursor.offset = offset;
-            self.nav_history.record_jump(origin, offset);
-            Some(offset)
+            Some(self.jump_to_search_offset(offset))
         } else {
             self.find_and_navigate_next()
         }
@@ -1323,7 +1243,6 @@ impl Editor {
             && parse_res.unfold_collapsed_at(target_offset, Arc::make_mut(&mut self.structure.collapsed_struct_ids))
         {
             self.structure.bump_layout_version();
-            self.layout.invalidate();
             unfolded = true;
         }
         unfolded
@@ -1371,12 +1290,10 @@ impl Editor {
 
     pub fn toggle_struct_collapsed(&mut self, struct_id: &str) {
         self.structure.toggle_collapsed(struct_id);
-        self.layout.invalidate();
     }
 
     pub fn toggle_inline_structure_view(&mut self) {
         self.structure.toggle_inline_view();
-        self.layout.invalidate();
     }
 
     pub fn custom_layout_count(&self) -> usize {
@@ -1385,11 +1302,7 @@ impl Editor {
 
     pub fn prev_search_result(&mut self) -> Option<usize> {
         if let Some(offset) = self.search_state.prev_result_offset() {
-            let origin = self.cursor.offset;
-            self.auto_unfold_if_needed(offset);
-            self.cursor.offset = offset;
-            self.nav_history.record_jump(origin, offset);
-            Some(offset)
+            Some(self.jump_to_search_offset(offset))
         } else {
             self.find_and_navigate_prev()
         }
@@ -1517,12 +1430,7 @@ impl Editor {
     }
 
     pub fn set_parse_result(&mut self, result: ParseResult) {
-        self.structure.progress_offset = result.total_parsed_bytes;
-        if self.structure.is_finalizing() {
-            self.structure.set_idle();
-        }
-        self.replace_parse_result_arc(Arc::new(result));
-        self.layout.invalidate();
+        self.set_parse_result_arc(Arc::new(result));
     }
 
     /// Starts a new partial structure result that can receive parse batches.
@@ -1531,7 +1439,6 @@ impl Editor {
         if self.structure.is_finalizing() {
             self.structure.set_idle();
         }
-        self.layout.invalidate();
     }
 
     /// Appends a batch of parsed root fields without cloning earlier batches.
@@ -1562,7 +1469,6 @@ impl Editor {
             self.structure.set_idle();
         }
         self.replace_parse_result_arc(result);
-        self.layout.invalidate();
     }
 
     pub fn update_parse_progress(&mut self, offset: usize, total_size: usize, intermediate_result: Option<ParseResult>) {
@@ -1570,7 +1476,6 @@ impl Editor {
         self.structure.total_size = total_size;
         if let Some(res) = intermediate_result {
             self.replace_parse_result_arc(Arc::new(res));
-            self.layout.invalidate();
         }
     }
 

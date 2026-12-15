@@ -1351,14 +1351,7 @@ impl HexView {
         let doc = editor.document.read().expect("document read lock");
         let total_size = doc.buffer.len();
         let layout_version = doc.layout_version();
-        let line_starts = editor.layout.line_starts_with_patterns(
-            &doc,
-            editor.structure.show_inline_structure_view,
-            editor.structure.is_parse_in_progress(),
-            &editor.structure.collapsed_struct_ids,
-            editor.pattern_state.breaks(),
-            editor.pattern_state.layout_version(),
-        );
+        let line_starts = editor.line_starts_for_doc(&doc);
         let clamped_top = self.scroll.scroll_offset.min(line_starts.len().saturating_sub(1));
         let (start_byte, end_byte) = Self::byte_range_for_rows(&line_starts, total_size, clamped_top, self.viewport_visible_rows());
         (start_byte, end_byte, total_size, layout_version)
