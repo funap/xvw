@@ -1,9 +1,9 @@
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
-use crate::core::language::Language;
 use crate::core::search::{SearchMode, SearchParseError, TextSearchFlags, compile_search};
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState};

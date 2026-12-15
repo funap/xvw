@@ -14,11 +14,11 @@ pub use self::cache::{CachedImage, VisualMapCacheKey};
 use self::element::VisualMapElement;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
-use crate::core::language::Language;
 use crate::core::visual_map::geometry::VisualMapGeometry;
 #[allow(unused_imports)]
 pub use crate::core::visual_map::{HoveredPixel, VisualMapByteCategory};
 use crate::core::visual_map::{VisualMapColorMode as ColorMode, decode_hovered_pixel};
+use crate::settings::language::Language;
 use crate::ui::components::scrollbar::{SCROLLBAR_WIDTH, calculate_scrollbar_geometry};
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};

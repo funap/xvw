@@ -1,8 +1,8 @@
-use crate::core::appearance::Appearance;
 use crate::core::bookmark::{BookmarkColor, BookmarkItem};
 use crate::core::editor::Editor;
 use crate::core::format::{HexCase, format_size_friendly};
-use crate::core::language::Language;
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::color::BookmarkColorExt;
 use crate::ui::i18n::labels::bookmark_color_name;
 use crate::ui::icon::IconName;

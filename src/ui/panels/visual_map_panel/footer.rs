@@ -1,11 +1,11 @@
 //! Status footer rendering for hovered pixel details, address offsets, and buffer stats.
 
 use super::legend::VisualMapByteCategoryExt;
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::entropy::EntropyLevel;
 use crate::core::format::HexCase;
 use crate::core::visual_map::{CgaColor, HoveredPixel, VisualMapByteCategory, VisualMapColorMode as ColorMode};
+use crate::settings::appearance::Appearance;
 use crate::ui::i18n::labels::{cga_color_label, entropy_level_label, visual_map_byte_category_label, visual_map_color_mode_label};
 use gpui_kit::component::{StyledExt, h_flex};
 use gpui_kit::prelude::*;

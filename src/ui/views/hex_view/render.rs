@@ -1528,9 +1528,9 @@ impl Render for HexView {
                         });
 
                         let show_unsaved_change_markers = cx
-                            .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                            .try_global::<crate::settings::ShowUnsavedChangeMarkers>()
                             .map(|s| s.0)
-                            .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
+                            .unwrap_or(crate::settings::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
 
                         for (k, row_idx) in (top_row..end_row).enumerate() {
                             let row_y = bounds.top() + px((k + top_overscroll_rows) as f32 * row_height);

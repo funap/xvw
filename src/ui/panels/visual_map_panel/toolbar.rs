@@ -1,8 +1,8 @@
 //! Toolbar controls and configuration sections for the visual map panel.
 
 use super::VisualMapPanel;
-use crate::core::appearance::Appearance;
 use crate::core::visual_map::VisualMapColorMode as ColorMode;
+use crate::settings::appearance::Appearance;
 use crate::ui::i18n::labels::visual_map_color_mode_label;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};

@@ -1,8 +1,11 @@
-use crate::core::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
+pub mod appearance;
+pub mod language;
+
+use self::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use self::language::Language;
 use crate::core::diff_export::DiffHtmlExportSettings;
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
-use crate::core::language::Language;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOrder, DisplayRadix, HexCase};
 use crate::core::recent_history::{FileHistory, RecentFileEntry};
@@ -15,12 +18,40 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const DEFAULT_LIGHT_THEME: &str = "Default Light";
 pub const DEFAULT_DARK_THEME: &str = "Default Dark";
+
+/// Default visibility setting for git-diff-style unsaved change markers.
+pub const DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS: bool = true;
+
+/// Global toggle controlling whether unsaved change markers are painted in the hex view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShowUnsavedChangeMarkers(pub bool);
+
+impl Default for ShowUnsavedChangeMarkers {
+    fn default() -> Self {
+        Self(DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS)
+    }
+}
+
+impl Deref for ShowUnsavedChangeMarkers {
+    type Target = bool;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<bool> for ShowUnsavedChangeMarkers {
+    fn from(value: bool) -> Self {
+        Self(value)
+    }
+}
 
 const APPLICATION_CONFIG_DIRECTORY: &str = "xvw";
 const SETTINGS_FILE_NAME: &str = "settings.toml";
@@ -100,7 +131,7 @@ where
 }
 
 fn default_show_unsaved_change_markers() -> bool {
-    crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS
+    DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS
 }
 
 fn deserialize_show_unsaved_change_markers<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -108,7 +139,7 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = toml::Value::deserialize(deserializer)?;
-    Ok(bool::deserialize(value).unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS))
+    Ok(bool::deserialize(value).unwrap_or(DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS))
 }
 
 fn default_light_theme() -> String {
@@ -330,7 +361,7 @@ impl Default for Settings {
             structure_yaml_include_offsets: true,
             hex_case: HexCase::default(),
             overwrite_delete_behavior: OverwriteDeleteBehavior::default(),
-            show_unsaved_change_markers: crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS,
+            show_unsaved_change_markers: DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS,
             recent_definition_paths: Vec::new(),
             recent_file_paths: Vec::new(),
             recent_files: Vec::new(),
@@ -402,9 +433,9 @@ impl Settings {
             hex_case: cx.try_global::<HexCase>().copied().unwrap_or_default(),
             overwrite_delete_behavior: cx.try_global::<OverwriteDeleteBehavior>().copied().unwrap_or_default(),
             show_unsaved_change_markers: cx
-                .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                .try_global::<ShowUnsavedChangeMarkers>()
                 .map(|s| s.0)
-                .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
+                .unwrap_or(DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS),
             recent_definition_paths: recent_history.definitions.paths().to_vec(),
             recent_file_paths: recent_history.files.paths(),
             recent_files: recent_history.files.entries().to_vec(),
@@ -1064,7 +1095,7 @@ panel_width = "wide"
         assert_eq!(settings.bytes_per_row, DEFAULT_BYTES_PER_ROW);
         assert_eq!(settings.structure_yaml_sha_threshold, DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD);
         assert_eq!(settings.structure_yaml_include_offsets, DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS);
-        assert_eq!(settings.show_unsaved_change_markers, crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
+        assert_eq!(settings.show_unsaved_change_markers, DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
         assert_eq!(settings.scratchpad.split_ratio, DEFAULT_SPLIT_RATIO);
         assert_eq!(settings.scratchpad.panel_width, DEFAULT_SCRATCHPAD_PANEL_WIDTH);
     }

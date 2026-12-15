@@ -6,7 +6,6 @@ mod tests;
 
 use crate::core::editor::Editor;
 use crate::core::format::format_size_friendly;
-use crate::core::language::Language;
 use crate::core::radix::{DisplayRadix, HexCase};
 use crate::core::structure::protobuf::decoder::ProtobufParseConfig;
 use crate::core::structure::protobuf::schema::ProtoSchema;
@@ -15,6 +14,7 @@ use crate::core::structure::{
     ParseResult, ParsedField, StructureYamlIncludeOffsets, StructureYamlShaThreshold, YamlExportOptions, format_parse_result_as_text,
     format_parse_result_as_yaml_with_options,
 };
+use crate::settings::language::Language;
 use crate::ui::icon::IconName;
 use gpui_kit::component::input::{self, Input, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;

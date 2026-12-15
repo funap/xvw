@@ -10,8 +10,8 @@ pub mod panels;
 pub mod views;
 pub mod workspace;
 
-impl gpui_kit::Global for crate::core::appearance::Appearance {}
-impl gpui_kit::Global for crate::core::language::Language {}
+impl gpui_kit::Global for crate::settings::appearance::Appearance {}
+impl gpui_kit::Global for crate::settings::language::Language {}
 impl gpui_kit::Global for crate::core::layout::BytesPerRow {}
 impl gpui_kit::Global for crate::core::encoding::Encoding {}
 impl gpui_kit::Global for crate::core::radix::DisplayRadix {}
@@ -23,7 +23,7 @@ impl gpui_kit::Global for crate::core::radix::ByteCategoryColors {}
 impl gpui_kit::Global for crate::core::structure::StructureYamlShaThreshold {}
 impl gpui_kit::Global for crate::core::structure::StructureYamlIncludeOffsets {}
 impl gpui_kit::Global for crate::core::editor::OverwriteDeleteBehavior {}
-impl gpui_kit::Global for crate::core::changes::ShowUnsavedChangeMarkers {}
+impl gpui_kit::Global for crate::settings::ShowUnsavedChangeMarkers {}
 impl gpui_kit::Global for crate::core::diff_export::DiffHtmlExportSettings {}
 
 /// Initializes all UI panels, dialogs, views, and menus.

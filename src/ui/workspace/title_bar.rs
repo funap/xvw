@@ -248,7 +248,7 @@ impl AppMenuBar {
                 .enumerate()
                 .map(|(ix, menu_def)| AppMenu::new(ix, menu_def.name.clone(), workspace.clone(), menu_bar.clone(), window, cx))
                 .collect();
-            let _language_subscription = cx.observe_global::<crate::core::language::Language>(|this: &mut Self, cx| {
+            let _language_subscription = cx.observe_global::<crate::settings::language::Language>(|this: &mut Self, cx| {
                 let updated_menus = crate::ui::menus::application_menus();
                 for (menu_entity, menu_def) in this.menus.iter().zip(updated_menus.iter()) {
                     let name = menu_def.name.clone();

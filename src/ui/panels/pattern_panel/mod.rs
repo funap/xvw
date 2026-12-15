@@ -12,14 +12,14 @@ use self::model::{
     pattern_line_break_badge, pattern_line_break_label, pattern_mode_badge, pattern_mode_label, pattern_rule_matches_filter, validate_pattern_query,
 };
 use crate::app_state::AppState;
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
-use crate::core::language::Language;
 use crate::core::pattern::{
     MAX_PATTERN_LINE_BREAKS, PatternCollection, PatternColor, PatternGroup, PatternLineBreak, PatternMode, PatternRule, generate_rule_id,
 };
 use crate::service::PatternRegistry;
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::i18n::errors::format_search_parse_error;
 use crate::ui::icon::IconName;
 use crate::ui::notification;

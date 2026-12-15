@@ -1,11 +1,11 @@
 use crate::actions::*;
 use crate::app_state::InsertModeState;
-use crate::core::appearance::Appearance;
 use crate::core::changes::{ChangeKind, CursorChangeHint, UnsavedChangeSummary};
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::{HexCase, classify_text_repr, decode_uint_value_with_case, format_binary_repr, format_size_friendly};
 use crate::core::radix::{ByteGroupSize, DisplayRadix};
+use crate::settings::appearance::Appearance;
 use crate::ui::i18n::errors::format_text_repr;
 use crate::ui::icon::IconName;
 use crate::ui::views::diff_view::DiffView;
@@ -136,10 +136,10 @@ impl StatusBar {
         let _hex_case_subscription = cx.observe_global::<HexCase>(|_, cx| {
             cx.notify();
         });
-        let _unsaved_markers_subscription = cx.observe_global::<crate::core::changes::ShowUnsavedChangeMarkers>(|_, cx| {
+        let _unsaved_markers_subscription = cx.observe_global::<crate::settings::ShowUnsavedChangeMarkers>(|_, cx| {
             cx.notify();
         });
-        let _language_subscription = cx.observe_global::<crate::core::language::Language>(|_, cx| {
+        let _language_subscription = cx.observe_global::<crate::settings::language::Language>(|_, cx| {
             cx.notify();
         });
         Self {
@@ -496,9 +496,9 @@ impl Render for StatusBar {
                     })
                     .context_menu(move |menu, _window, cx| {
                         let show_markers = cx
-                            .try_global::<crate::core::changes::ShowUnsavedChangeMarkers>()
+                            .try_global::<crate::settings::ShowUnsavedChangeMarkers>()
                             .map(|s| s.0)
-                            .unwrap_or(crate::core::changes::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
+                            .unwrap_or(crate::settings::DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS);
                         menu.menu_with_icon(
                             rust_i18n::t!("menu.go.next_unsaved_change").into_owned(),
                             IconName::ChevronDown,

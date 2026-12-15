@@ -1,34 +1,5 @@
 #![allow(dead_code)]
 
-use std::ops::Deref;
-
-/// Default visibility setting for git-diff-style unsaved change markers.
-pub const DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS: bool = true;
-
-/// Global toggle controlling whether unsaved change markers are painted in the hex view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShowUnsavedChangeMarkers(pub bool);
-
-impl Default for ShowUnsavedChangeMarkers {
-    fn default() -> Self {
-        Self(DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS)
-    }
-}
-
-impl Deref for ShowUnsavedChangeMarkers {
-    type Target = bool;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl From<bool> for ShowUnsavedChangeMarkers {
-    fn from(value: bool) -> Self {
-        Self(value)
-    }
-}
-
 /// Classification of an unsaved change relative to the last-saved document buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChangeKind {

@@ -304,11 +304,11 @@ impl HexView {
             cx.notify();
         });
 
-        let _show_unsaved_change_markers_subscription = cx.observe_global::<crate::core::changes::ShowUnsavedChangeMarkers>(|_, cx| {
+        let _show_unsaved_change_markers_subscription = cx.observe_global::<crate::settings::ShowUnsavedChangeMarkers>(|_, cx| {
             cx.notify();
         });
 
-        let _language_subscription = cx.observe_global::<crate::core::language::Language>(|this, cx| {
+        let _language_subscription = cx.observe_global::<crate::settings::language::Language>(|this, cx| {
             this.row_cache.borrow_mut().clear();
             this.clear_desc_content_width_cache();
             cx.notify();

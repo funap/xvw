@@ -17,19 +17,19 @@ use crate::actions::{
     SearchNext, SearchPrev, SelectAll, SwapDiffFiles, ToggleEditColumn, ToggleGoToAddress, ToggleReplace, ToggleSearch, ToggleSyncScroll, Undo,
 };
 use crate::app_state::{AppState, InsertModeState};
-use crate::core::appearance::Appearance;
 use crate::core::diff::{DiffChunk, DiffResult};
 use crate::core::diff_export::{DiffHtmlDisplayConfig, DiffHtmlExportConfig, DiffHtmlExportSettings, current_utc_timestamp, resolve_effective_display};
 use crate::core::document::Document;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::{HexCase, format_size_friendly};
-use crate::core::language::Language;
 use crate::core::radix::{ByteGroupSize, ByteOrder, DisplayRadix};
 use crate::core::search::{SearchMode, TextSearchFlags, compile_search, parse_replacement_bytes};
 use crate::service::DocumentService;
 use crate::service::diff_service::{DiffExportRequest, DiffExportSideSnapshot};
 use crate::service::search_service::LimitedSearchQuery;
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::dialogs::diff_html_export_modal::DiffHtmlExportDialogContext;
 use crate::ui::i18n::labels::encoding_category_label;
 use crate::ui::icon::IconName;

@@ -163,7 +163,7 @@ fn test_strip_category_prefix_multibyte_utf8_localized_matches() {
 
 #[test]
 fn test_japanese_locale_matches_both_japanese_and_english_queries() {
-    use crate::core::language::LOCALE_JA;
+    use crate::settings::language::LOCALE_JA;
 
     let commands = crate::ui::menus::application_palette_commands_for_locale_with_scratches(LOCALE_JA, &[]);
     let state = MenuEditorState {
@@ -203,7 +203,7 @@ fn test_japanese_locale_matches_both_japanese_and_english_queries() {
 
 #[test]
 fn test_all_non_english_locales_support_english_and_native_search() {
-    use crate::core::language::{LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
+    use crate::settings::language::{LOCALE_ES, LOCALE_FR, LOCALE_IT, LOCALE_JA, LOCALE_PT_BR, LOCALE_ZH_CN};
 
     let state = MenuEditorState {
         has_doc: true,
@@ -243,7 +243,7 @@ fn test_all_non_english_locales_support_english_and_native_search() {
 
 #[test]
 fn test_english_locale_omits_redundant_english_aliases() {
-    use crate::core::language::LOCALE_EN;
+    use crate::settings::language::LOCALE_EN;
 
     let commands = crate::ui::menus::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
     let state = MenuEditorState::default();
@@ -261,7 +261,7 @@ fn test_english_locale_omits_redundant_english_aliases() {
 
 #[test]
 fn test_dual_match_highlights_both_localized_and_english_titles() {
-    use crate::core::language::LOCALE_JA;
+    use crate::settings::language::LOCALE_JA;
 
     let commands = crate::ui::menus::application_palette_commands_for_locale_with_scratches(LOCALE_JA, &[]);
     let state = MenuEditorState {

@@ -21,12 +21,12 @@ use crate::actions::{
     ToggleBookmarkYellow, ToggleEditColumn, ToggleGoToAddress, ToggleHideUnbookmarked, ToggleReplace, ToggleSearch, Undo, UnfoldBookmarkAtCursor,
 };
 use crate::app_state::{AppState, InsertModeState};
-use crate::core::appearance::Appearance;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
 use crate::core::search::{SearchMode, TextSearchFlags, compile_search, parse_replacement_bytes};
 use crate::service::DocumentService;
 use crate::service::search_service::LimitedSearchQuery;
+use crate::settings::appearance::Appearance;
 use crate::ui::icon::IconName;
 use crate::ui::views::hex_view::{self, HexView};
 #[cfg(not(test))]

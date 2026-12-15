@@ -3,11 +3,11 @@ mod model;
 #[cfg(test)]
 mod tests;
 
-use crate::core::appearance::Appearance;
 use crate::core::checksum::{ChecksumAlgorithm, ChecksumCategory, ChecksumCompareStatus, ChecksumResults};
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
-use crate::core::language::Language;
+use crate::settings::appearance::Appearance;
+use crate::settings::language::Language;
 use crate::ui::i18n::labels::checksum_category_label;
 use crate::ui::icon::IconName;
 use gpui_kit::component::clipboard::Clipboard;
