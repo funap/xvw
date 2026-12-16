@@ -243,6 +243,7 @@ errors:
     yaml_parse: "無効なブックマーク YAML: %{detail}"
     yaml_serialize: "ブックマークのシリアライズに失敗しました: %{detail}"
   document:
+    is_directory: "'%{path}' はディレクトリです（ファイルを指定してください）"
     read_only: "ドキュメントは読み取り専用です"
     base64_parse: "Base64 ファイルの解析に失敗しました: %{detail}"
     hex_import_parse: "Intel HEX / S-Record ファイルの解析に失敗しました: %{detail}"

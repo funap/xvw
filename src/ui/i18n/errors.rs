@@ -438,6 +438,9 @@ pub fn format_bookmark_service_error(err: &crate::service::bookmark_service::Boo
 pub fn format_document_service_error(err: &crate::service::document_service::DocumentServiceError) -> String {
     match err {
         crate::service::document_service::DocumentServiceError::Io(io) => io.to_string(),
+        crate::service::document_service::DocumentServiceError::IsDirectory { path } => {
+            t!("errors.document.is_directory", path = path.display().to_string()).into_owned()
+        }
         crate::service::document_service::DocumentServiceError::ReadOnly => t!("errors.document.read_only").into_owned(),
         crate::service::document_service::DocumentServiceError::Base64Parse(e) => {
             t!("errors.document.base64_parse", detail = format_base64_import_error(e)).into_owned()

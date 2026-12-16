@@ -59,6 +59,7 @@ impl From<crate::core::format::HexFormat> for OpenedDocumentFormat {
 #[derive(Debug)]
 pub enum DocumentServiceError {
     Io(std::io::Error),
+    IsDirectory { path: PathBuf },
     ReadOnly,
     Base64Parse(crate::core::format::Base64ImportError),
     HexImportParse(crate::core::format::HexImportError),
@@ -77,7 +78,7 @@ impl std::error::Error for DocumentServiceError {
             Self::Io(err) => Some(err),
             Self::Base64Parse(err) => Some(err),
             Self::HexImportParse(err) => Some(err),
-            Self::ReadOnly | Self::TaskJoin(_) => None,
+            Self::IsDirectory { .. } | Self::ReadOnly | Self::TaskJoin(_) => None,
         }
     }
 }
@@ -305,6 +306,9 @@ impl DocumentService {
 
         let (doc, detected_format, format, address_gaps_count) = if is_import {
             tokio::task::spawn_blocking(move || -> Result<(Document, FileFormat, OpenedDocumentFormat, usize), DocumentServiceError> {
+                if std::fs::metadata(&path_clone)?.is_dir() {
+                    return Err(DocumentServiceError::IsDirectory { path: path_clone });
+                }
                 let content = std::fs::read_to_string(&path_clone)?;
                 if format_hint == Some(FileFormat::Base64) {
                     let data = crate::core::format::parse_base64(&content).map_err(DocumentServiceError::Base64Parse)?;
@@ -337,8 +341,15 @@ impl DocumentService {
             .await??
         } else {
             tokio::task::spawn_blocking(move || -> Result<(Document, FileFormat, OpenedDocumentFormat, usize), DocumentServiceError> {
+                if std::fs::metadata(&path_clone)?.is_dir() {
+                    return Err(DocumentServiceError::IsDirectory { path: path_clone });
+                }
                 let file = std::fs::File::open(&path_clone)?;
-                let buffer = if file.metadata()?.len() == 0 {
+                let metadata = file.metadata()?;
+                if metadata.is_dir() {
+                    return Err(DocumentServiceError::IsDirectory { path: path_clone });
+                }
+                let buffer = if metadata.len() == 0 {
                     Buffer::empty()
                 } else {
                     // SAFETY: Memory mapping the opened file is safe as long as the file is not
@@ -1097,5 +1108,27 @@ mod tests {
         assert!(evicted.as_ref().is_some_and(|d| Arc::ptr_eq(d, &doc)));
         assert!(!registry.documents.contains_key(&path));
         assert!(!registry.editors.contains_key(&path));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_or_import_file_rejects_directory_path_with_is_directory_error() {
+        let dir = TempDirGuard::new("open-dir");
+        let service = DocumentService::new();
+
+        let binary_err = service.open_file(dir.0.clone()).await.err().expect("opening a directory as binary must fail");
+        assert!(
+            matches!(binary_err, DocumentServiceError::IsDirectory { .. }),
+            "expected IsDirectory error for binary open, got {binary_err:?}"
+        );
+
+        let import_err = service
+            .open_or_import_file(dir.0.clone(), Some(FileFormat::IntelHex))
+            .await
+            .err()
+            .expect("importing a directory must fail");
+        assert!(
+            matches!(import_err, DocumentServiceError::IsDirectory { .. }),
+            "expected IsDirectory error for import open, got {import_err:?}"
+        );
     }
 }

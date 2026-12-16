@@ -243,6 +243,7 @@ errors:
     yaml_parse: "无效的书签 YAML：%{detail}"
     yaml_serialize: "序列化书签失败：%{detail}"
   document:
+    is_directory: "'%{path}' 是目录，需要文件"
     read_only: "文档为只读模式"
     base64_parse: "解析 Base64 文件失败：%{detail}"
     hex_import_parse: "解析 Intel HEX / S-Record 文件失败：%{detail}"
