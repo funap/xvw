@@ -6,6 +6,7 @@ use crate::core::format::{FileFormat, HexFormatOptions};
 use gpui_kit::{App, Entity, EntityId, Task, WeakEntity};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Determines the target file format for saving, preferring file extensions if applicable.
@@ -361,8 +362,8 @@ impl DocumentService {
         };
         cx.background_executor().spawn(async move {
             let bytes_to_write = export_document_bytes(buffer.data(), &address_map, format, &format_options);
-            std::fs::write(path, bytes_to_write)?;
-            Ok(())
+            drop(buffer);
+            write_document_bytes(&path, &bytes_to_write)
         })
     }
 
@@ -381,8 +382,8 @@ impl DocumentService {
         };
         cx.background_executor().spawn(async move {
             let bytes_to_write = export_document_bytes(buffer.data(), &address_map, format, &format_options);
-            std::fs::write(path, bytes_to_write)?;
-            Ok(())
+            drop(buffer);
+            write_document_bytes(&path, &bytes_to_write)
         })
     }
 
@@ -400,10 +401,58 @@ impl DocumentService {
         };
         cx.background_executor().spawn(async move {
             let bytes = export_fn(&contents, &address_map, &format_options);
-            std::fs::write(path, bytes)?;
-            Ok(())
+            write_document_bytes(&path, &bytes)
         })
     }
+}
+
+static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
+
+/// Writes serialized document bytes atomically to `path` via a same-directory
+/// temporary file and rename.
+///
+/// Replacing the directory entry instead of truncating in place prevents
+/// partial-write corruption and avoids mutating or truncating live memory-mapped
+/// `Buffer` snapshots pointing at the previous inode.
+pub(crate) fn write_document_bytes(path: &Path, bytes: &[u8]) -> Result<(), DocumentServiceError> {
+    let Some(raw_file_name) = path.file_name() else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "target path has no file name").into());
+    };
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let existing_permissions = std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions());
+
+    let file_name = raw_file_name.to_string_lossy();
+    let nonce = ATOMIC_WRITE_NONCE.fetch_add(1, Ordering::Relaxed);
+    let temp_name = format!(".{file_name}.xvw-tmp.{}.{nonce}", std::process::id());
+    let temp_path = path.with_file_name(temp_name);
+
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if let Some(perms) = existing_permissions {
+            // Best-effort permission preservation; ignore failures on filesystems that disallow chmod.
+            let _ = file.set_permissions(perms);
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(DocumentServiceError::Io(err));
+    }
+
+    if let Err(err) = std::fs::rename(&temp_path, path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(DocumentServiceError::Io(err));
+    }
+
+    Ok(())
 }
 
 impl Default for DocumentService {
@@ -623,5 +672,100 @@ mod tests {
         service.retarget_document_cache(&old_path, new_path.clone());
         assert!(!service.documents.read().unwrap().contains_key(&old_path));
         assert!(service.documents.read().unwrap().contains_key(&new_path));
+    }
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock must be after the Unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("xvw-document-service-dir-{label}-{}-{nonce}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn write_document_bytes_preserves_live_mmap_snapshot() {
+        let dir = TempDirGuard::new("atomic-mmap");
+        let target = dir.0.join("sample.bin");
+        let original = vec![0xAA; 8192];
+        let updated = vec![0xBB; 8192];
+        std::fs::write(&target, &original).expect("seed file");
+
+        let service = DocumentService::new();
+        let doc = service.open_file(target.clone()).await.expect("open mmap document");
+        let mmap_snapshot = doc.read().unwrap().buffer().clone();
+        assert_eq!(mmap_snapshot.data(), original.as_slice());
+
+        write_document_bytes(&target, &updated).expect("write updated document");
+
+        // Atomic replacement creates a new inode instead of overwriting in place,
+        // so any existing memory-mapped Buffer snapshot keeps its original bytes.
+        assert_eq!(mmap_snapshot.data(), original.as_slice());
+        assert_eq!(std::fs::read(&target).expect("read updated file"), updated);
+
+        // Replacing with a much shorter file must also remain safe for the live mmap snapshot.
+        let shorter = vec![0xCC; 16];
+        write_document_bytes(&target, &shorter).expect("write shorter document");
+        assert_eq!(mmap_snapshot.data(), original.as_slice());
+        assert_eq!(std::fs::read(&target).expect("read shorter file"), shorter);
+
+        let entries: Vec<_> = std::fs::read_dir(&dir.0)
+            .expect("read temp dir")
+            .map(|e| e.expect("dir entry").file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("sample.bin")]);
+    }
+
+    #[test]
+    fn write_document_bytes_creates_missing_parent_directories() {
+        let dir = TempDirGuard::new("atomic-nested");
+        let target = dir.0.join("nested").join("dir").join("out.bin");
+
+        write_document_bytes(&target, b"hello").expect("write nested file");
+        assert_eq!(std::fs::read(&target).expect("read nested file"), b"hello");
+    }
+
+    #[test]
+    fn write_document_bytes_failure_cleans_up_temp_files() {
+        let dir = TempDirGuard::new("atomic-fail");
+        let existing_dir = dir.0.join("cannot_overwrite_dir");
+        std::fs::create_dir(&existing_dir).expect("create subdirectory");
+
+        let err = write_document_bytes(&existing_dir, b"payload").expect_err("writing onto a directory must fail");
+        assert!(matches!(err, DocumentServiceError::Io(_)));
+
+        let entries: Vec<_> = std::fs::read_dir(&dir.0)
+            .expect("read temp dir")
+            .map(|e| e.expect("dir entry").file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("cannot_overwrite_dir")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_document_bytes_preserves_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDirGuard::new("atomic-perms");
+        let target = dir.0.join("executable.bin");
+        std::fs::write(&target, b"old").expect("seed file");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o750)).expect("set permissions");
+
+        write_document_bytes(&target, b"new-content").expect("write updated file");
+
+        let mode = std::fs::metadata(&target).expect("stat file").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o750);
+        assert_eq!(std::fs::read(&target).expect("read file"), b"new-content");
     }
 }
