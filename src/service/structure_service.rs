@@ -44,7 +44,11 @@ impl ParseUpdateBatch {
 
 /// Outcome of attempting to deliver a parse update batch to an editor view.
 pub(crate) enum ParseUpdateDelivery {
-    Applied { should_continue: bool, has_more_fields: bool },
+    Applied {
+        should_continue: bool,
+        has_more_fields: bool,
+        changed_path: Option<std::path::PathBuf>,
+    },
     Stale(ParseUpdateBatch),
 }
 
@@ -381,42 +385,19 @@ impl StructureService {
                 let mut batch = Some(batch);
                 let delivery = editor_entity.update(cx, |editor, cx| {
                     let batch = batch.take().expect("parse update batch must be present");
-                    if editor.structure.generation != generation {
-                        return ParseUpdateDelivery::Stale(batch);
+                    let delivery = apply_parse_update_batch(editor, generation, batch);
+                    if matches!(delivery, ParseUpdateDelivery::Applied { .. }) {
+                        cx.notify();
                     }
-                    if !editor.structure.is_parse_in_progress() && !batch.is_done {
-                        return ParseUpdateDelivery::Stale(batch);
-                    }
-                    let is_done = batch.is_done;
-                    let has_more_fields = batch.has_more_fields;
-                    editor.structure.progress_offset = batch.parsed_offset;
-                    editor.structure.total_size = batch.total_bytes;
-                    if batch.is_finalizing {
-                        editor.structure.set_finalizing();
-                    } else if editor.structure.is_finalizing() {
-                        editor.structure.set_parsing();
-                    }
-                    if let Some(res) = batch.parse_result {
-                        editor.set_parse_result_arc(res);
-                    } else if !batch.fields.is_empty() {
-                        editor.append_parse_chunks(batch.definition_id, batch.fields, batch.parsed_offset, batch.total_bytes);
-                    }
-                    if is_done {
-                        editor.structure.finish_parse();
-                        editor.structure.cancel_token = None;
-                    }
-                    cx.notify();
-                    ParseUpdateDelivery::Applied {
-                        should_continue: !is_done,
-                        has_more_fields,
-                    }
+                    delivery
                 });
 
-                let (should_continue, has_more_fields) = match delivery {
+                let (should_continue, has_more_fields, changed_path) = match delivery {
                     ParseUpdateDelivery::Applied {
                         should_continue,
                         has_more_fields,
-                    } => (should_continue, has_more_fields),
+                        changed_path,
+                    } => (should_continue, has_more_fields, changed_path),
                     ParseUpdateDelivery::Stale(stale_batch) => {
                         completed_or_stale = true;
                         let executor = cx.background_executor();
@@ -425,6 +406,13 @@ impl StructureService {
                         break;
                     }
                 };
+
+                if let Some(path) = changed_path {
+                    cx.update(|cx| {
+                        let service = crate::app_state::AppState::global(cx).document_service.clone();
+                        service.notify_document_changed(&path, cx);
+                    });
+                }
 
                 if !should_continue {
                     completed_or_stale = true;
@@ -529,6 +517,48 @@ fn run_parse_job(work: impl FnOnce(), mailbox: &ParseUpdateMailbox) {
     }
 }
 
+/// Applies a single parse update batch to `editor`, returning whether the consumer
+/// should continue and whether sibling editors sharing the document must be notified.
+fn apply_parse_update_batch(editor: &mut Editor, generation: usize, batch: ParseUpdateBatch) -> ParseUpdateDelivery {
+    if editor.structure.generation != generation {
+        return ParseUpdateDelivery::Stale(batch);
+    }
+    if !editor.structure.is_parse_in_progress() && !batch.is_done {
+        return ParseUpdateDelivery::Stale(batch);
+    }
+    let is_done = batch.is_done;
+    let has_more_fields = batch.has_more_fields;
+    editor.structure.progress_offset = batch.parsed_offset;
+    editor.structure.total_size = batch.total_bytes;
+    if batch.is_finalizing {
+        editor.structure.set_finalizing();
+    } else if editor.structure.is_finalizing() {
+        editor.structure.set_parsing();
+    }
+    let mut document_updated = false;
+    if let Some(res) = batch.parse_result {
+        editor.set_parse_result_arc(res);
+        document_updated = true;
+    } else if batch.fields.iter().any(|chunk| !chunk.is_empty()) {
+        editor.append_parse_chunks(batch.definition_id, batch.fields, batch.parsed_offset, batch.total_bytes);
+        document_updated = true;
+    }
+    if is_done {
+        editor.structure.finish_parse();
+        editor.structure.cancel_token = None;
+    }
+    let changed_path = if document_updated || is_done {
+        editor.document.read().ok().map(|doc| doc.path().to_path_buf())
+    } else {
+        None
+    };
+    ParseUpdateDelivery::Applied {
+        should_continue: !is_done,
+        has_more_fields,
+        changed_path,
+    }
+}
+
 /// Clears in-progress parsing state if the mailbox closed abnormally without
 /// delivering a final `is_done` batch for the active generation.
 fn finalize_aborted_parse(editor: &mut Editor, generation: usize) -> bool {
@@ -543,6 +573,112 @@ fn finalize_aborted_parse(editor: &mut Editor, generation: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_apply_parse_update_batch_reports_changed_path_for_document_updates_and_completion() {
+        let doc_path = std::path::PathBuf::from("shared_firmware.bin");
+        let doc = Arc::new(std::sync::RwLock::new(crate::core::document::Document::new(
+            doc_path.clone(),
+            Buffer::new(vec![0x01, 0x02, 0x03, 0x04]),
+        )));
+        let mut editor = Editor::new(doc);
+        editor.structure.start_async_parse(4, Arc::new(AtomicBool::new(false)));
+        let active_gen = editor.structure.generation;
+
+        // 1. Progress-only batch (no fields, no parse_result, not done) does not mutate shared Document metadata.
+        let progress_only = apply_parse_update_batch(
+            &mut editor,
+            active_gen,
+            ParseUpdateBatch {
+                definition_id: "demo".into(),
+                fields: Vec::new(),
+                parsed_offset: 2,
+                total_bytes: 4,
+                is_done: false,
+                is_finalizing: false,
+                parse_result: None,
+                has_more_fields: false,
+            },
+        );
+        assert!(matches!(
+            progress_only,
+            ParseUpdateDelivery::Applied {
+                should_continue: true,
+                has_more_fields: false,
+                changed_path: None,
+            }
+        ));
+
+        // 2. Partial chunk batch updates shared Document::metadata.parse_result -> must notify sibling editors.
+        let sample_field = ParsedField {
+            id: "magic".into(),
+            field_type: "u1".into(),
+            offset: 0,
+            size: 1,
+            value: crate::core::structure::FieldValue::U8(1),
+            color: crate::core::color::RgbaColor::new(0, 0, 0, 255),
+            description: None,
+            children: Vec::new(),
+            enum_label: None,
+            is_instance: false,
+        };
+        let partial = apply_parse_update_batch(
+            &mut editor,
+            active_gen,
+            ParseUpdateBatch {
+                definition_id: "demo".into(),
+                fields: vec![Arc::from(vec![sample_field].into_boxed_slice())],
+                parsed_offset: 1,
+                total_bytes: 4,
+                is_done: false,
+                is_finalizing: false,
+                parse_result: None,
+                has_more_fields: true,
+            },
+        );
+        match partial {
+            ParseUpdateDelivery::Applied {
+                should_continue,
+                has_more_fields,
+                changed_path,
+            } => {
+                assert!(should_continue);
+                assert!(has_more_fields);
+                assert_eq!(changed_path.as_deref(), Some(doc_path.as_path()));
+            }
+            ParseUpdateDelivery::Stale(_) => panic!("expected Applied delivery for partial chunks"),
+        }
+
+        // 3. Final completion batch sets final ParseResult and finishes parse -> must notify sibling editors.
+        let final_res = Arc::new(ParseResult::empty("demo".into()));
+        let done = apply_parse_update_batch(
+            &mut editor,
+            active_gen,
+            ParseUpdateBatch {
+                definition_id: "demo".into(),
+                fields: Vec::new(),
+                parsed_offset: 4,
+                total_bytes: 4,
+                is_done: true,
+                is_finalizing: false,
+                parse_result: Some(final_res),
+                has_more_fields: false,
+            },
+        );
+        match done {
+            ParseUpdateDelivery::Applied {
+                should_continue,
+                has_more_fields,
+                changed_path,
+            } => {
+                assert!(!should_continue);
+                assert!(!has_more_fields);
+                assert_eq!(changed_path.as_deref(), Some(doc_path.as_path()));
+                assert!(!editor.structure.is_parse_in_progress());
+            }
+            ParseUpdateDelivery::Stale(_) => panic!("expected Applied delivery for completion batch"),
+        }
+    }
 
     #[test]
     fn test_run_parse_job_closes_mailbox_and_notifies_on_panic() {
