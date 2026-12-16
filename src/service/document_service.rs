@@ -102,12 +102,90 @@ pub struct OpenedDocument {
     pub address_gaps_count: usize,
 }
 
+trait EditorHandle {
+    type Id: PartialEq + Copy;
+    fn id(&self) -> Self::Id;
+    fn is_alive(&self) -> bool;
+}
+
+impl EditorHandle for WeakEntity<Editor> {
+    type Id = EntityId;
+
+    fn id(&self) -> Self::Id {
+        self.entity_id()
+    }
+
+    fn is_alive(&self) -> bool {
+        self.upgrade().is_some()
+    }
+}
+
+struct DocumentRegistry<E> {
+    documents: HashMap<PathBuf, Arc<RwLock<Document>>>,
+    editors: HashMap<PathBuf, Vec<E>>,
+}
+
+impl<E> Default for DocumentRegistry<E> {
+    fn default() -> Self {
+        Self {
+            documents: HashMap::new(),
+            editors: HashMap::new(),
+        }
+    }
+}
+
+impl<E: EditorHandle> DocumentRegistry<E> {
+    fn register_editor(&mut self, path: PathBuf, editor: E) {
+        let list = self.editors.entry(path).or_default();
+        list.retain(|w| w.is_alive() && w.id() != editor.id());
+        list.push(editor);
+    }
+
+    fn release_editor(&mut self, path: &Path, editor_id: E::Id) -> Option<Arc<RwLock<Document>>> {
+        let remove_entry = if let Some(list) = self.editors.get_mut(path) {
+            list.retain(|editor| editor.id() != editor_id && editor.is_alive());
+            list.is_empty()
+        } else {
+            true
+        };
+        if remove_entry {
+            self.editors.remove(path);
+            self.documents.remove(path)
+        } else {
+            None
+        }
+    }
+
+    fn retarget(&mut self, old_path: &Path, new_path: PathBuf) -> Option<Arc<RwLock<Document>>> {
+        if old_path == new_path {
+            return None;
+        }
+        let replaced = if let Some(doc) = self.documents.remove(old_path) {
+            self.documents.insert(new_path.clone(), doc)
+        } else {
+            None
+        };
+        if let Some(moved) = self.editors.remove(old_path) {
+            let dest = self.editors.entry(new_path.clone()).or_default();
+            dest.retain(|editor| editor.is_alive());
+            for editor in moved {
+                if editor.is_alive() && !dest.iter().any(|existing| existing.id() == editor.id()) {
+                    dest.push(editor);
+                }
+            }
+            if dest.is_empty() {
+                self.editors.remove(&new_path);
+            }
+        }
+        replaced
+    }
+}
+
 /// A service for managing file buffers, documents, and synchronization across open views.
 /// It caches open files to avoid redundant reads and ensures thread-safe access.
 #[derive(Clone)]
 pub struct DocumentService {
-    documents: Arc<RwLock<HashMap<PathBuf, Arc<RwLock<Document>>>>>,
-    editors: Arc<RwLock<HashMap<PathBuf, Vec<WeakEntity<Editor>>>>>,
+    registry: Arc<RwLock<DocumentRegistry<WeakEntity<Editor>>>>,
 }
 
 impl std::fmt::Debug for DocumentService {
@@ -120,63 +198,33 @@ impl DocumentService {
     /// Creates a new, empty DocumentService.
     pub fn new() -> Self {
         Self {
-            documents: Arc::new(RwLock::new(HashMap::new())),
-            editors: Arc::new(RwLock::new(HashMap::new())),
+            registry: Arc::new(RwLock::new(DocumentRegistry::default())),
         }
     }
 
     /// Registers an editor weak entity for a given document path to receive live change notifications.
     pub fn register_editor(&self, path: PathBuf, editor: WeakEntity<Editor>) {
         let path = path.canonicalize().unwrap_or(path);
-        let mut editors = self.editors.write().expect("editors write lock");
-        let list = editors.entry(path).or_default();
-        list.retain(|w| w.upgrade().is_some());
-        list.push(editor);
+        self.registry.write().expect("registry write lock").register_editor(path, editor);
     }
 
     /// Releases one editor's ownership of a cached document.
     ///
     /// The cache remains available while another editor still references the
     /// same path. Once the last editor is released, the document cache entry
-    /// is evicted so a future open starts with a fresh document state.
+    /// is evicted atomically so a future open starts with a fresh document state.
     pub fn release_editor(&self, path: &Path, editor_id: EntityId) {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let should_evict = {
-            let mut editors = self.editors.write().expect("editors write lock");
-            let remove_entry = if let Some(list) = editors.get_mut(&path) {
-                list.retain(|editor| editor.entity_id() != editor_id && editor.upgrade().is_some());
-                list.is_empty()
-            } else {
-                true
-            };
-            if remove_entry {
-                editors.remove(&path);
-            }
-            remove_entry
-        };
-
-        if should_evict {
-            self.documents.write().expect("documents write lock").remove(&path);
-        }
+        let evicted = self.registry.write().expect("registry write lock").release_editor(&path, editor_id);
+        drop(evicted);
     }
 
     /// Updates the document cache key when a document is renamed / saved-as.
     pub fn retarget_document_cache(&self, old_path: &Path, new_path: PathBuf) {
         let old_path = old_path.canonicalize().unwrap_or_else(|_| old_path.to_path_buf());
         let new_path = new_path.canonicalize().unwrap_or(new_path);
-        if old_path == new_path {
-            return;
-        }
-
-        let mut documents = self.documents.write().expect("documents write lock");
-        if let Some(doc) = documents.remove(&old_path) {
-            documents.insert(new_path.clone(), doc);
-        }
-
-        let mut editors = self.editors.write().expect("editors write lock");
-        if let Some(list) = editors.remove(&old_path) {
-            editors.insert(new_path, list);
-        }
+        let replaced = self.registry.write().expect("registry write lock").retarget(&old_path, new_path);
+        drop(replaced);
     }
 
     /// Finalizes saving a document by verifying that history state has not changed,
@@ -213,8 +261,8 @@ impl DocumentService {
     pub fn notify_document_changed(&self, path: &Path, cx: &mut App) {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let editors_to_notify: Vec<Entity<Editor>> = {
-            let mut editors = self.editors.write().expect("editors write lock");
-            if let Some(list) = editors.get_mut(&path) {
+            let mut registry = self.registry.write().expect("registry write lock");
+            if let Some(list) = registry.editors.get_mut(&path) {
                 list.retain(|w| w.upgrade().is_some());
                 list.iter().filter_map(|w| w.upgrade()).collect()
             } else {
@@ -244,7 +292,7 @@ impl DocumentService {
     pub async fn open_or_import_file(&self, path: PathBuf, format_hint: Option<FileFormat>) -> Result<OpenedDocument, DocumentServiceError> {
         let path = path.canonicalize().unwrap_or(path);
 
-        let cached = self.documents.read().expect("documents read lock").get(&path).cloned();
+        let cached = self.registry.read().expect("registry read lock").documents.get(&path).cloned();
         if let Some(document) = cached {
             let opened = opened_document_from_cached(&document);
             if cached_format_matches_hint(opened.detected_format, format_hint) {
@@ -317,18 +365,18 @@ impl DocumentService {
     }
 
     fn insert_or_reuse_cached(&self, path: PathBuf, format_hint: Option<FileFormat>, opened: OpenedDocument) -> OpenedDocument {
-        let mut documents = self.documents.write().expect("documents write lock");
-        if let Some(existing) = documents.get(&path) {
+        let mut registry = self.registry.write().expect("registry write lock");
+        if let Some(existing) = registry.documents.get(&path) {
             let existing_opened = opened_document_from_cached(existing);
             if cached_format_matches_hint(existing_opened.detected_format, format_hint) {
-                drop(documents);
+                drop(registry);
                 drop(opened);
                 return existing_opened;
             }
         }
 
-        let replaced = documents.insert(path, opened.document.clone());
-        drop(documents);
+        let replaced = registry.documents.insert(path, opened.document.clone());
+        drop(registry);
         drop(replaced);
         opened
     }
@@ -337,8 +385,8 @@ impl DocumentService {
     #[allow(dead_code)]
     pub fn close_file(&self, path: &std::path::Path) {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let mut documents = self.documents.write().expect("documents write lock");
-        documents.remove(&path);
+        let removed = self.registry.write().expect("registry write lock").documents.remove(&path);
+        drop(removed);
     }
 
     /// Writes the current document snapshot to its path on a background
@@ -542,7 +590,7 @@ mod tests {
     fn test_document_service_register_empty() {
         let service = DocumentService::new();
         let path = PathBuf::from("test_doc.bin");
-        assert!(service.editors.read().unwrap().get(&path).is_none());
+        assert!(service.registry.read().unwrap().editors.get(&path).is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -710,12 +758,12 @@ mod tests {
         let new_path = PathBuf::from("/tmp/xvw_test_new.bin");
         let doc = Arc::new(RwLock::new(Document::new(old_path.clone(), Buffer::new(vec![1, 2, 3]))));
 
-        service.documents.write().unwrap().insert(old_path.clone(), doc.clone());
-        assert!(service.documents.read().unwrap().contains_key(&old_path));
+        service.registry.write().unwrap().documents.insert(old_path.clone(), doc.clone());
+        assert!(service.registry.read().unwrap().documents.contains_key(&old_path));
 
         service.retarget_document_cache(&old_path, new_path.clone());
-        assert!(!service.documents.read().unwrap().contains_key(&old_path));
-        assert!(service.documents.read().unwrap().contains_key(&new_path));
+        assert!(!service.registry.read().unwrap().documents.contains_key(&old_path));
+        assert!(service.registry.read().unwrap().documents.contains_key(&new_path));
     }
 
     struct TempDirGuard(PathBuf);
@@ -893,7 +941,7 @@ mod tests {
                 .with_address_map(gapped_map)
                 .with_format(FileFormat::IntelHex),
         ));
-        service.documents.write().unwrap().insert(path.clone(), existing_doc.clone());
+        service.registry.write().unwrap().documents.insert(path.clone(), existing_doc.clone());
 
         // Compatible concurrent insert (HexOrMot matches cached IntelHex):
         // must return `existing_doc` paired with `existing_doc`'s metadata, not the discarded candidate's metadata.
@@ -925,7 +973,7 @@ mod tests {
         let replaced = service.insert_or_reuse_cached(path.clone(), None, candidate_binary);
         assert!(Arc::ptr_eq(&replaced.document, &binary_doc));
         assert_eq!(replaced.detected_format, FileFormat::Binary);
-        assert!(Arc::ptr_eq(service.documents.read().unwrap().get(&path).unwrap(), &binary_doc));
+        assert!(Arc::ptr_eq(service.registry.read().unwrap().documents.get(&path).unwrap(), &binary_doc));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -965,5 +1013,89 @@ mod tests {
         let exported = std::fs::read_to_string(&export_path).expect("read exported file");
         let decoded = crate::core::format::parse_base64(&exported).expect("decode exported base64");
         assert_eq!(decoded, payload);
+    }
+
+    #[derive(Clone)]
+    struct FakeEditor {
+        id: u64,
+        alive: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl FakeEditor {
+        fn live(id: u64) -> Self {
+            Self {
+                id,
+                alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            }
+        }
+    }
+
+    impl EditorHandle for FakeEditor {
+        type Id = u64;
+
+        fn id(&self) -> Self::Id {
+            self.id
+        }
+
+        fn is_alive(&self) -> bool {
+            self.alive.load(Ordering::Acquire)
+        }
+    }
+
+    #[test]
+    fn test_registry_retarget_merges_existing_editors_at_destination() {
+        let mut registry = DocumentRegistry::<FakeEditor>::default();
+        let old_path = PathBuf::from("/tmp/xvw_retarget_old.bin");
+        let new_path = PathBuf::from("/tmp/xvw_retarget_new.bin");
+
+        let old_doc = Arc::new(RwLock::new(Document::new(old_path.clone(), Buffer::new(vec![1, 2]))));
+        let new_doc = Arc::new(RwLock::new(Document::new(new_path.clone(), Buffer::new(vec![3, 4]))));
+        registry.documents.insert(old_path.clone(), old_doc.clone());
+        registry.documents.insert(new_path.clone(), new_doc.clone());
+
+        let old_editor = FakeEditor::live(1);
+        let existing_dest_editor = FakeEditor::live(2);
+        let dead_dest_editor = FakeEditor::live(3);
+        dead_dest_editor.alive.store(false, Ordering::Release);
+
+        registry.register_editor(old_path.clone(), old_editor);
+        registry.register_editor(new_path.clone(), existing_dest_editor);
+        registry.editors.get_mut(&new_path).unwrap().push(dead_dest_editor);
+
+        let replaced = registry.retarget(&old_path, new_path.clone());
+        assert!(replaced.as_ref().is_some_and(|d| Arc::ptr_eq(d, &new_doc)));
+        assert!(!registry.documents.contains_key(&old_path));
+        assert!(Arc::ptr_eq(registry.documents.get(&new_path).unwrap(), &old_doc));
+        assert!(!registry.editors.contains_key(&old_path));
+
+        let dest_ids: Vec<u64> = registry.editors.get(&new_path).expect("dest editors").iter().map(|e| e.id()).collect();
+        assert!(
+            dest_ids.contains(&1) && dest_ids.contains(&2),
+            "retarget must preserve existing live editors at destination while moving source editors; got {dest_ids:?}"
+        );
+        assert!(!dest_ids.contains(&3), "retarget must prune dead editors at destination");
+    }
+
+    #[test]
+    fn test_registry_release_editor_evicts_only_after_last_live_editor() {
+        let mut registry = DocumentRegistry::<FakeEditor>::default();
+        let path = PathBuf::from("/tmp/xvw_release_evict.bin");
+        let doc = Arc::new(RwLock::new(Document::new(path.clone(), Buffer::new(vec![0xAA]))));
+        registry.documents.insert(path.clone(), doc.clone());
+
+        let e1 = FakeEditor::live(10);
+        let e2 = FakeEditor::live(20);
+        registry.register_editor(path.clone(), e1);
+        registry.register_editor(path.clone(), e2.clone());
+
+        // Releasing first editor keeps the cached document alive for the remaining editor.
+        assert!(registry.release_editor(&path, 10).is_none());
+        assert!(registry.documents.contains_key(&path));
+
+        // Releasing the last live editor evicts both editors and document atomically.
+        let evicted = registry.release_editor(&path, 20);
+        assert!(evicted.as_ref().is_some_and(|d| Arc::ptr_eq(d, &doc)));
+        assert!(!registry.documents.contains_key(&path));
+        assert!(!registry.editors.contains_key(&path));
     }
 }
