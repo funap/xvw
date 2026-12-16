@@ -315,32 +315,6 @@ impl StructureService {
         Self
     }
 
-    /// Spawns background structure parsing with incremental progress streaming.
-    #[allow(dead_code)]
-    pub fn parse_structure_async(
-        &self,
-        buffer: Buffer,
-        definition: Arc<KsyDefinition>,
-        cancel_token: Arc<AtomicBool>,
-        on_progress: impl Fn(ParseProgress) + Send + 'static,
-        on_complete: impl FnOnce() + Send + 'static,
-    ) -> std::thread::JoinHandle<()> {
-        std::thread::Builder::new()
-            .name("kaitai-parser".into())
-            .spawn(move || {
-                let mut stream = KaitaiStream::new(buffer.data());
-                let interpreter = KaitaiInterpreter::new((*definition).clone());
-                let token_for_closure = cancel_token.clone();
-                interpreter.parse_with_progress_cancellable(&mut stream, Some(&cancel_token), move |progress| {
-                    if !token_for_closure.load(Ordering::Relaxed) {
-                        on_progress(progress.clone());
-                    }
-                });
-                on_complete();
-            })
-            .expect("Failed to spawn kaitai parser thread")
-    }
-
     /// Initiates asynchronous structure parsing for the given editor entity,
     /// managing cancellation, incremental UI delivery batches, and error reporting.
     pub fn start_parse(&self, editor_entity: &Entity<Editor>, ksy: Arc<KsyDefinition>, cx: &mut App) {
@@ -371,21 +345,28 @@ impl StructureService {
         let buffer = doc_arc.read().map(|doc| doc.buffer().clone()).unwrap_or_else(|_| Buffer::empty());
 
         let progress_mailbox = producer_mailbox.clone();
-        self.parse_structure_async(
-            buffer,
-            ksy,
-            cancel_token_clone,
-            move |progress| {
-                progress_mailbox.publish(progress);
-            },
-            move || {
-                producer_mailbox.close();
-            },
-        );
+        cx.background_executor()
+            .spawn(async move {
+                run_parse_job(
+                    move || {
+                        let mut stream = KaitaiStream::new(buffer.data());
+                        let interpreter = KaitaiInterpreter::new((*ksy).clone());
+                        let token_for_closure = cancel_token_clone.clone();
+                        interpreter.parse_with_progress_cancellable(&mut stream, Some(&cancel_token_clone), move |progress| {
+                            if !token_for_closure.load(Ordering::Relaxed) {
+                                progress_mailbox.publish(progress.clone());
+                            }
+                        });
+                    },
+                    &producer_mailbox,
+                );
+            })
+            .detach();
 
         let editor_entity = editor_entity.clone();
         cx.spawn(async move |cx| {
             const MAX_FIELDS_PER_UPDATE: usize = 1024;
+            let mut completed_or_stale = false;
 
             loop {
                 let notified = mailbox.notify.notified();
@@ -437,6 +418,7 @@ impl StructureService {
                         has_more_fields,
                     } => (should_continue, has_more_fields),
                     ParseUpdateDelivery::Stale(stale_batch) => {
+                        completed_or_stale = true;
                         let executor = cx.background_executor();
                         mailbox.close_and_discard(executor);
                         stale_batch.discard_on_background(executor);
@@ -445,12 +427,21 @@ impl StructureService {
                 };
 
                 if !should_continue {
+                    completed_or_stale = true;
                     break;
                 }
 
                 if has_more_fields || should_continue {
                     cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
                 }
+            }
+
+            if !completed_or_stale {
+                editor_entity.update(cx, |editor, cx| {
+                    if finalize_aborted_parse(editor, generation) {
+                        cx.notify();
+                    }
+                });
             }
         })
         .detach();
@@ -516,9 +507,85 @@ impl StructureService {
     }
 }
 
+struct MailboxCloseGuard<'a>(&'a ParseUpdateMailbox);
+
+impl Drop for MailboxCloseGuard<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Executes a structure parsing job while guaranteeing `mailbox.close()` runs
+/// even if the parser panics, preventing the foreground consumer from hanging.
+fn run_parse_job(work: impl FnOnce(), mailbox: &ParseUpdateMailbox) {
+    let _close_guard = MailboxCloseGuard(mailbox);
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        let detail = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic payload");
+        eprintln!("Structure parser panicked: {detail}");
+    }
+}
+
+/// Clears in-progress parsing state if the mailbox closed abnormally without
+/// delivering a final `is_done` batch for the active generation.
+fn finalize_aborted_parse(editor: &mut Editor, generation: usize) -> bool {
+    if editor.structure.generation != generation || !editor.structure.is_parse_in_progress() {
+        return false;
+    }
+    editor.structure.finish_parse();
+    editor.structure.cancel_token = None;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_run_parse_job_closes_mailbox_and_notifies_on_panic() {
+        let mailbox = Arc::new(ParseUpdateMailbox::new());
+        let notified = mailbox.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        run_parse_job(|| panic!("simulated parser panic"), &mailbox);
+
+        assert!(mailbox.closed.load(Ordering::Acquire), "mailbox must be closed even when the parser job panics");
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(notified, &mut cx).is_ready(),
+            "mailbox waiter must be woken on parser panic"
+        );
+    }
+
+    #[test]
+    fn test_finalize_aborted_parse_clears_in_progress_state_for_matching_generation_only() {
+        let doc = Arc::new(std::sync::RwLock::new(crate::core::document::Document::new(
+            std::path::PathBuf::from("test.bin"),
+            Buffer::new(vec![0x01, 0x02, 0x03]),
+        )));
+        let mut editor = Editor::new(doc);
+        let token = Arc::new(AtomicBool::new(false));
+        editor.structure.start_async_parse(3, token);
+        let active_gen = editor.structure.generation;
+        assert!(editor.structure.is_parse_in_progress());
+
+        // Stale generation must not disturb the active parse.
+        assert!(!finalize_aborted_parse(&mut editor, active_gen.wrapping_sub(1)));
+        assert!(editor.structure.is_parse_in_progress());
+        assert!(editor.structure.cancel_token.is_some());
+
+        // Matching generation must clear the stuck Parsing state and cancel token.
+        assert!(finalize_aborted_parse(&mut editor, active_gen));
+        assert!(!editor.structure.is_parse_in_progress());
+        assert!(editor.structure.cancel_token.is_none());
+
+        // Already-idle editor is a no-op.
+        assert!(!finalize_aborted_parse(&mut editor, active_gen));
+    }
 
     #[test]
     fn test_parse_update_mailbox_batching_and_coalescing() {
