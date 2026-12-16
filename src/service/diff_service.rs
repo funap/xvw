@@ -270,11 +270,7 @@ impl DiffService {
     /// Locks on the documents are held only briefly to snapshot their buffers,
     /// ensuring background diff computation does not block other readers or writers.
     pub fn compute_diff(&self, left: Arc<RwLock<Document>>, right: Arc<RwLock<Document>>, cx: &App) -> Task<DiffResult> {
-        let (left_buf, right_buf) = {
-            let left_doc = left.read().expect("left document read lock");
-            let right_doc = right.read().expect("right document read lock");
-            (left_doc.buffer().clone(), right_doc.buffer().clone())
-        };
+        let (left_buf, right_buf) = snapshot_diff_buffers(&left, &right);
         cx.background_executor()
             .spawn(async move { compute_simple_diff(left_buf.data(), right_buf.data()) })
     }
@@ -283,6 +279,20 @@ impl DiffService {
     pub fn export_diff_html(&self, request: DiffExportRequest, cx: &App) -> Task<Result<DiffHtmlExportResult, DiffServiceError>> {
         cx.background_executor().spawn(async move { execute_diff_html_export(request) })
     }
+}
+
+fn snapshot_diff_buffers(left: &Arc<RwLock<Document>>, right: &Arc<RwLock<Document>>) -> (Buffer, Buffer) {
+    snapshot_diff_buffers_with(left, right, || {})
+}
+
+fn snapshot_diff_buffers_with(left: &Arc<RwLock<Document>>, right: &Arc<RwLock<Document>>, on_before_right_lock: impl FnOnce()) -> (Buffer, Buffer) {
+    let left_buf = left.read().expect("left document read lock").buffer().clone();
+    if Arc::ptr_eq(left, right) {
+        return (left_buf.clone(), left_buf);
+    }
+    on_before_right_lock();
+    let right_buf = right.read().expect("right document read lock").buffer().clone();
+    (left_buf, right_buf)
 }
 
 #[cfg(test)]
@@ -336,11 +346,45 @@ mod tests {
         let left_doc = Arc::new(RwLock::new(Document::new(PathBuf::from("left.bin"), Buffer::new(vec![0x01, 0x02, 0x03]))));
         let right_doc = Arc::new(RwLock::new(Document::new(PathBuf::from("right.bin"), Buffer::new(vec![0x01, 0xFF, 0x03]))));
 
-        let left_buf = left_doc.read().unwrap().buffer().clone();
-        let right_buf = right_doc.read().unwrap().buffer().clone();
+        let (left_buf, right_buf) = snapshot_diff_buffers(&left_doc, &right_doc);
         let diff = compute_simple_diff(left_buf.data(), right_buf.data());
 
         assert_eq!(diff.chunks.len(), 3);
+    }
+
+    #[test]
+    fn test_snapshot_diff_buffers_releases_left_lock_before_locking_right() {
+        let left_doc = Arc::new(RwLock::new(Document::new(PathBuf::from("left.bin"), Buffer::new(vec![0x01, 0x02]))));
+        let right_doc = Arc::new(RwLock::new(Document::new(PathBuf::from("right.bin"), Buffer::new(vec![0x03, 0x04]))));
+
+        let mut left_lock_released = false;
+        let (left_buf, right_buf) = snapshot_diff_buffers_with(&left_doc, &right_doc, || {
+            left_lock_released = left_doc.try_write().is_ok();
+        });
+
+        assert!(
+            left_lock_released,
+            "left document read lock must be released before acquiring right document read lock"
+        );
+        assert_eq!(left_buf.data(), &[0x01, 0x02]);
+        assert_eq!(right_buf.data(), &[0x03, 0x04]);
+    }
+
+    #[test]
+    fn test_snapshot_diff_buffers_same_document_avoids_reentrant_read_lock() {
+        let doc = Arc::new(RwLock::new(Document::new(PathBuf::from("same.bin"), Buffer::new(vec![0xAA, 0xBB, 0xCC]))));
+
+        let mut second_lock_attempted = false;
+        let (left_buf, right_buf) = snapshot_diff_buffers_with(&doc, &doc, || {
+            second_lock_attempted = true;
+        });
+
+        assert!(
+            !second_lock_attempted,
+            "comparing the same Arc<RwLock<Document>> must snapshot once instead of re-entering read()"
+        );
+        assert!(std::ptr::eq(left_buf.data().as_ptr(), right_buf.data().as_ptr()));
+        assert_eq!(left_buf.data(), &[0xAA, 0xBB, 0xCC]);
     }
 
     #[test]
