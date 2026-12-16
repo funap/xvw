@@ -392,15 +392,37 @@ impl DocumentService {
         export_fn: fn(&[u8], &AddressMap, &HexFormatOptions) -> Vec<u8>,
         cx: &App,
     ) -> Task<Result<(), DocumentServiceError>> {
-        let (contents, address_map, format_options) = {
-            let doc = document.read().expect("document read lock");
-            (doc.buffer().data().to_vec(), doc.address_map.clone(), doc.format_options.clone())
-        };
-        cx.background_executor().spawn(async move {
-            let bytes = export_fn(&contents, &address_map, &format_options);
-            write_document_bytes(&path, &bytes)
-        })
+        let snapshot = ExportSnapshot::capture(&document);
+        cx.background_executor()
+            .spawn(async move { execute_export_snapshot(snapshot, &path, export_fn) })
     }
+}
+
+struct ExportSnapshot {
+    buffer: Buffer,
+    address_map: AddressMap,
+    format_options: HexFormatOptions,
+}
+
+impl ExportSnapshot {
+    fn capture(document: &Arc<RwLock<Document>>) -> Self {
+        let doc = document.read().expect("document read lock");
+        Self {
+            buffer: doc.buffer().clone(),
+            address_map: doc.address_map.clone(),
+            format_options: doc.format_options.clone(),
+        }
+    }
+}
+
+fn execute_export_snapshot(
+    snapshot: ExportSnapshot,
+    path: &Path,
+    export_fn: fn(&[u8], &AddressMap, &HexFormatOptions) -> Vec<u8>,
+) -> Result<(), DocumentServiceError> {
+    let bytes = export_fn(snapshot.buffer.data(), &snapshot.address_map, &snapshot.format_options);
+    drop(snapshot.buffer);
+    write_document_bytes(path, &bytes)
 }
 
 fn cached_format_matches_hint(cached_format: FileFormat, format_hint: Option<FileFormat>) -> bool {
@@ -904,5 +926,44 @@ mod tests {
         assert!(Arc::ptr_eq(&replaced.document, &binary_doc));
         assert_eq!(replaced.detected_format, FileFormat::Binary);
         assert!(Arc::ptr_eq(service.documents.read().unwrap().get(&path).unwrap(), &binary_doc));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn export_snapshot_shares_underlying_buffer_without_copying() {
+        let dir = TempDirGuard::new("export-zero-copy");
+        let source_path = dir.0.join("source.bin");
+        let export_path = dir.0.join("exported.b64");
+        let payload = vec![0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x21];
+        std::fs::write(&source_path, &payload).expect("write source file");
+
+        // 1. Memory-mapped document opened via DocumentService.
+        let service = DocumentService::new();
+        let mmap_doc = service.open_file(source_path.clone()).await.expect("open mmap file");
+        let mmap_snapshot = ExportSnapshot::capture(&mmap_doc);
+        assert!(
+            std::ptr::eq(mmap_snapshot.buffer.data().as_ptr(), mmap_doc.read().unwrap().buffer().data().as_ptr()),
+            "export snapshot must share the underlying mmap buffer without copying on the UI thread"
+        );
+
+        // 2. In-memory document with subsequent mutation verifying COW isolation.
+        let mem_doc = Arc::new(RwLock::new(Document::new(source_path, Buffer::new(payload.clone()))));
+        let mem_snapshot = ExportSnapshot::capture(&mem_doc);
+        assert!(
+            std::ptr::eq(mem_snapshot.buffer.data().as_ptr(), mem_doc.read().unwrap().buffer().data().as_ptr()),
+            "export snapshot must share the underlying Arc<Vec<u8>> without copying on the UI thread"
+        );
+
+        // Mutating the document after capture triggers copy-on-write without altering the snapshot.
+        assert!(mem_doc.write().unwrap().replace_bytes(0, 1, &[0xFF]));
+        assert_eq!(mem_snapshot.buffer.data(), payload.as_slice());
+
+        // Export writes the captured snapshot bytes atomically.
+        execute_export_snapshot(mem_snapshot, &export_path, |data, map, opts| {
+            crate::core::format::export_base64(data, map, opts).into_bytes()
+        })
+        .expect("execute export snapshot");
+        let exported = std::fs::read_to_string(&export_path).expect("read exported file");
+        let decoded = crate::core::format::parse_base64(&exported).expect("decode exported base64");
+        assert_eq!(decoded, payload);
     }
 }
