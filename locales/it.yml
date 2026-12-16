@@ -243,6 +243,7 @@ errors:
     yaml_parse: "YAML dei segnalibri non valido: %{detail}"
     yaml_serialize: "Impossibile serializzare i segnalibri: %{detail}"
   document:
+    is_directory: "'%{path}' è una directory, atteso un file"
     read_only: "Il documento è in sola lettura"
     base64_parse: "Impossibile analizzare il file Base64: %{detail}"
     hex_import_parse: "Impossibile analizzare il file hex/mot: %{detail}"

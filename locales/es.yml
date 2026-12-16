@@ -243,6 +243,7 @@ errors:
     yaml_parse: "YAML de marcadores no válido: %{detail}"
     yaml_serialize: "Error al serializar marcadores: %{detail}"
   document:
+    is_directory: "'%{path}' es un directorio; se esperaba un archivo"
     read_only: "El documento es de solo lectura"
     base64_parse: "Error al analizar el archivo Base64: %{detail}"
     hex_import_parse: "Error al analizar el archivo HEX/S-Record: %{detail}"
