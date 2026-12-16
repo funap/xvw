@@ -25,6 +25,7 @@ const APPLICATION_CONFIG_DIRECTORY: &str = "xvw";
 const PATTERNS_FILE_NAME: &str = "patterns.toml";
 
 static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static TEMP_FILE_NONCE: AtomicU64 = AtomicU64::new(0);
 static SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static PATTERNS_LOAD_FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -177,14 +178,18 @@ impl PatternService {
             fs::create_dir_all(parent)?;
         }
         let serialized = to_toml_string(collection)?;
-        let temp_name = format!(
-            ".{}.tmp.{}.{}",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or(PATTERNS_FILE_NAME),
-            std::process::id(),
-            SAVE_GENERATION.load(Ordering::Relaxed)
-        );
-        let temp_path = path.with_file_name(temp_name);
-        fs::write(&temp_path, serialized)?;
+        let temp_path = next_temp_path(path);
+        let write_result = (|| -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp_path)?;
+            file.write_all(serialized.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(PatternServiceError::Io(err));
+        }
         if let Err(rename_err) = fs::rename(&temp_path, path) {
             // Windows does not always allow renaming over an existing file; fall back to direct write.
             if let Err(write_err) = fs::copy(&temp_path, path) {
@@ -286,11 +291,46 @@ impl PatternService {
 /// Result of a single-shot next/previous pattern jump search (`Some((range, wrapped))`).
 pub type PatternJumpResult = Result<Option<(Range<usize>, bool)>, SearchParseError>;
 
+fn next_temp_path(path: &Path) -> PathBuf {
+    let nonce = TEMP_FILE_NONCE.fetch_add(1, Ordering::Relaxed);
+    let temp_name = format!(
+        ".{}.tmp.{}.{nonce}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or(PATTERNS_FILE_NAME),
+        std::process::id(),
+    );
+    path.with_file_name(temp_name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::pattern::{PatternColor, PatternLineBreak, PatternMode, PatternPaletteColor};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_next_temp_path_is_unique_across_consecutive_saves() {
+        let target = Path::new("/tmp/xvw_patterns_unique_test.toml");
+        let first = next_temp_path(target);
+        let second = next_temp_path(target);
+        assert_ne!(first, second, "consecutive save_to/export_to_file calls must not collide on temp path");
+    }
+
+    #[test]
+    fn test_save_to_failure_cleans_up_temp_file() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+        let dir = std::env::temp_dir().join(format!("xvw-pattern-service-dir-{}-{nonce}", std::process::id()));
+        let target_dir = dir.join("dir_target");
+        fs::create_dir_all(&target_dir).expect("create target dir");
+
+        let col = PatternCollection::default();
+        let err = PatternService::save_to(&target_dir, &col).expect_err("saving onto a directory must fail");
+        assert!(matches!(err, PatternServiceError::Io(_)));
+
+        let entries: Vec<_> = fs::read_dir(&dir).expect("read dir").map(|e| e.expect("entry").file_name()).collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("dir_target")]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     struct TempFileGuard(PathBuf);
 
