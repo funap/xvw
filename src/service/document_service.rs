@@ -244,21 +244,12 @@ impl DocumentService {
     pub async fn open_or_import_file(&self, path: PathBuf, format_hint: Option<FileFormat>) -> Result<OpenedDocument, DocumentServiceError> {
         let path = path.canonicalize().unwrap_or(path);
 
-        if let Some(document) = self.documents.read().expect("documents read lock").get(&path) {
-            let doc_read = document.read().expect("document read lock");
-            let detected_format = doc_read.format;
-            let format = OpenedDocumentFormat::from(detected_format);
-            let address_gaps_count = if doc_read.address_map.has_gaps() {
-                doc_read.address_map.segments.len()
-            } else {
-                0
-            };
-            return Ok(OpenedDocument {
-                document: document.clone(),
-                detected_format,
-                format,
-                address_gaps_count,
-            });
+        let cached = self.documents.read().expect("documents read lock").get(&path).cloned();
+        if let Some(document) = cached {
+            let opened = opened_document_from_cached(&document);
+            if cached_format_matches_hint(opened.detected_format, format_hint) {
+                return Ok(opened);
+            }
         }
 
         let is_import = format_hint.map(|f| f.is_import()).unwrap_or(false);
@@ -316,24 +307,30 @@ impl DocumentService {
         };
 
         let new_document = Arc::new(RwLock::new(doc));
-
-        let mut documents = self.documents.write().expect("documents write lock");
-        if let Some(existing) = documents.get(&path) {
-            return Ok(OpenedDocument {
-                document: existing.clone(),
-                detected_format,
-                format,
-                address_gaps_count,
-            });
-        }
-
-        documents.insert(path, new_document.clone());
-        Ok(OpenedDocument {
+        let opened = OpenedDocument {
             document: new_document,
             detected_format,
             format,
             address_gaps_count,
-        })
+        };
+        Ok(self.insert_or_reuse_cached(path, format_hint, opened))
+    }
+
+    fn insert_or_reuse_cached(&self, path: PathBuf, format_hint: Option<FileFormat>, opened: OpenedDocument) -> OpenedDocument {
+        let mut documents = self.documents.write().expect("documents write lock");
+        if let Some(existing) = documents.get(&path) {
+            let existing_opened = opened_document_from_cached(existing);
+            if cached_format_matches_hint(existing_opened.detected_format, format_hint) {
+                drop(documents);
+                drop(opened);
+                return existing_opened;
+            }
+        }
+
+        let replaced = documents.insert(path, opened.document.clone());
+        drop(documents);
+        drop(replaced);
+        opened
     }
 
     /// Closes a file by removing it from the document cache.
@@ -403,6 +400,31 @@ impl DocumentService {
             let bytes = export_fn(&contents, &address_map, &format_options);
             write_document_bytes(&path, &bytes)
         })
+    }
+}
+
+fn cached_format_matches_hint(cached_format: FileFormat, format_hint: Option<FileFormat>) -> bool {
+    match format_hint {
+        None | Some(FileFormat::Binary) => cached_format == FileFormat::Binary,
+        Some(FileFormat::HexOrMot) => matches!(cached_format, FileFormat::IntelHex | FileFormat::MotorolaSrec),
+        Some(expected) => cached_format == expected,
+    }
+}
+
+fn opened_document_from_cached(document: &Arc<RwLock<Document>>) -> OpenedDocument {
+    let doc_read = document.read().expect("document read lock");
+    let detected_format = doc_read.format;
+    let format = OpenedDocumentFormat::from(detected_format);
+    let address_gaps_count = if doc_read.address_map.has_gaps() {
+        doc_read.address_map.segments.len()
+    } else {
+        0
+    };
+    OpenedDocument {
+        document: document.clone(),
+        detected_format,
+        format,
+        address_gaps_count,
     }
 }
 
@@ -767,5 +789,120 @@ mod tests {
         let mode = std::fs::metadata(&target).expect("stat file").permissions().mode() & 0o777;
         assert_eq!(mode, 0o750);
         assert_eq!(std::fs::read(&target).expect("read file"), b"new-content");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_or_import_file_respects_format_hint_on_cached_path() {
+        let hex_content = ":0400000001020304F2\n:00000001FF\n";
+        let file = TestFile::create("format_switch.hex", hex_content.as_bytes());
+        let service = DocumentService::new();
+
+        // 1. Open as raw binary first.
+        let raw_doc = service.open_file(file.path().to_path_buf()).await.expect("open raw binary");
+        assert_eq!(raw_doc.read().unwrap().format, FileFormat::Binary);
+        assert_eq!(raw_doc.read().unwrap().buffer().data(), hex_content.as_bytes());
+
+        // 2. Import the same path as Intel HEX: must not reuse the cached Binary document.
+        let imported = service
+            .open_or_import_file(file.path().to_path_buf(), Some(FileFormat::IntelHex))
+            .await
+            .expect("import as intel hex");
+        assert_eq!(imported.detected_format, FileFormat::IntelHex);
+        assert_eq!(imported.format, OpenedDocumentFormat::IntelHex);
+        assert_eq!(imported.document.read().unwrap().buffer().data(), &[1, 2, 3, 4]);
+        assert!(!Arc::ptr_eq(&raw_doc, &imported.document));
+
+        // 3. Auto-detect HexOrMot is compatible with cached IntelHex and reuses the same Arc.
+        let reused = service
+            .open_or_import_file(file.path().to_path_buf(), Some(FileFormat::HexOrMot))
+            .await
+            .expect("reuse intel hex via HexOrMot");
+        assert_eq!(reused.detected_format, FileFormat::IntelHex);
+        assert!(Arc::ptr_eq(&imported.document, &reused.document));
+
+        // 4. Re-opening as raw binary (None) must not reuse the cached IntelHex document.
+        let raw_again = service.open_file(file.path().to_path_buf()).await.expect("reopen raw binary");
+        assert_eq!(raw_again.read().unwrap().format, FileFormat::Binary);
+        assert_eq!(raw_again.read().unwrap().buffer().data(), hex_content.as_bytes());
+        assert!(!Arc::ptr_eq(&imported.document, &raw_again));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_or_import_file_distinguishes_base64_and_binary_cache_entries() {
+        let b64_content = b"SGVsbG8=";
+        let file = TestFile::create("sample.b64", b64_content);
+        let service = DocumentService::new();
+
+        let imported = service
+            .open_or_import_file(file.path().to_path_buf(), Some(FileFormat::Base64))
+            .await
+            .expect("import base64");
+        assert_eq!(imported.detected_format, FileFormat::Base64);
+        assert_eq!(imported.document.read().unwrap().buffer().data(), b"Hello");
+
+        let raw = service
+            .open_or_import_file(file.path().to_path_buf(), Some(FileFormat::Binary))
+            .await
+            .expect("open base64 file as binary");
+        assert_eq!(raw.detected_format, FileFormat::Binary);
+        assert_eq!(raw.document.read().unwrap().buffer().data(), b64_content);
+        assert!(!Arc::ptr_eq(&imported.document, &raw.document));
+    }
+
+    #[test]
+    fn insert_or_reuse_cached_uses_existing_metadata_on_compatible_collision_and_replaces_on_mismatch() {
+        let service = DocumentService::new();
+        let path = PathBuf::from("/tmp/xvw_concurrent_collision.hex");
+
+        let gapped_map = AddressMap::from_segments(vec![
+            crate::core::address_map::MemorySegment {
+                buffer_offset: 0,
+                address: 0x1000,
+                length: 2,
+            },
+            crate::core::address_map::MemorySegment {
+                buffer_offset: 2,
+                address: 0x2000,
+                length: 2,
+            },
+        ]);
+        let existing_doc = Arc::new(RwLock::new(
+            Document::new_read_only(path.clone(), Buffer::new(vec![1, 2, 3, 4]))
+                .with_address_map(gapped_map)
+                .with_format(FileFormat::IntelHex),
+        ));
+        service.documents.write().unwrap().insert(path.clone(), existing_doc.clone());
+
+        // Compatible concurrent insert (HexOrMot matches cached IntelHex):
+        // must return `existing_doc` paired with `existing_doc`'s metadata, not the discarded candidate's metadata.
+        let candidate_same = OpenedDocument {
+            document: Arc::new(RwLock::new(
+                Document::new_read_only(path.clone(), Buffer::new(vec![9, 9])).with_format(FileFormat::MotorolaSrec),
+            )),
+            detected_format: FileFormat::MotorolaSrec,
+            format: OpenedDocumentFormat::MotorolaSrecS19,
+            address_gaps_count: 0,
+        };
+        let resolved = service.insert_or_reuse_cached(path.clone(), Some(FileFormat::HexOrMot), candidate_same);
+        assert!(Arc::ptr_eq(&resolved.document, &existing_doc));
+        assert_eq!(resolved.detected_format, FileFormat::IntelHex);
+        assert_eq!(resolved.format, OpenedDocumentFormat::IntelHex);
+        assert_eq!(resolved.address_gaps_count, 2);
+
+        // Incompatible concurrent insert (Binary requested while IntelHex is cached):
+        // must replace cache with the newly loaded Binary document instead of returning IntelHex.
+        let binary_doc = Arc::new(RwLock::new(
+            Document::new_read_only(path.clone(), Buffer::new(b":00000001FF".to_vec())).with_format(FileFormat::Binary),
+        ));
+        let candidate_binary = OpenedDocument {
+            document: binary_doc.clone(),
+            detected_format: FileFormat::Binary,
+            format: OpenedDocumentFormat::Binary,
+            address_gaps_count: 0,
+        };
+        let replaced = service.insert_or_reuse_cached(path.clone(), None, candidate_binary);
+        assert!(Arc::ptr_eq(&replaced.document, &binary_doc));
+        assert_eq!(replaced.detected_format, FileFormat::Binary);
+        assert!(Arc::ptr_eq(service.documents.read().unwrap().get(&path).unwrap(), &binary_doc));
     }
 }
