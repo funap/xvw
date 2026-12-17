@@ -24,10 +24,57 @@ use std::sync::{Arc, Mutex, OnceLock};
 const APPLICATION_CONFIG_DIRECTORY: &str = "xvw";
 const PATTERNS_FILE_NAME: &str = "patterns.toml";
 
-static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static TEMP_FILE_NONCE: AtomicU64 = AtomicU64::new(0);
-static SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static PATTERNS_LOAD_FAILED: AtomicBool = AtomicBool::new(false);
+static SAVE_COORDINATOR: OnceLock<PatternSaveCoordinator> = OnceLock::new();
+
+struct PatternSaveCoordinator {
+    pending_generation: AtomicU64,
+    flushed_generation: AtomicU64,
+    save_lock: Mutex<()>,
+}
+
+impl PatternSaveCoordinator {
+    fn new() -> Self {
+        Self {
+            pending_generation: AtomicU64::new(0),
+            flushed_generation: AtomicU64::new(0),
+            save_lock: Mutex::new(()),
+        }
+    }
+
+    fn global() -> &'static Self {
+        SAVE_COORDINATOR.get_or_init(Self::new)
+    }
+
+    fn begin_save(&self) -> u64 {
+        self.pending_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn save_generation(&self, generation: u64, path: &Path, collection: &PatternCollection) -> Result<bool, PatternServiceError> {
+        let _guard = self.save_lock.lock().expect("patterns save lock");
+        if self.pending_generation.load(Ordering::Acquire) != generation || self.flushed_generation.load(Ordering::Acquire) >= generation {
+            return Ok(false);
+        }
+        PatternService::save_to(path, collection)?;
+        self.flushed_generation.store(generation, Ordering::Release);
+        Ok(true)
+    }
+
+    fn flush_on_quit(&self, path: &Path, collection: &PatternCollection) -> Result<bool, PatternServiceError> {
+        let pending = self.pending_generation.load(Ordering::Acquire);
+        if pending == 0 || pending <= self.flushed_generation.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let _guard = self.save_lock.lock().expect("patterns save lock");
+        let pending = self.pending_generation.load(Ordering::Acquire);
+        if pending <= self.flushed_generation.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        PatternService::save_to(path, collection)?;
+        self.flushed_generation.store(pending, Ordering::Release);
+        Ok(true)
+    }
+}
 
 /// Typed errors returned while reading, writing, importing, or exporting pattern collections.
 #[derive(Debug)]
@@ -112,7 +159,7 @@ fn backup_corrupted_patterns(path: &Path) {
     }
 }
 
-/// Registers a synchronous quit flush so the latest pattern edits are never lost on rapid exit.
+/// Registers a synchronous quit flush so any unflushed pattern edits are never lost on rapid exit.
 pub fn register_quit_handler(cx: &App) {
     cx.on_app_quit(|cx| {
         let collection = cx.try_global::<PatternRegistry>().map(|reg| reg.collection.clone());
@@ -123,16 +170,7 @@ pub fn register_quit_handler(cx: &App) {
             let Some(path) = patterns_path() else {
                 return;
             };
-            if PATTERNS_LOAD_FAILED.load(Ordering::Acquire) && SAVE_GENERATION.load(Ordering::Acquire) == 0 {
-                eprintln!(
-                    "Skipping overwrite of patterns at {} because startup load failed and patterns were not modified",
-                    path.display()
-                );
-                return;
-            }
-            let lock = SAVE_LOCK.get_or_init(|| Mutex::new(()));
-            let _guard = lock.lock().expect("patterns save lock");
-            if let Err(err) = PatternService::save_to(&path, &collection) {
+            if let Err(err) = PatternSaveCoordinator::global().flush_on_quit(&path, &collection) {
                 eprintln!("Failed to save patterns to {}: {err}", path.display());
             }
         }
@@ -159,7 +197,6 @@ impl PatternService {
             Err(PatternServiceError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => PatternCollection::default(),
             Err(err) => {
                 eprintln!("Failed to load patterns from {}: {err}", path.display());
-                PATTERNS_LOAD_FAILED.store(true, Ordering::Release);
                 backup_corrupted_patterns(&path);
                 PatternCollection::default()
             }
@@ -210,15 +247,11 @@ impl PatternService {
         let Some(path) = patterns_path() else {
             return;
         };
-        let generation = SAVE_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        let coordinator = PatternSaveCoordinator::global();
+        let generation = coordinator.begin_save();
         cx.background_executor()
             .spawn(async move {
-                let lock = SAVE_LOCK.get_or_init(|| Mutex::new(()));
-                let _guard = lock.lock().expect("patterns save lock");
-                if SAVE_GENERATION.load(Ordering::Acquire) != generation {
-                    return;
-                }
-                if let Err(err) = Self::save_to(&path, &collection) {
+                if let Err(err) = coordinator.save_generation(generation, &path, &collection) {
                     eprintln!("Failed to save patterns to {}: {err}", path.display());
                 }
             })
@@ -370,5 +403,52 @@ mod tests {
         fs::write(&guard.0, "[[groups]\nbroken = [").expect("write");
         let err = PatternService::load_from(&guard.0).expect_err("must fail");
         assert!(matches!(err, PatternServiceError::Codec(_)));
+    }
+
+    #[test]
+    fn test_quit_flush_skips_when_patterns_unmodified() {
+        let guard = temp_path("quit-unmodified");
+        let coordinator = PatternSaveCoordinator::new();
+        let col = PatternCollection::default();
+
+        // Must not create patterns.toml when user never modified patterns during the session.
+        let flushed = coordinator.flush_on_quit(&guard.0, &col).expect("quit flush");
+        assert!(!flushed, "quit flush must skip writing when no edits were made");
+        assert!(!guard.0.exists(), "quit flush must not create a new file when unmodified");
+
+        // Must not overwrite external edits when unmodified during this session.
+        fs::write(&guard.0, "# external edit\n").expect("seed external content");
+        let flushed_existing = coordinator.flush_on_quit(&guard.0, &col).expect("quit flush existing");
+        assert!(!flushed_existing);
+        assert_eq!(fs::read_to_string(&guard.0).expect("read"), "# external edit\n");
+    }
+
+    #[test]
+    fn test_quit_flush_skips_when_latest_generation_already_saved_and_flushes_pending() {
+        let guard = temp_path("quit-flushed-and-pending");
+        let coordinator = PatternSaveCoordinator::new();
+        let mut col = PatternCollection::default();
+        col.add_group("Protocol");
+
+        // 1. Background save already persisted generation 1 -> quit flush must skip rewriting.
+        let gen1 = coordinator.begin_save();
+        assert!(coordinator.save_generation(gen1, &guard.0, &col).expect("bg save gen1"));
+        assert!(
+            !coordinator.flush_on_quit(&guard.0, &col).expect("quit flush after bg save"),
+            "quit flush must skip when latest generation was already saved"
+        );
+
+        // 2. Generation 2 is queued but not yet flushed by background task -> quit flush must persist it.
+        col.add_group("Headers");
+        let _gen2 = coordinator.begin_save();
+        assert!(
+            coordinator.flush_on_quit(&guard.0, &col).expect("quit flush pending gen2"),
+            "quit flush must persist unflushed edits"
+        );
+        let loaded = PatternService::load_from(&guard.0).expect("load flushed file");
+        assert_eq!(loaded, col);
+
+        // 3. Subsequent quit flush after gen2 was flushed is a no-op.
+        assert!(!coordinator.flush_on_quit(&guard.0, &col).expect("second quit flush"));
     }
 }
