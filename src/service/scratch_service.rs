@@ -100,6 +100,11 @@ impl ScratchService {
 
     /// Determines the next available scratchpad ID considering existing files on disk and open tabs.
     pub fn next_available_id(open_ids: &[usize]) -> usize {
+        let dir = Self::scratches_dir();
+        Self::next_available_id_in(dir.as_deref(), open_ids)
+    }
+
+    fn next_available_id_in(dir: Option<&Path>, open_ids: &[usize]) -> usize {
         let mut max_id = 0;
         for &id in open_ids {
             if id > max_id {
@@ -107,7 +112,7 @@ impl ScratchService {
             }
         }
 
-        if let Some(dir) = Self::scratches_dir()
+        if let Some(dir) = dir
             && let Ok(entries) = fs::read_dir(dir)
         {
             for entry in entries.flatten() {
@@ -129,19 +134,25 @@ impl ScratchService {
         let Some(dir) = Self::scratches_dir() else {
             return Vec::new();
         };
+        Self::list_scratches_in(&dir)
+    }
 
+    fn list_scratches_in(dir: &Path) -> Vec<ScratchEntry> {
         if !dir.exists() {
             return Vec::new();
         }
 
-        let Ok(entries) = fs::read_dir(&dir) else {
+        let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
 
         let mut results = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
                 continue;
             }
 
@@ -153,11 +164,9 @@ impl ScratchService {
             let filename = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let id = Self::extract_id_from_filename(&filename);
 
-            // Read content (or prefix) to extract heading title
-            let content = fs::read_to_string(&path).unwrap_or_default();
+            let content = read_scratch_header_prefix(&path);
             let title = Self::extract_title(&content);
-
-            let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
+            let modified = meta.modified().ok();
             let target_file = Self::extract_target_file(&content);
 
             results.push(ScratchEntry {
@@ -213,6 +222,31 @@ impl ScratchService {
             fs::remove_file(path)?;
         }
         Ok(())
+    }
+}
+
+const SCRATCH_HEADER_SCAN_BYTES: usize = 8 * 1024;
+
+/// Reads at most `SCRATCH_HEADER_SCAN_BYTES` from the start of a scratchpad file,
+/// trimming any incomplete trailing UTF-8 sequence caused by the byte cap.
+fn read_scratch_header_prefix(path: &Path) -> String {
+    use std::io::Read as _;
+
+    let Ok(file) = fs::File::open(path) else {
+        return String::new();
+    };
+    let mut buf = Vec::with_capacity(SCRATCH_HEADER_SCAN_BYTES.min(4096));
+    if file.take(SCRATCH_HEADER_SCAN_BYTES as u64).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    match std::str::from_utf8(&buf) {
+        Ok(_) => String::from_utf8(buf).unwrap_or_default(),
+        Err(err) if err.error_len().is_none() => {
+            let valid_up_to = err.valid_up_to();
+            buf.truncate(valid_up_to);
+            String::from_utf8(buf).unwrap_or_default()
+        }
+        Err(_) => String::from_utf8_lossy(&buf).into_owned(),
     }
 }
 
@@ -392,5 +426,79 @@ mod tests {
         assert!(!ScratchService::is_same_target_file(Path::new(""), Path::new("/foo/bar/firmware.bin")));
         assert!(!ScratchService::is_same_target_file(Path::new("/foo/bar/firmware.bin"), Path::new("")));
         assert!(!ScratchService::is_same_target_file(Path::new(""), Path::new("")));
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            let nonce = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+            let path = std::env::temp_dir().join(format!("xvw_scratch_service_{label}_{}_{nonce}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_read_scratch_header_prefix_bounds_bytes_and_preserves_utf8_boundaries() {
+        let dir = TempDirGuard::new("bounded-utf8");
+        let file_path = dir.0.join("scratch_7.md");
+
+        // Build a large (~32 KiB) Markdown file with 3-byte Japanese UTF-8 characters so the
+        // 8 KiB cutoff lands inside a multi-byte character.
+        let mut content = String::from("---\ntarget_file: /fw/image.bin\n---\n# 日本語タイトル\n\n");
+        while content.len() < super::SCRATCH_HEADER_SCAN_BYTES * 4 {
+            content.push_str("あいうえおかきくけこ");
+        }
+        if content.is_char_boundary(super::SCRATCH_HEADER_SCAN_BYTES) {
+            content.insert(content.find("あ").expect("japanese payload"), ' ');
+        }
+        assert!(
+            !content.is_char_boundary(super::SCRATCH_HEADER_SCAN_BYTES),
+            "test fixture must cut inside a multi-byte UTF-8 character at the byte limit"
+        );
+        std::fs::write(&file_path, &content).expect("write large scratch");
+
+        let prefix = super::read_scratch_header_prefix(&file_path);
+        assert!(
+            prefix.len() <= super::SCRATCH_HEADER_SCAN_BYTES,
+            "header scan must read at most {} bytes, got {}",
+            super::SCRATCH_HEADER_SCAN_BYTES,
+            prefix.len()
+        );
+        assert!(!prefix.contains('\u{FFFD}'), "bounded UTF-8 slice must not produce replacement chars");
+        assert_eq!(ScratchService::extract_title(&prefix), Some("日本語タイトル".to_string()));
+        assert_eq!(ScratchService::extract_target_file(&prefix), Some(std::path::PathBuf::from("/fw/image.bin")));
+    }
+
+    #[test]
+    fn test_list_scratches_in_and_next_available_id_in_are_deterministic() {
+        let dir = TempDirGuard::new("list-and-next-id");
+        std::fs::write(dir.0.join("scratch_2.md"), "---\ntarget_file: /a/fw.bin\n---\n# Second\n").expect("write scratch_2");
+        std::fs::write(dir.0.join("scratch_5.md"), "# Fifth\nBody").expect("write scratch_5");
+        std::fs::write(dir.0.join("notes.txt"), "# Ignored non-markdown").expect("write notes.txt");
+        std::fs::create_dir(dir.0.join("subdir.md")).expect("create subdir");
+
+        // Exact deterministic next_available_id checks isolated from host config_dir.
+        assert_eq!(ScratchService::next_available_id_in(Some(&dir.0), &[]), 6);
+        assert_eq!(ScratchService::next_available_id_in(Some(&dir.0), &[1, 9]), 10);
+        assert_eq!(ScratchService::next_available_id_in(None, &[1, 3]), 4);
+
+        let entries = ScratchService::list_scratches_in(&dir.0);
+        assert_eq!(entries.len(), 2);
+        let entry2 = entries.iter().find(|e| e.id == Some(2)).expect("scratch_2 entry");
+        assert_eq!(entry2.title.as_deref(), Some("Second"));
+        assert_eq!(entry2.target_file, Some(std::path::PathBuf::from("/a/fw.bin")));
+
+        let entry5 = entries.iter().find(|e| e.id == Some(5)).expect("scratch_5 entry");
+        assert_eq!(entry5.title.as_deref(), Some("Fifth"));
+        assert_eq!(entry5.target_file, None);
     }
 }
