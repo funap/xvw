@@ -413,14 +413,6 @@ impl DocumentService {
         opened
     }
 
-    /// Closes a file by removing it from the document cache.
-    #[allow(dead_code)]
-    pub fn close_file(&self, path: &std::path::Path) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let removed = self.registry.write().expect("registry write lock").documents.remove(&path);
-        drop(removed);
-    }
-
     /// Writes the current document snapshot to its path on a background
     /// executor. The document lock is released before any filesystem await.
     pub fn save_document(&self, document: Arc<RwLock<Document>>, cx: &App) -> Task<Result<(), DocumentServiceError>> {
@@ -636,10 +628,6 @@ mod tests {
 
         let second = service.open_file(file.path().to_path_buf()).await.expect("open cached file");
         assert!(Arc::ptr_eq(&first, &second), "opening a cached path must reuse its document");
-
-        service.close_file(file.path());
-        let reopened = service.open_file(file.path().to_path_buf()).await.expect("reopen test file");
-        assert!(!Arc::ptr_eq(&first, &reopened), "closing a file must evict its cached document");
     }
 
     #[tokio::test(flavor = "current_thread")]

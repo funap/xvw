@@ -22,20 +22,6 @@ impl CompressionService {
         Self
     }
 
-    /// Scans `buffer` across `segments` for `algorithm` streams on a background thread with cooperative cancellation.
-    #[allow(dead_code)]
-    pub fn scan_document(
-        &self,
-        algorithm: CompressionAlgorithm,
-        buffer: Buffer,
-        segments: Vec<Range<usize>>,
-        max_results: usize,
-        cancel: Arc<AtomicBool>,
-        cx: &App,
-    ) -> Task<CompressionScanResult> {
-        self.scan_document_with(algorithm, buffer, segments, max_results, cancel, |result| result, cx)
-    }
-
     /// Scans `buffer` across `segments` for `algorithm` streams on a background thread and transforms the
     /// [`CompressionScanResult`] on the same worker thread before returning to the caller.
     #[allow(clippy::too_many_arguments)]
