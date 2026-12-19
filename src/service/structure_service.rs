@@ -378,7 +378,9 @@ impl StructureService {
             })
             .detach();
 
-        let editor_entity = editor_entity.clone();
+        // Hold only a weak handle: a strong `Entity<Editor>` here would keep a closed
+        // tab's editor (and its buffer) alive until the parse finishes.
+        let editor_entity = editor_entity.downgrade();
         cx.spawn(async move |cx| {
             const MAX_FIELDS_PER_UPDATE: usize = 1024;
             let mut completed_or_stale = false;
@@ -404,16 +406,26 @@ impl StructureService {
                 });
 
                 let (should_continue, has_more_fields, changed_path) = match delivery {
-                    ParseUpdateDelivery::Applied {
+                    Ok(ParseUpdateDelivery::Applied {
                         should_continue,
                         has_more_fields,
                         changed_path,
-                    } => (should_continue, has_more_fields, changed_path),
-                    ParseUpdateDelivery::Stale(stale_batch) => {
+                    }) => (should_continue, has_more_fields, changed_path),
+                    Ok(ParseUpdateDelivery::Stale(stale_batch)) => {
                         completed_or_stale = true;
                         let executor = cx.background_executor();
                         mailbox.close_and_discard(executor);
                         stale_batch.discard_on_background(executor);
+                        break;
+                    }
+                    Err(_) => {
+                        // The editor was closed; its structure state already cancelled the parser.
+                        completed_or_stale = true;
+                        let executor = cx.background_executor();
+                        mailbox.close_and_discard(executor);
+                        if let Some(unapplied) = batch.take() {
+                            unapplied.discard_on_background(executor);
+                        }
                         break;
                     }
                 };
@@ -436,7 +448,8 @@ impl StructureService {
             }
 
             if !completed_or_stale {
-                editor_entity.update(cx, |editor, cx| {
+                // `Err` means the editor is already gone, so there is no state to finalize.
+                let _ = editor_entity.update(cx, |editor, cx| {
                     if finalize_aborted_parse(editor, generation) {
                         cx.notify();
                     }
@@ -470,7 +483,7 @@ impl StructureService {
         }
 
         let buffer = doc_arc.read().map(|doc| doc.buffer().clone()).unwrap_or_else(|_| Buffer::empty());
-        let editor_entity = editor_entity.clone();
+        let editor_entity = editor_entity.downgrade();
         let parse_task = cx.background_executor().spawn(async move {
             let total_size = buffer.len();
             let result = decode_protobuf_buffer(buffer.data(), &config, Some(&cancel_token_clone));
@@ -484,16 +497,20 @@ impl StructureService {
             let Some(res) = parse_task.await else {
                 return;
             };
-            let changed_path = editor_entity.update(cx, |editor, cx| {
-                if editor.structure.generation != generation || cancel_token.load(Ordering::Relaxed) {
-                    return None;
-                }
-                editor.set_parse_result_arc(res);
-                editor.structure.finish_parse();
-                editor.structure.cancel_token = None;
-                cx.notify();
-                editor.document.read().ok().map(|doc| doc.path().to_path_buf())
-            });
+            // `Err` means the editor was closed while parsing; nothing to apply.
+            let changed_path = editor_entity
+                .update(cx, |editor, cx| {
+                    if editor.structure.generation != generation || cancel_token.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    editor.set_parse_result_arc(res);
+                    editor.structure.finish_parse();
+                    editor.structure.cancel_token = None;
+                    cx.notify();
+                    editor.document.read().ok().map(|doc| doc.path().to_path_buf())
+                })
+                .ok()
+                .flatten();
 
             if let Some(path) = changed_path {
                 cx.update(|cx| {
