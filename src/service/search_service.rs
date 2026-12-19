@@ -47,7 +47,14 @@ pub fn execute_limited_search(
     cancel: Option<&AtomicBool>,
 ) -> LimitedSearchResult {
     let compiled = search::compile_search(query, mode, encoding, flags)?;
-    let raw_ranges = search::find_ranges_segmented(data, &compiled, search::SearchLimit::Count(max_results + 1), segments, None, cancel);
+    let raw_ranges = search::find_ranges_segmented(
+        data,
+        &compiled,
+        search::SearchLimit::Count(max_results.saturating_add(1)),
+        segments,
+        None,
+        cancel,
+    );
     let truncated = raw_ranges.len() > max_results;
     let ranges: Vec<Range<usize>> = if truncated {
         raw_ranges.into_iter().take(max_results).collect()
@@ -169,5 +176,15 @@ mod tests {
         assert!(!limited.overview_tail_ranges.is_empty());
         assert!(limited.overview_tail_ranges.iter().any(|r| r.start == 1500));
         assert!(limited.overview_tail_ranges.iter().any(|r| r.start == 1900));
+    }
+
+    #[test]
+    fn test_execute_limited_search_usize_max_does_not_overflow() {
+        let data = [0xAA, 0xBB, 0xAA];
+        let output = execute_limited_search(&data, "AA", SearchMode::Hex, Encoding::Utf8, TextSearchFlags::default(), &[], usize::MAX, None)
+            .expect("usize::MAX limit must succeed without overflow");
+        assert!(!output.truncated);
+        assert_eq!(output.ranges, vec![0..1, 2..3]);
+        assert!(output.overview_tail_ranges.is_empty());
     }
 }
