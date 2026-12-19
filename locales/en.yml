@@ -786,6 +786,7 @@ workspace:
   notify_exported_diff_html_truncated: "Exported Diff HTML to %{file} (%{rows} rows; truncated at row cap, %{omitted} chunk(s) omitted)"
   notify_failed_export_diff_html: "Failed to export Diff HTML: %{detail}"
   notify_failed_parse_ksy: "Failed to parse structure definition: %{detail}"
+  notify_ksy_import_warning: "Some .ksy imports could not be resolved (loaded without them): %{detail}"
   notify_failed_read_ksy: "Failed to read structure file: %{detail}"
   notify_failed_load_proto: "Failed to load .proto schema: %{detail}"
   notify_cannot_save_read_only: "Cannot save: document is in read-only mode. Toggle read-only mode or use Save As."

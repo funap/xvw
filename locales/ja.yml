@@ -786,6 +786,7 @@ workspace:
   notify_exported_diff_html_truncated: "差分 HTML を %{file} にエクスポートしました（%{rows} 行、行数上限により %{omitted} チャンクを省略）"
   notify_failed_export_diff_html: "差分 HTML のエクスポートに失敗しました: %{detail}"
   notify_failed_parse_ksy: "構造体定義の解析に失敗しました: %{detail}"
+  notify_ksy_import_warning: ".ksy の一部の import を解決できませんでした(それらなしで読み込みました): %{detail}"
   notify_failed_read_ksy: "構造体ファイルの読み込みに失敗しました: %{detail}"
   notify_failed_load_proto: ".proto スキーマの読み込みに失敗しました: %{detail}"
   notify_cannot_save_read_only: "保存できません: ドキュメントは読み取り専用モードです。読み取り専用を解除するか「名前を付けて保存」を使用してください。"

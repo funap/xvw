@@ -859,7 +859,7 @@ impl Workspace {
         let view = cx.entity().clone();
         cx.spawn_in(window, async move |_, window| {
             enum LoadKsyResult {
-                Ok(PathBuf, Box<crate::core::structure::KsyDefinition>),
+                Ok(PathBuf, Box<crate::core::structure::KsyDefinition>, Option<String>),
                 ReadErr(PathBuf, std::io::Error),
                 ParseErr(serde_yaml::Error),
             }
@@ -869,7 +869,7 @@ impl Workspace {
                     cx.background_executor().spawn(async move {
                         let canonical_path = path.canonicalize().unwrap_or(path);
                         match crate::service::structure_service::load_ksy_for_ui(&canonical_path) {
-                            Ok(ksy) => LoadKsyResult::Ok(canonical_path, Box::new(ksy)),
+                            Ok(loaded) => LoadKsyResult::Ok(canonical_path, Box::new(loaded.ksy), loaded.import_warning.map(|warning| warning.to_string())),
                             Err(crate::service::structure_service::KsyLoadError::Parse(err)) => LoadKsyResult::ParseErr(err),
                             Err(crate::service::structure_service::KsyLoadError::Read(err)) => LoadKsyResult::ReadErr(canonical_path, err),
                         }
@@ -879,12 +879,21 @@ impl Workspace {
             let Some(load_task) = load_task else { return };
 
             match load_task.await {
-                LoadKsyResult::Ok(canonical_path, ksy) => {
+                LoadKsyResult::Ok(canonical_path, ksy, import_warning) => {
+                    if let Some(detail) = &import_warning {
+                        eprintln!("KSY import warning for {:?}: {}", canonical_path, detail);
+                    }
                     window
                         .update(|window, cx| {
                             view.update(cx, |this, cx| {
                                 this.apply_loaded_structure_definition(target_editor, canonical_path, *ksy, window, cx);
                             });
+                            if let Some(detail) = import_warning {
+                                window.push_notification(
+                                    notification::warning(rust_i18n::t!("workspace.notify_ksy_import_warning", detail = detail).into_owned()),
+                                    cx,
+                                );
+                            }
                         })
                         .ok();
                 }

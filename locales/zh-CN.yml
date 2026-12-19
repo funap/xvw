@@ -786,6 +786,7 @@ workspace:
   notify_exported_diff_html_truncated: "已将差异 HTML 导出至 %{file}（%{rows} 行；达到行数上限，省略了 %{omitted} 个块）"
   notify_failed_export_diff_html: "导出差异 HTML 失败：%{detail}"
   notify_failed_parse_ksy: "解析结构定义失败：%{detail}"
+  notify_ksy_import_warning: "部分 .ksy 导入无法解析(已在缺少它们的情况下加载):%{detail}"
   notify_failed_read_ksy: "读取结构文件失败：%{detail}"
   notify_failed_load_proto: "加载 .proto 模式失败：%{detail}"
   notify_cannot_save_read_only: "无法保存：文档处于只读模式。请切换只读模式或使用“另存为”。"

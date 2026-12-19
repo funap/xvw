@@ -786,6 +786,7 @@ workspace:
   notify_exported_diff_html_truncated: "Diff HTML esportato in %{file} (%{rows} righe; troncato al limite di righe, %{omitted} blocchi omessi)"
   notify_failed_export_diff_html: "Impossibile esportare Diff HTML: %{detail}"
   notify_failed_parse_ksy: "Impossibile analizzare la definizione di struttura: %{detail}"
+  notify_ksy_import_warning: "Impossibile risolvere alcuni import .ksy (caricato senza di essi): %{detail}"
   notify_failed_read_ksy: "Impossibile leggere il file di struttura: %{detail}"
   notify_failed_load_proto: "Impossibile caricare lo schema .proto: %{detail}"
   notify_cannot_save_read_only: "Impossibile salvare: il documento è in modalità sola lettura. Disattiva la sola lettura o usa Salva con nome."

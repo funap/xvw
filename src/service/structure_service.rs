@@ -220,7 +220,13 @@ pub enum KsyImportError {
 
 impl std::fmt::Display for KsyImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::ImportNotFound { import_key, base_dir } => {
+                write!(f, "import '{import_key}' was not found (searched from {})", base_dir.display())
+            }
+            Self::Read { path, source } => write!(f, "failed to read {}: {source}", path.display()),
+            Self::Parse { path, source } => write!(f, "failed to parse {}: {source}", path.display()),
+        }
     }
 }
 
@@ -261,12 +267,20 @@ pub fn load_ksy_from_path_with_imports(path: &std::path::Path) -> Result<KsyDefi
     Ok(ksy)
 }
 
+/// A `.ksy` definition loaded for UI presentation.
+pub struct LoadedKsy {
+    pub ksy: KsyDefinition,
+    /// Set when companion `meta.imports` could not be fully resolved from disk.
+    /// The definition is still usable, but types from the failed import are unavailable.
+    pub import_warning: Option<KsyImportError>,
+}
+
 /// Loads a `.ksy` file for UI presentation, resolving companion imports on disk best-effort.
-pub fn load_ksy_for_ui(path: &std::path::Path) -> Result<KsyDefinition, KsyLoadError> {
+pub fn load_ksy_for_ui(path: &std::path::Path) -> Result<LoadedKsy, KsyLoadError> {
     let contents = std::fs::read_to_string(path).map_err(KsyLoadError::Read)?;
     let mut ksy = serde_yaml::from_str::<KsyDefinition>(&contents).map_err(KsyLoadError::Parse)?;
-    let _ = resolve_ksy_disk_imports(&mut ksy, path);
-    Ok(ksy)
+    let import_warning = resolve_ksy_disk_imports(&mut ksy, path).err();
+    Ok(LoadedKsy { ksy, import_warning })
 }
 
 /// Errors returned while loading a `.proto` structure definition from disk.
@@ -888,6 +902,72 @@ mod tests {
         assert_eq!(res.fields[1].children[0].value.to_i64(), 0x34);
 
         let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    struct KsyTempDir(std::path::PathBuf);
+
+    impl KsyTempDir {
+        fn new(tag: &str) -> Self {
+            let unique = format!(
+                "xvw_ksy_{tag}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            );
+            let dir = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for KsyTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_load_ksy_for_ui_reports_unresolved_import_as_warning() {
+        let dir = KsyTempDir::new("missing_import");
+        let main_path = dir.0.join("main.ksy");
+        std::fs::write(
+            &main_path,
+            "meta:\n  id: main\n  imports:\n    - does_not_exist\nseq:\n  - id: a\n    type: u1\n",
+        )
+        .unwrap();
+
+        let loaded = load_ksy_for_ui(&main_path)
+            .ok()
+            .expect("definition itself is valid, so loading must still succeed");
+        assert_eq!(loaded.ksy.meta.id, "main");
+        match loaded.import_warning {
+            Some(KsyImportError::ImportNotFound { import_key, .. }) => assert_eq!(import_key, "does_not_exist"),
+            other => panic!("expected ImportNotFound warning, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_load_ksy_for_ui_has_no_warning_when_imports_resolve() {
+        let dir = KsyTempDir::new("ok_import");
+        std::fs::write(dir.0.join("rel.ksy"), "meta:\n  id: rel\nseq:\n  - id: x\n    type: u1\n").unwrap();
+        let main_path = dir.0.join("main.ksy");
+        std::fs::write(&main_path, "meta:\n  id: main\n  imports:\n    - rel\nseq:\n  - id: r\n    type: rel\n").unwrap();
+
+        let loaded = load_ksy_for_ui(&main_path).ok().expect("load");
+        assert!(loaded.import_warning.is_none(), "unexpected warning: {:?}", loaded.import_warning);
+    }
+
+    #[test]
+    fn test_ksy_import_error_display_is_human_readable() {
+        let err = KsyImportError::ImportNotFound {
+            import_key: "common/item".into(),
+            base_dir: std::path::PathBuf::from("/defs"),
+        };
+        let text = err.to_string();
+        assert!(text.contains("common/item"), "message must name the import: {text}");
+        assert!(!text.contains("ImportNotFound"), "message must not be a Debug dump: {text}");
     }
 
     #[test]
