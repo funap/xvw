@@ -136,6 +136,19 @@ impl<E> Default for DocumentRegistry<E> {
 }
 
 impl<E: EditorHandle> DocumentRegistry<E> {
+    fn is_known_key(&self, path: &Path) -> bool {
+        self.editors.contains_key(path) || self.documents.contains_key(path)
+    }
+
+    /// Resolves the registry key (canonical path) for `path`.
+    ///
+    /// Registry keys are always canonical, so a path that already matches a
+    /// registered key is returned as-is without touching the filesystem. Only
+    /// unknown paths fall back to `canonicalize`.
+    fn resolve_key_with(&self, path: &Path, canonicalize: impl FnOnce(&Path) -> PathBuf) -> PathBuf {
+        if self.is_known_key(path) { path.to_path_buf() } else { canonicalize(path) }
+    }
+
     fn register_editor(&mut self, path: PathBuf, editor: E) {
         let list = self.editors.entry(path).or_default();
         list.retain(|w| w.is_alive() && w.id() != editor.id());
@@ -203,9 +216,17 @@ impl DocumentService {
         }
     }
 
+    /// Resolves the canonical registry key for `path`, skipping the `canonicalize`
+    /// syscall when `path` is already a registered key (the common hot-path case).
+    /// Only a miss (e.g. first registration of a path) touches the filesystem.
+    fn resolve_key(&self, path: &Path) -> PathBuf {
+        let registry = self.registry.read().expect("registry read lock");
+        registry.resolve_key_with(path, |p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+    }
+
     /// Registers an editor weak entity for a given document path to receive live change notifications.
     pub fn register_editor(&self, path: PathBuf, editor: WeakEntity<Editor>) {
-        let path = path.canonicalize().unwrap_or(path);
+        let path = self.resolve_key(&path);
         self.registry.write().expect("registry write lock").register_editor(path, editor);
     }
 
@@ -215,14 +236,14 @@ impl DocumentService {
     /// same path. Once the last editor is released, the document cache entry
     /// is evicted atomically so a future open starts with a fresh document state.
     pub fn release_editor(&self, path: &Path, editor_id: EntityId) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = self.resolve_key(path);
         let evicted = self.registry.write().expect("registry write lock").release_editor(&path, editor_id);
         drop(evicted);
     }
 
     /// Updates the document cache key when a document is renamed / saved-as.
     pub fn retarget_document_cache(&self, old_path: &Path, new_path: PathBuf) {
-        let old_path = old_path.canonicalize().unwrap_or_else(|_| old_path.to_path_buf());
+        let old_path = self.resolve_key(old_path);
         let new_path = new_path.canonicalize().unwrap_or(new_path);
         let replaced = self.registry.write().expect("registry write lock").retarget(&old_path, new_path);
         drop(replaced);
@@ -260,7 +281,7 @@ impl DocumentService {
 
     /// Notifies all active editors viewing the document at `path` to invalidate layout and repaint.
     pub fn notify_document_changed(&self, path: &Path, cx: &mut App) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = self.resolve_key(path);
         let editors_to_notify: Vec<Entity<Editor>> = {
             let mut registry = self.registry.write().expect("registry write lock");
             if let Some(list) = registry.editors.get_mut(&path) {
@@ -601,7 +622,7 @@ mod tests {
     fn test_document_service_register_empty() {
         let service = DocumentService::new();
         let path = PathBuf::from("test_doc.bin");
-        assert!(service.registry.read().unwrap().editors.get(&path).is_none());
+        assert!(!service.registry.read().unwrap().editors.contains_key(&path));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1108,6 +1129,38 @@ mod tests {
         assert!(evicted.as_ref().is_some_and(|d| Arc::ptr_eq(d, &doc)));
         assert!(!registry.documents.contains_key(&path));
         assert!(!registry.editors.contains_key(&path));
+    }
+
+    #[test]
+    fn test_registry_resolve_key_skips_canonicalize_for_registered_path() {
+        let mut registry = DocumentRegistry::<FakeEditor>::default();
+        let key = PathBuf::from("/tmp/xvw_resolve_hit.bin");
+        registry.register_editor(key.clone(), FakeEditor::live(1));
+
+        let calls = std::cell::Cell::new(0usize);
+        let resolved = registry.resolve_key_with(&key, |p| {
+            calls.set(calls.get() + 1);
+            p.to_path_buf()
+        });
+        assert_eq!(resolved, key);
+        assert_eq!(
+            calls.get(),
+            0,
+            "registered keys are already canonical; the hot path must not hit the filesystem"
+        );
+    }
+
+    #[test]
+    fn test_registry_resolve_key_canonicalizes_on_miss() {
+        let registry = DocumentRegistry::<FakeEditor>::default();
+        let calls = std::cell::Cell::new(0usize);
+        let canonical = PathBuf::from("/tmp/xvw_resolve_canonical.bin");
+        let resolved = registry.resolve_key_with(Path::new("/tmp/./xvw_resolve_alias.bin"), |_| {
+            calls.set(calls.get() + 1);
+            canonical.clone()
+        });
+        assert_eq!(resolved, canonical);
+        assert_eq!(calls.get(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
