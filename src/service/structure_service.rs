@@ -70,13 +70,20 @@ impl ParseUpdateMailbox {
     }
 
     pub(crate) fn publish(&self, progress: ParseProgress) {
+        let discarded = self.enqueue(progress);
+        crate::core::dealloc::discard_in_background(discarded);
+    }
+
+    /// Stores `progress` in the pending slot and returns the queued field chunks
+    /// that were superseded, so the caller can drop them after the lock is released.
+    fn enqueue(&self, progress: ParseProgress) -> Vec<Arc<[ParsedField]>> {
         if self.closed.load(Ordering::Acquire) {
-            return;
+            return Vec::new();
         }
 
         let mut pending = self.pending.lock().expect("parse update mailbox lock");
         if self.closed.load(Ordering::Acquire) {
-            return;
+            return Vec::new();
         }
         let update = pending.get_or_insert_with(|| PendingParseUpdate {
             definition_id: progress.definition_id.clone(),
@@ -96,15 +103,19 @@ impl ParseUpdateMailbox {
         if !progress.fields.is_empty() {
             update.fields.push_back(progress.fields);
         }
+        let mut discarded = Vec::new();
         if progress.parse_result.is_some() {
             update.parse_result = progress.parse_result;
             // The final result contains every field. Discarding queued partial
             // chunks prevents stale intermediate work from delaying completion.
-            update.fields.clear();
+            // The chunks are handed back so their (potentially huge) drop runs
+            // after the mailbox lock is released.
+            discarded = std::mem::take(&mut update.fields).into_iter().collect();
         }
 
         drop(pending);
         self.notify.notify_one();
+        discarded
     }
 
     pub(crate) fn close(&self) {
@@ -771,6 +782,54 @@ mod tests {
         // 5. Close mailbox
         mailbox.close();
         assert!(mailbox.closed.load(Ordering::Acquire));
+    }
+
+    fn sample_field_chunk(id: &str) -> Arc<[ParsedField]> {
+        Arc::from(vec![ParsedField {
+            id: id.into(),
+            field_type: "u1".into(),
+            offset: 0,
+            size: 1,
+            value: crate::core::structure::FieldValue::U8(1),
+            color: crate::core::color::RgbaColor::new(0, 0, 0, 255),
+            description: None,
+            children: Vec::new(),
+            enum_label: None,
+            is_instance: false,
+        }])
+    }
+
+    fn progress_with(fields: Arc<[ParsedField]>, parse_result: Option<Arc<ParseResult>>) -> ParseProgress {
+        ParseProgress {
+            definition_id: "demo".into(),
+            fields,
+            parsed_offset: 1,
+            total_bytes: 1,
+            is_done: parse_result.is_some(),
+            is_finalizing: false,
+            errors: Vec::new(),
+            parse_result,
+        }
+    }
+
+    #[test]
+    fn test_mailbox_enqueue_returns_superseded_chunks_for_drop_outside_lock() {
+        let mailbox = ParseUpdateMailbox::new();
+        let first = sample_field_chunk("a");
+        let second = sample_field_chunk("b");
+        assert!(mailbox.enqueue(progress_with(first.clone(), None)).is_empty());
+        assert!(mailbox.enqueue(progress_with(second.clone(), None)).is_empty());
+
+        // The final result supersedes both queued partial chunks. They must be handed
+        // back so the (potentially huge) Arc drops happen after the mutex is released.
+        let discarded = mailbox.enqueue(progress_with(Arc::from(Vec::new()), Some(Arc::new(ParseResult::empty("demo".into())))));
+        assert_eq!(discarded.len(), 2, "superseded chunks must be returned to the caller");
+        assert!(discarded.iter().any(|c| Arc::ptr_eq(c, &first)));
+        assert!(discarded.iter().any(|c| Arc::ptr_eq(c, &second)));
+
+        let batch = mailbox.take_batch(100).expect("final batch");
+        assert!(batch.parse_result.is_some());
+        assert!(batch.fields.is_empty());
     }
 
     #[test]
