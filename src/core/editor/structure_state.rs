@@ -16,7 +16,7 @@ pub enum StructureParseStatus {
 }
 
 /// Encapsulates structure parsing and inline visualization state for [`Editor`].
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct EditorStructureState {
     pub status: StructureParseStatus,
     pub progress_offset: usize,
@@ -45,6 +45,16 @@ impl Default for EditorStructureState {
             collapsed_struct_ids: Arc::new(HashSet::new()),
             show_inline_structure_view: true,
             layout_version: 0,
+        }
+    }
+}
+
+impl Drop for EditorStructureState {
+    /// Closing an editor must stop its background parse; otherwise the parser keeps
+    /// burning CPU and holding the document buffer until it finishes on its own.
+    fn drop(&mut self) {
+        if let Some(token) = self.cancel_token.take() {
+            token.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -189,5 +199,34 @@ impl EditorStructureState {
     pub fn finish_parse(&mut self) {
         self.status = StructureParseStatus::Idle;
         self.bump_layout_version();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_state_cancels_in_flight_parse() {
+        let token = Arc::new(AtomicBool::new(false));
+        let mut state = EditorStructureState::new();
+        state.start_async_parse(16, token.clone());
+        assert!(!token.load(Ordering::SeqCst));
+
+        drop(state);
+
+        assert!(token.load(Ordering::SeqCst), "closing an editor must cancel its running structure parse");
+    }
+
+    #[test]
+    fn dropping_idle_state_leaves_unrelated_token_untouched() {
+        let token = Arc::new(AtomicBool::new(false));
+        let mut state = EditorStructureState::new();
+        state.start_async_parse(16, token.clone());
+        state.cancel_token = None;
+
+        drop(state);
+
+        assert!(!token.load(Ordering::SeqCst));
     }
 }
