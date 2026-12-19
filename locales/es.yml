@@ -786,6 +786,7 @@ workspace:
   notify_exported_diff_html_truncated: "Diff HTML exportado a %{file} (%{rows} filas; truncado en el límite, %{omitted} bloque(s) omitido(s))"
   notify_failed_export_diff_html: "Error al exportar Diff HTML: %{detail}"
   notify_failed_parse_ksy: "Error al analizar definición de estructura: %{detail}"
+  notify_ksy_import_warning: "No se pudieron resolver algunas importaciones .ksy (cargado sin ellas): %{detail}"
   notify_failed_read_ksy: "Error al leer archivo de estructura: %{detail}"
   notify_failed_load_proto: "Error al cargar esquema .proto: %{detail}"
   notify_cannot_save_read_only: "No se puede guardar: el documento está en modo solo lectura. Desactive solo lectura o use Guardar como."

@@ -786,6 +786,7 @@ workspace:
   notify_exported_diff_html_truncated: "Diff HTML exporté vers %{file} (%{rows} lignes ; tronqué au plafond, %{omitted} bloc(s) omis)"
   notify_failed_export_diff_html: "Échec de l'exportation du Diff HTML : %{detail}"
   notify_failed_parse_ksy: "Échec de l'analyse de la définition de structure : %{detail}"
+  notify_ksy_import_warning: "Certains imports .ksy n'ont pas pu être résolus (chargé sans eux) : %{detail}"
   notify_failed_read_ksy: "Échec de la lecture du fichier de structure : %{detail}"
   notify_failed_load_proto: "Échec du chargement du schéma .proto : %{detail}"
   notify_cannot_save_read_only: "Impossible d'enregistrer : le document est en lecture seule. Désactivez la lecture seule ou utilisez Enregistrer sous."
