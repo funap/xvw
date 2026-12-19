@@ -216,12 +216,17 @@ impl ScratchService {
         Ok(())
     }
 
-    /// Deletes a scratchpad file from disk.
+    /// Deletes a scratchpad file from disk, treating an already-missing file as success.
     pub fn delete_scratch(path: &Path) -> Result<(), ScratchServiceError> {
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
-        Ok(())
+        delete_scratch_with(path, |target| fs::remove_file(target))
+    }
+}
+
+fn delete_scratch_with(path: &Path, remove_file: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), ScratchServiceError> {
+    match remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -500,5 +505,44 @@ mod tests {
         let entry5 = entries.iter().find(|e| e.id == Some(5)).expect("scratch_5 entry");
         assert_eq!(entry5.title.as_deref(), Some("Fifth"));
         assert_eq!(entry5.target_file, None);
+    }
+
+    #[test]
+    fn test_delete_scratch_ignores_concurrent_not_found() {
+        let dir = TempDirGuard::new("delete-toctou");
+        let path = dir.0.join("scratch_1.md");
+        std::fs::write(&path, "# Test\n").expect("seed file");
+
+        let res = super::delete_scratch_with(&path, |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "removed concurrently")));
+        assert!(res.is_ok(), "NotFound during delete must be treated as already deleted: {res:?}");
+    }
+
+    #[test]
+    fn test_delete_scratch_propagates_non_not_found_error() {
+        let dir = TempDirGuard::new("delete-err");
+        let path = dir.0.join("scratch_1.md");
+        std::fs::write(&path, "# Test\n").expect("seed file");
+
+        let res = super::delete_scratch_with(&path, |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")));
+        match res {
+            Err(super::ScratchServiceError::Io(err)) => assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied),
+            other => panic!("expected PermissionDenied Io error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_delete_scratch_handles_missing_file_and_dangling_symlink() {
+        let dir = TempDirGuard::new("delete-missing-and-symlink");
+        let missing = dir.0.join("does_not_exist.md");
+        assert!(ScratchService::delete_scratch(&missing).is_ok());
+
+        #[cfg(unix)]
+        {
+            let link = dir.0.join("dangling_scratch.md");
+            std::os::unix::fs::symlink(dir.0.join("missing_target.md"), &link).expect("create dangling symlink");
+            assert!(link.symlink_metadata().is_ok(), "dangling symlink must exist before delete");
+            ScratchService::delete_scratch(&link).expect("deleting dangling symlink must succeed");
+            assert!(link.symlink_metadata().is_err(), "dangling symlink must be removed");
+        }
     }
 }
