@@ -1,6 +1,6 @@
 [package]
 name = "xvw"
-version = "0.17.0"
+version = "0.17.1"
 edition = "2024"
 description = "A hex editor for reverse engineering and binary analysis."
 readme = "README.md"
@@ -14,7 +14,7 @@ dirs = "7.0.0"
 gpui-kit = { version = "1.0.0", features = ["tree-sitter-markdown"] }
 rust-embed = "8.14.0"
 anyhow = "1.0.105"
-tokio = { version = "1.54.1", features = ["full"] }
+tokio = { version = "1.54.2", features = ["full"] }
 autocorrect = "2.14.2"
 serde = { version = "1.0.230", features = ["derive"] }
 schemars = "1.2.3"
@@ -31,7 +31,7 @@ encoding_rs = "0.8.44"
 getrandom = "0.4.4"
 lsp-types = "0.97.0"
 regex = "1.13.2"
-rust-i18n = "4.2"
+rust-i18n = "4.2.4"
 sys-locale = "0.3"
 
 [profile.test]
