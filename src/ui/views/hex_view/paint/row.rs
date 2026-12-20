@@ -20,7 +20,6 @@ use crate::core::radix::{ByteGroupSize, DisplayRadix, HexCase, digit_count};
 use crate::core::structure::{IndexedField, ParseResult};
 use crate::ui::color::BookmarkColorExt;
 use crate::ui::icon::IconName;
-use gpui::TransformationMatrix;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::IconNamed;
 use gpui_kit::*;
