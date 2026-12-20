@@ -1,7 +1,6 @@
 use super::color::ensure_contrast;
 use crate::core::radix::HexCase;
 use crate::core::structure::{IndexedField, ParseResult};
-use gpui::Font;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::*;
 use std::borrow::Cow;

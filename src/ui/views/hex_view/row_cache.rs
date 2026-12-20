@@ -23,8 +23,8 @@ pub struct CachedAsciiCell {
 /// Precomputed glyph placement data for centered Hex cells.
 #[derive(Clone, Copy, Debug)]
 pub struct CachedHexGlyph {
-    pub font_id: gpui::FontId,
-    pub glyph_id: gpui::GlyphId,
+    pub font_id: FontId,
+    pub glyph_id: GlyphId,
     pub text_index: usize,
     pub group_idx: usize,
     pub x_offset: Pixels,
@@ -45,8 +45,8 @@ pub struct CachedHexGlyphs {
 /// Precomputed glyph placement data for centered ASCII cells.
 #[derive(Clone, Copy, Debug)]
 pub struct CachedAsciiGlyph {
-    pub font_id: gpui::FontId,
-    pub glyph_id: gpui::GlyphId,
+    pub font_id: FontId,
+    pub glyph_id: GlyphId,
     pub x_offset: Pixels,
     pub cell_index: usize,
     pub is_emoji: bool,

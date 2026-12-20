@@ -8,8 +8,7 @@ use super::glyphs::{ColorRunTracker, HexInsertCursorParams, clip_column_mask, he
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, CategoryColor, DisplayRadix, HexCase};
 use crate::core::structure::IndexedField;
 use gpui_kit::component::theme::Theme;
-use gpui_kit::gpui::Font;
-use gpui_kit::{hsla, px};
+use gpui_kit::{Font, hsla, px};
 
 #[test]
 fn insert_cursor_advances_through_four_byte_group() {

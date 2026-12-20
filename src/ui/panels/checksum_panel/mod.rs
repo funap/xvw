@@ -576,7 +576,7 @@ impl ChecksumPanel {
         } else if is_selected {
             theme.list_active
         } else {
-            gpui::transparent_black()
+            transparent_black()
         };
 
         let row = h_flex()
@@ -692,7 +692,7 @@ impl ChecksumPanel {
         } else if is_selected {
             theme.list_active
         } else {
-            gpui::transparent_black()
+            transparent_black()
         };
 
         let card = v_flex()
