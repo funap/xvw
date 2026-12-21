@@ -30,6 +30,7 @@ pub mod scratch;
 pub mod search;
 
 // Binary analysis & structure parsing
+pub mod audio;
 pub mod checksum;
 pub mod compression;
 pub mod diff;
