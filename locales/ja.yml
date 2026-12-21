@@ -1384,6 +1384,9 @@ panel:
     volume_tooltip: "ミュート切替 (初期値 25%)"
     safety_muted: "安全ミュート中"
     playback_error: "再生エラー: %{detail}"
+    export_wav_tooltip: "デコード結果を PCM16 WAV として書き出し"
+    export_wav_success: "WAV を書き出しました: %{path}"
+    export_wav_failed: "WAV の書き出しに失敗しました: %{detail}"
     reason:
       clean: "正常な信号"
       silent: "無音"

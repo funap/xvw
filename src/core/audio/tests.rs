@@ -383,9 +383,12 @@ fn config_helpers_and_safety_span_navigation() {
     assert_eq!(map.window_at_frame(1200).unwrap().reason, SafetyReason::Clean);
     assert_eq!(SafetyReason::NonFiniteFloat.i18n_key(), "non_finite");
     assert_eq!(AudioContainer::Wav.label(), "WAV");
-    assert_eq!(SampleFormat::ALL.len(), 17);
+    assert_eq!(SampleFormat::ALL.len(), 20);
     assert!(!SampleFormat::S16Le.is_adpcm());
     assert!(SampleFormat::ImaAdpcmWavBlock.is_adpcm());
+    assert!(SampleFormat::MsAdpcmWavBlock.is_adpcm());
+    assert!(SampleFormat::OkiAdpcm.is_adpcm());
+    assert!(SampleFormat::PsxSpuAdpcm.is_adpcm());
     assert!(SampleFormat::S16Le.supports_random_access());
     assert!(SampleFormat::S16Le.is_endian_sensitive());
     assert!(SampleFormat::S16Be.is_big_endian());
@@ -394,4 +397,74 @@ fn config_helpers_and_safety_span_navigation() {
     assert_eq!(AudioScope::default(), AudioScope::WholeFile);
     const { assert!(decoder::DEFAULT_MAX_DECODE_FRAMES > 0) };
     const { assert!(envelope::DEFAULT_TARGET_BUCKETS > 0) };
+}
+
+#[test]
+fn decode_ms_oki_and_psx_adpcm_and_detect_ms_wav_tag() {
+    // 1. MS ADPCM WAV tag 2 detection + mono block decode
+    // Block header: pred=0 (256,0), delta=16, samp1=1000, samp2=500, payload=[0x10] => samp2, samp1, 1000+1*16=1016, 1016+0=1016
+    let mut block = Vec::new();
+    block.push(0); // predictor 0
+    block.extend_from_slice(&16i16.to_le_bytes()); // delta
+    block.extend_from_slice(&1000i16.to_le_bytes()); // sample1
+    block.extend_from_slice(&500i16.to_le_bytes()); // sample2
+    block.push(0x10); // high nibble 1, low nibble 0
+
+    let ms_cfg = AudioDecodeConfig {
+        format: SampleFormat::MsAdpcmWavBlock,
+        ima_block_align: block.len(),
+        ..Default::default()
+    };
+    let ms_out = decode_to_interleaved_f32_cancellable(&block, &ms_cfg, 16, None).unwrap();
+    assert_eq!(ms_out.len(), 4);
+    assert!((ms_out[0] - 500.0 / 32768.0).abs() < 1e-4);
+    assert!((ms_out[1] - 1000.0 / 32768.0).abs() < 1e-4);
+    assert!((ms_out[2] - 1016.0 / 32768.0).abs() < 1e-4);
+    assert!((ms_out[3] - 1016.0 / 32768.0).abs() < 1e-4);
+    assert_eq!(ms_cfg.estimate_total_frames(block.len()), 4);
+
+    // Wrap in RIFF WAVE with audio format tag 2
+    let mut wav = Vec::new();
+    let data_bytes = block.len() as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // MS ADPCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&22_050u32.to_le_bytes());
+    wav.extend_from_slice(&11_025u32.to_le_bytes());
+    wav.extend_from_slice(&(block.len() as u16).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.extend_from_slice(&block);
+    let h = detect_audio_header(&wav, 0).expect("detect MS ADPCM WAV");
+    assert_eq!(h.format, SampleFormat::MsAdpcmWavBlock);
+    assert_eq!(h.block_align, Some(block.len()));
+
+    // 2. OKI / Dialogic VOX ADPCM: MSN-first positive nibbles increase predictor monotonically
+    let oki_cfg = AudioDecodeConfig {
+        format: SampleFormat::OkiAdpcm,
+        ..Default::default()
+    };
+    let oki_out = decode_to_interleaved_f32_cancellable(&[0x77, 0x77], &oki_cfg, 16, None).unwrap();
+    assert_eq!(oki_out.len(), 4);
+    assert!(oki_out[0] > 0.0 && oki_out[1] > oki_out[0] && oki_out[3] > oki_out[2]);
+    assert_eq!(oki_cfg.estimate_total_frames(2), 4);
+
+    // 3. PSX SPU ADPCM: 16-byte block produces 28 frames
+    let mut spu = [0u8; 16];
+    spu[0] = 0x00; // filter 0, shift 0
+    spu[2] = 0x01; // first sample = +1 << 12 = +4096
+    let psx_cfg = AudioDecodeConfig {
+        format: SampleFormat::PsxSpuAdpcm,
+        ..Default::default()
+    };
+    let psx_out = decode_to_interleaved_f32_cancellable(&spu, &psx_cfg, 64, None).unwrap();
+    assert_eq!(psx_out.len(), 28);
+    assert!((psx_out[0] - (4096.0 / 32768.0)).abs() < 1e-4);
+    assert_eq!(psx_out[1], 0.0);
+    assert_eq!(psx_cfg.estimate_total_frames(16), 28);
+    assert_eq!(psx_cfg.frame_to_byte_offset(28), 16);
 }

@@ -96,6 +96,7 @@ fn detect_wav(slice: &[u8], base_offset: usize) -> Option<DetectedAudioHeader> {
                 (1, 16) => Some(SampleFormat::S16Le),
                 (1, 24) => Some(SampleFormat::S24Le),
                 (1, 32) => Some(SampleFormat::S32Le),
+                (2, _) => Some(SampleFormat::MsAdpcmWavBlock),
                 (3, 32) => Some(SampleFormat::F32Le),
                 (6, 8) => Some(SampleFormat::ALaw),
                 (7, 8) => Some(SampleFormat::MuLaw),

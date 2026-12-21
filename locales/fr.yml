@@ -1384,6 +1384,9 @@ panel:
     volume_tooltip: "Basculer muet (défaut 25%)"
     safety_muted: "Muet de sécurité"
     playback_error: "Erreur de lecture : %{detail}"
+    export_wav_tooltip: "Exporter l'audio décodé en WAV PCM16"
+    export_wav_success: "WAV exporté vers %{path}"
+    export_wav_failed: "Échec de l'export WAV : %{detail}"
     reason:
       clean: "Signal normal"
       silent: "Silencieux"

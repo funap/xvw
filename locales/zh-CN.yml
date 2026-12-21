@@ -1384,6 +1384,9 @@ panel:
     volume_tooltip: "切换静音 (默认 25%)"
     safety_muted: "安全静音"
     playback_error: "播放错误: %{detail}"
+    export_wav_tooltip: "将解码音频导出为 PCM16 WAV"
+    export_wav_success: "已导出 WAV 至 %{path}"
+    export_wav_failed: "导出 WAV 失败: %{detail}"
     reason:
       clean: "正常信号"
       silent: "静音"

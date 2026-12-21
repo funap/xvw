@@ -1384,6 +1384,9 @@ panel:
     volume_tooltip: "Alternar silencio (predeterminado 25%)"
     safety_muted: "Silencio seguro"
     playback_error: "Error de reproducción: %{detail}"
+    export_wav_tooltip: "Exportar audio decodificado como WAV PCM16"
+    export_wav_success: "WAV exportado a %{path}"
+    export_wav_failed: "Error al exportar WAV: %{detail}"
     reason:
       clean: "Señal normal"
       silent: "Silencio"

@@ -27,6 +27,7 @@ pub enum SafetyPlaybackMode {
 }
 
 impl SafetyPlaybackMode {
+    #[allow(dead_code)]
     pub const ALL: &'static [SafetyPlaybackMode] = &[Self::MuteUnsafe, Self::StopAtUnsafe, Self::AllowAllWithLimiter];
 }
 

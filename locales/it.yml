@@ -1384,6 +1384,9 @@ panel:
     volume_tooltip: "Attiva/disattiva muto (predefinito 25%)"
     safety_muted: "Muto di sicurezza"
     playback_error: "Errore di riproduzione: %{detail}"
+    export_wav_tooltip: "Esporta audio decodificato come WAV PCM16"
+    export_wav_success: "WAV esportato in %{path}"
+    export_wav_failed: "Esportazione WAV non riuscita: %{detail}"
     reason:
       clean: "Segnale normale"
       silent: "Silenzio"

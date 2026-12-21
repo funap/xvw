@@ -94,6 +94,7 @@ pub struct AudioAnalysisResult {
     pub safety: Arc<AudioSafetyMap>,
     pub total_frames: usize,
     pub byte_range: Range<usize>,
+    #[allow(dead_code)]
     pub config: AudioDecodeConfig,
     pub detected_header: Option<DetectedAudioHeader>,
 }

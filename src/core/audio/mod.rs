@@ -3,30 +3,27 @@
 //! Kept completely independent of GPUI, Tokio, audio hardware, and filesystem I/O so it can
 //! be deterministically unit-tested headlessly.
 
-#![allow(dead_code)]
-
 pub mod decoder;
 pub mod dsp;
 pub mod envelope;
 pub mod header;
 pub mod render;
 pub mod safety;
+pub mod wav_export;
 
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub use decoder::{InspectedSample, decode_pcm_frame_range, decode_to_interleaved_f32_cancellable, inspect_sample_at_frame};
-#[allow(unused_imports)]
-pub use dsp::{DEFAULT_PLAYBACK_VOLUME, LIMITER_CEILING, PlaybackProcessor, PlaybackSource, ProcessOutput, SafetyPlaybackMode, soft_limit};
-#[allow(unused_imports)]
-pub use envelope::{AudioAnalysisResult, AudioEnvelope, PeakBucket, build_analysis_cancellable};
-#[allow(unused_imports)]
-pub use header::{AudioContainer, DetectedAudioHeader, detect_audio_header};
-#[allow(unused_imports)]
+pub use decoder::{decode_pcm_frame_range, decode_to_interleaved_f32_cancellable, inspect_sample_at_frame};
+pub use dsp::{DEFAULT_PLAYBACK_VOLUME, PlaybackSource, SafetyPlaybackMode};
+pub use envelope::{AudioAnalysisResult, build_analysis_cancellable};
+#[cfg(test)]
+pub use header::{AudioContainer, detect_audio_header};
 pub use render::{WaveformPalette, WaveformRenderParams, render_waveform_bgra};
-#[allow(unused_imports)]
-pub use safety::{AudioSafetyMap, SafeSpan, SafetyLevel, SafetyReason, SafetyWindow};
+#[cfg(test)]
+pub use safety::{AudioSafetyMap, SafetyWindow};
+pub use safety::{SafeSpan, SafetyLevel, SafetyReason};
+pub use wav_export::encode_pcm16_wav;
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -63,6 +60,9 @@ pub enum SampleFormat {
     ImaAdpcmRawLsn,
     ImaAdpcmRawMsn,
     ImaAdpcmWavBlock,
+    MsAdpcmWavBlock,
+    OkiAdpcm,
+    PsxSpuAdpcm,
 }
 
 impl SampleFormat {
@@ -85,6 +85,9 @@ impl SampleFormat {
         Self::ImaAdpcmRawLsn,
         Self::ImaAdpcmRawMsn,
         Self::ImaAdpcmWavBlock,
+        Self::MsAdpcmWavBlock,
+        Self::OkiAdpcm,
+        Self::PsxSpuAdpcm,
     ];
 
     /// Compact ASCII label suitable for toolbars and dropdowns.
@@ -107,6 +110,9 @@ impl SampleFormat {
             Self::ImaAdpcmRawLsn => "IMA ADPCM (LSN)",
             Self::ImaAdpcmRawMsn => "IMA ADPCM (MSN)",
             Self::ImaAdpcmWavBlock => "IMA ADPCM (WAV)",
+            Self::MsAdpcmWavBlock => "MS ADPCM (WAV)",
+            Self::OkiAdpcm => "OKI / VOX ADPCM",
+            Self::PsxSpuAdpcm => "PSX SPU ADPCM",
         }
     }
 
@@ -141,8 +147,12 @@ impl SampleFormat {
     }
 
     /// Returns `true` for ADPCM codecs (stateful compression).
+    #[allow(dead_code)]
     pub const fn is_adpcm(self) -> bool {
-        matches!(self, Self::ImaAdpcmRawLsn | Self::ImaAdpcmRawMsn | Self::ImaAdpcmWavBlock)
+        matches!(
+            self,
+            Self::ImaAdpcmRawLsn | Self::ImaAdpcmRawMsn | Self::ImaAdpcmWavBlock | Self::MsAdpcmWavBlock | Self::OkiAdpcm | Self::PsxSpuAdpcm
+        )
     }
 
     /// Fixed bytes per single sample for linear/log PCM formats, or `None` for ADPCM.
@@ -152,7 +162,7 @@ impl SampleFormat {
             Self::S16Le | Self::S16Be | Self::U16Le | Self::U16Be => Some(2),
             Self::S24Le | Self::S24Be => Some(3),
             Self::S32Le | Self::S32Be | Self::F32Le | Self::F32Be => Some(4),
-            Self::ImaAdpcmRawLsn | Self::ImaAdpcmRawMsn | Self::ImaAdpcmWavBlock => None,
+            Self::ImaAdpcmRawLsn | Self::ImaAdpcmRawMsn | Self::ImaAdpcmWavBlock | Self::MsAdpcmWavBlock | Self::OkiAdpcm | Self::PsxSpuAdpcm => None,
         }
     }
 
@@ -274,7 +284,17 @@ impl AudioDecodeConfig {
         match self.format.bytes_per_sample() {
             Some(bps) => byte_len / (bps * ch),
             None => match self.format {
-                SampleFormat::ImaAdpcmRawLsn | SampleFormat::ImaAdpcmRawMsn => (byte_len.saturating_mul(2)) / ch,
+                SampleFormat::ImaAdpcmRawLsn | SampleFormat::ImaAdpcmRawMsn | SampleFormat::OkiAdpcm => (byte_len.saturating_mul(2)) / ch,
+                SampleFormat::PsxSpuAdpcm => (byte_len / 16).saturating_mul(28) / ch,
+                SampleFormat::MsAdpcmWavBlock => {
+                    let header_bytes = 7 * ch;
+                    let block_align = self.ima_block_align.max(header_bytes);
+                    let fpb = 2 + (block_align - header_bytes) * 2 / ch;
+                    let full_blocks = byte_len / block_align;
+                    let rem = byte_len % block_align;
+                    let frames_rem = if rem >= header_bytes { 2 + (rem - header_bytes) * 2 / ch } else { 0 };
+                    full_blocks.saturating_mul(fpb).saturating_add(frames_rem)
+                }
                 SampleFormat::ImaAdpcmWavBlock => {
                     let min_block = 4 * ch;
                     let block_align = self.ima_block_align.max(min_block);
@@ -300,7 +320,26 @@ impl AudioDecodeConfig {
         let rel = match self.format.bytes_per_sample() {
             Some(bps) => frame.saturating_mul(bps * ch),
             None => match self.format {
-                SampleFormat::ImaAdpcmRawLsn | SampleFormat::ImaAdpcmRawMsn => (frame.saturating_mul(ch)) / 2,
+                SampleFormat::ImaAdpcmRawLsn | SampleFormat::ImaAdpcmRawMsn | SampleFormat::OkiAdpcm => (frame.saturating_mul(ch)) / 2,
+                SampleFormat::PsxSpuAdpcm => {
+                    let block_idx = (frame.saturating_mul(ch)) / 28;
+                    block_idx.saturating_mul(16)
+                }
+                SampleFormat::MsAdpcmWavBlock => {
+                    let header_bytes = 7 * ch;
+                    let block_align = self.ima_block_align.max(header_bytes);
+                    let fpb = (2 + (block_align - header_bytes) * 2 / ch).max(1);
+                    let block_idx = frame / fpb;
+                    let frame_in_block = frame % fpb;
+                    let block_start = block_idx.saturating_mul(block_align);
+                    if frame_in_block < 2 {
+                        block_start
+                    } else {
+                        block_start
+                            .saturating_add(header_bytes)
+                            .saturating_add(((frame_in_block - 2).saturating_mul(ch)) / 2)
+                    }
+                }
                 SampleFormat::ImaAdpcmWavBlock => {
                     let min_block = 4 * ch;
                     let block_align = self.ima_block_align.max(min_block);

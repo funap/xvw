@@ -1384,6 +1384,9 @@ panel:
     volume_tooltip: "Toggle mute (default 25%)"
     safety_muted: "Safety Muted"
     playback_error: "Playback error: %{detail}"
+    export_wav_tooltip: "Export decoded audio as PCM16 WAV"
+    export_wav_success: "Exported WAV to %{path}"
+    export_wav_failed: "Failed to export WAV: %{detail}"
     reason:
       clean: "Normal signal"
       silent: "Silent"

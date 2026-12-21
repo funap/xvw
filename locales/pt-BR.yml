@@ -1384,6 +1384,9 @@ panel:
     volume_tooltip: "Alternar mudo (padrão 25%)"
     safety_muted: "Mudo de segurança"
     playback_error: "Erro de reprodução: %{detail}"
+    export_wav_tooltip: "Exportar áudio decodificado como WAV PCM16"
+    export_wav_success: "WAV exportado para %{path}"
+    export_wav_failed: "Falha ao exportar WAV: %{detail}"
     reason:
       clean: "Sinal normal"
       silent: "Silêncio"

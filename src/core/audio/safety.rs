@@ -30,6 +30,7 @@ pub enum SafetyReason {
 
 impl SafetyReason {
     /// Short key suffix used for i18n lookup (`panel.audio.reason.<key>`).
+    #[cfg(test)]
     pub const fn i18n_key(self) -> &'static str {
         match self {
             Self::Clean => "clean",

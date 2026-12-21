@@ -91,6 +91,55 @@ impl ImaAdpcmState {
     }
 }
 
+/// Standard MS ADPCM adaptation table (16 entries).
+pub const MS_ADPCM_ADAPTATION_TABLE: [i32; 16] = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230];
+/// Standard MS ADPCM 7 predictor coefficient pairs (`coeff1`, `coeff2` scaled by 256).
+pub const MS_ADPCM_COEFFS: [(i32, i32); 7] = [(256, 0), (512, -256), (0, 0), (192, 64), (240, 0), (460, -208), (392, -232)];
+
+/// Standard OKI / Dialogic VOX ADPCM step table (49 entries, 12-bit signed).
+pub const OKI_STEP_TABLE: [i32; 49] = [
+    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
+    449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+];
+/// OKI ADPCM step-index delta table (indexed by magnitude bits `0..8`).
+pub const OKI_INDEX_DELTA: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+/// Standard PlayStation SPU ADPCM 5 filter coefficient pairs (scaled by 64).
+pub const PSX_SPU_FILTERS: [(i32, i32); 5] = [(0, 0), (60, 0), (115, -52), (98, -55), (122, -60)];
+
+/// Per-channel state for OKI/Dialogic VOX 4-bit ADPCM decoding.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OkiAdpcmState {
+    pub predictor: i32,
+    pub step_index: i32,
+}
+
+impl OkiAdpcmState {
+    #[inline]
+    pub fn decode_nibble(&mut self, nibble: u8) -> f32 {
+        let code = nibble & 0x0F;
+        let step = OKI_STEP_TABLE[self.step_index.clamp(0, 48) as usize];
+        let mut diff = step >> 3;
+        if (code & 0x04) != 0 {
+            diff += step;
+        }
+        if (code & 0x02) != 0 {
+            diff += step >> 1;
+        }
+        if (code & 0x01) != 0 {
+            diff += step >> 2;
+        }
+        if (code & 0x08) != 0 {
+            self.predictor -= diff;
+        } else {
+            self.predictor += diff;
+        }
+        self.predictor = self.predictor.clamp(-2048, 2047);
+        self.step_index = (self.step_index + OKI_INDEX_DELTA[(code & 0x07) as usize]).clamp(0, 48);
+        self.predictor as f32 / 2048.0
+    }
+}
+
 /// Decodes a single linear or G.711 PCM sample from `bytes` (length must be >= `bytes_per_sample`).
 ///
 /// IEEE 754 `F32` values are preserved verbatim (including `NaN`, `Inf`, and out-of-range amplitudes)
@@ -120,7 +169,12 @@ pub fn decode_single_pcm_sample(format: SampleFormat, bytes: &[u8]) -> f32 {
         SampleFormat::F32Be => f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         SampleFormat::MuLaw => decode_mulaw_i16(bytes[0]) as f32 / 32768.0,
         SampleFormat::ALaw => decode_alaw_i16(bytes[0]) as f32 / 32768.0,
-        SampleFormat::ImaAdpcmRawLsn | SampleFormat::ImaAdpcmRawMsn | SampleFormat::ImaAdpcmWavBlock => 0.0,
+        SampleFormat::ImaAdpcmRawLsn
+        | SampleFormat::ImaAdpcmRawMsn
+        | SampleFormat::ImaAdpcmWavBlock
+        | SampleFormat::MsAdpcmWavBlock
+        | SampleFormat::OkiAdpcm
+        | SampleFormat::PsxSpuAdpcm => 0.0,
     }
 }
 
@@ -133,10 +187,12 @@ pub struct StreamingDecoder<'a> {
     ima_block_align: usize,
     byte_pos: usize,
     ima_states: [ImaAdpcmState; 2],
-    // For raw IMA ADPCM sub-byte state
+    oki_states: [OkiAdpcmState; 2],
+    psx_hist: [(i32, i32); 2],
+    // For raw IMA / OKI ADPCM sub-byte state
     pending_nibbles: [f32; 2],
     pending_count: usize,
-    // For IMA ADPCM WAV block decoding
+    // For block-based ADPCM decoding (IMA WAV, MS ADPCM WAV, PSX SPU)
     block_frame_buffer: Vec<f32>,
     block_frame_pos: usize,
 }
@@ -153,6 +209,8 @@ impl<'a> StreamingDecoder<'a> {
             ima_block_align: config.ima_block_align.max(min_block),
             byte_pos: 0,
             ima_states: [ImaAdpcmState::default(); 2],
+            oki_states: [OkiAdpcmState::default(); 2],
+            psx_hist: [(0, 0); 2],
             pending_nibbles: [0.0; 2],
             pending_count: 0,
             block_frame_buffer: Vec::new(),
@@ -225,13 +283,49 @@ impl<'a> StreamingDecoder<'a> {
                 }
                 frames_written
             }
-            SampleFormat::ImaAdpcmWavBlock => {
+            SampleFormat::OkiAdpcm => {
+                let mut frames_written = 0;
+                out.reserve(max_frames * ch);
+                while frames_written < max_frames {
+                    if ch == 1 {
+                        if self.pending_count == 0 {
+                            let Some(&byte) = self.data.get(self.byte_pos) else {
+                                break;
+                            };
+                            self.byte_pos += 1;
+                            self.pending_nibbles[0] = self.oki_states[0].decode_nibble((byte >> 4) & 0x0F);
+                            self.pending_nibbles[1] = self.oki_states[0].decode_nibble(byte & 0x0F);
+                            self.pending_count = 2;
+                        }
+                        let idx = 2 - self.pending_count;
+                        out.push(self.pending_nibbles[idx]);
+                        self.pending_count -= 1;
+                        frames_written += 1;
+                    } else {
+                        let Some(&byte) = self.data.get(self.byte_pos) else {
+                            break;
+                        };
+                        self.byte_pos += 1;
+                        out.push(self.oki_states[0].decode_nibble((byte >> 4) & 0x0F));
+                        out.push(self.oki_states[1].decode_nibble(byte & 0x0F));
+                        frames_written += 1;
+                    }
+                }
+                frames_written
+            }
+            SampleFormat::ImaAdpcmWavBlock | SampleFormat::MsAdpcmWavBlock | SampleFormat::PsxSpuAdpcm => {
                 let mut frames_written = 0;
                 out.reserve(max_frames * ch);
                 while frames_written < max_frames {
                     let avail = (self.block_frame_buffer.len() / ch).saturating_sub(self.block_frame_pos);
                     if avail == 0 {
-                        if !self.decode_next_ima_wav_block() {
+                        let ok = match self.format {
+                            SampleFormat::ImaAdpcmWavBlock => self.decode_next_ima_wav_block(),
+                            SampleFormat::MsAdpcmWavBlock => self.decode_next_ms_adpcm_block(),
+                            SampleFormat::PsxSpuAdpcm => self.decode_next_psx_spu_block(),
+                            _ => false,
+                        };
+                        if !ok {
                             break;
                         }
                         continue;
@@ -247,6 +341,116 @@ impl<'a> StreamingDecoder<'a> {
             }
             _ => 0,
         }
+    }
+
+    fn decode_next_ms_adpcm_block(&mut self) -> bool {
+        let ch = self.channels;
+        let header_bytes = 7 * ch;
+        let remaining = self.data.len().saturating_sub(self.byte_pos);
+        if remaining < header_bytes {
+            return false;
+        }
+        let block_len = remaining.min(self.ima_block_align.max(header_bytes));
+        let block = &self.data[self.byte_pos..self.byte_pos + block_len];
+        self.byte_pos += block_len;
+
+        self.block_frame_buffer.clear();
+        self.block_frame_pos = 0;
+
+        let mut predictor_idx = [0usize; 2];
+        let mut delta = [16i32; 2];
+        let mut samp1 = [0i32; 2];
+        let mut samp2 = [0i32; 2];
+
+        let mut off = 0usize;
+        for pred in predictor_idx.iter_mut().take(ch) {
+            *pred = (block[off] as usize).min(MS_ADPCM_COEFFS.len() - 1);
+            off += 1;
+        }
+        for d in delta.iter_mut().take(ch) {
+            *d = (i16::from_le_bytes([block[off], block[off + 1]]) as i32).max(16);
+            off += 2;
+        }
+        for s1 in samp1.iter_mut().take(ch) {
+            *s1 = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+        for s2 in samp2.iter_mut().take(ch) {
+            *s2 = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+
+        // First output sample2, then sample1 per channel.
+        for &s in samp2.iter().take(ch) {
+            self.block_frame_buffer.push(s as f32 / 32768.0);
+        }
+        for &s in samp1.iter().take(ch) {
+            self.block_frame_buffer.push(s as f32 / 32768.0);
+        }
+
+        let mut decode_ms_nibble = |c: usize, nibble: u8| -> f32 {
+            let signed = if (nibble & 0x08) != 0 { nibble as i32 - 16 } else { nibble as i32 };
+            let (c1, c2) = MS_ADPCM_COEFFS[predictor_idx[c]];
+            let pred = ((samp1[c] * c1) + (samp2[c] * c2)) / 256;
+            let sample = (pred + signed * delta[c]).clamp(-32768, 32767);
+            samp2[c] = samp1[c];
+            samp1[c] = sample;
+            delta[c] = ((MS_ADPCM_ADAPTATION_TABLE[(nibble & 0x0F) as usize] * delta[c]) / 256).max(16);
+            sample as f32 / 32768.0
+        };
+
+        let payload = &block[header_bytes..];
+        if ch == 1 {
+            for &byte in payload {
+                self.block_frame_buffer.push(decode_ms_nibble(0, (byte >> 4) & 0x0F));
+                self.block_frame_buffer.push(decode_ms_nibble(0, byte & 0x0F));
+            }
+        } else {
+            for &byte in payload {
+                self.block_frame_buffer.push(decode_ms_nibble(0, (byte >> 4) & 0x0F));
+                self.block_frame_buffer.push(decode_ms_nibble(1, byte & 0x0F));
+            }
+        }
+        true
+    }
+
+    fn decode_next_psx_spu_block(&mut self) -> bool {
+        let ch = self.channels;
+        if self.data.len().saturating_sub(self.byte_pos) < 16 * ch {
+            return false;
+        }
+        self.block_frame_buffer.clear();
+        self.block_frame_pos = 0;
+
+        let mut decoded_ch = [[0.0f32; 28]; 2];
+        for (c, out_ch) in decoded_ch.iter_mut().enumerate().take(ch) {
+            let block = &self.data[self.byte_pos..self.byte_pos + 16];
+            self.byte_pos += 16;
+            let shift = (block[0] & 0x0F).min(12) as i32;
+            let filter = ((block[0] >> 4) & 0x07).min(4) as usize;
+            let (f0, f1) = PSX_SPU_FILTERS[filter];
+            let (mut s1, mut s2) = self.psx_hist[c];
+
+            for i in 0..14 {
+                let byte = block[2 + i];
+                for (j, nibble) in [(byte & 0x0F), (byte >> 4) & 0x0F].into_iter().enumerate() {
+                    let raw = (nibble as i8) << 4;
+                    let signed = ((raw as i32) << 8) >> shift;
+                    let sample = (signed + ((s1 * f0 + s2 * f1 + 32) >> 6)).clamp(-32768, 32767);
+                    s2 = s1;
+                    s1 = sample;
+                    out_ch[i * 2 + j] = sample as f32 / 32768.0;
+                }
+            }
+            self.psx_hist[c] = (s1, s2);
+        }
+
+        for i in 0..28 {
+            for out_ch in decoded_ch.iter().take(ch) {
+                self.block_frame_buffer.push(out_ch[i]);
+            }
+        }
+        true
     }
 
     fn decode_next_ima_wav_block(&mut self) -> bool {

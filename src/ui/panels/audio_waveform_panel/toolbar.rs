@@ -445,11 +445,20 @@ impl AudioWaveformPanel {
                         .child(t!("panel.audio.safety_muted").into_owned()),
                 )
             })
-            // Spacer + status spinner + close button
+            // Spacer + status spinner + WAV export + close button
             .child(div().flex_1().min_w(px(8.0)))
             .when(is_analyzing || self.is_preparing_playback, |el| {
                 el.child(Icon::new(IconName::LoaderCircle).size(px(13.0)).text_color(muted))
             })
+            .child(
+                Button::new("audio-export-wav")
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .icon(IconName::HardDriveDownload)
+                    .tooltip(t!("panel.audio.export_wav_tooltip").into_owned())
+                    .disabled(!has_analysis)
+                    .on_click(cx.listener(|this, _, window, cx| this.export_wav(window, cx))),
+            )
             .child(
                 Button::new("audio-close-panel")
                     .ghost()

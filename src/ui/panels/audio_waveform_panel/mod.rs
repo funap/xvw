@@ -11,8 +11,8 @@ use self::element::{H_SCROLLBAR_HEIGHT, WaveformElement, calc_horizontal_scrollb
 use crate::app_state::AppState;
 use crate::core::audio::{
     AudioAnalysisResult, AudioDecodeConfig, AudioScope, DEFAULT_PLAYBACK_VOLUME, PlaybackSource, SafeSpan, SafetyLevel, SafetyPlaybackMode, SafetyReason,
-    SampleFormat, build_analysis_cancellable, decode_pcm_frame_range, decode_to_interleaved_f32_cancellable, envelope::DEFAULT_TARGET_BUCKETS, format_duration,
-    inspect_sample_at_frame,
+    SampleFormat, build_analysis_cancellable, decode_pcm_frame_range, decode_to_interleaved_f32_cancellable, encode_pcm16_wav,
+    envelope::DEFAULT_TARGET_BUCKETS, format_duration, inspect_sample_at_frame,
 };
 use crate::core::dealloc::discard_in_background;
 use crate::core::editor::Editor;
@@ -21,7 +21,8 @@ use crate::service::audio_service::{AudioPlaybackState, AudioService};
 use crate::settings::appearance::Appearance;
 use crate::settings::language::Language;
 use crate::ui::icon::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, StyledExt as _, h_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme, Icon, StyledExt as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -971,6 +972,64 @@ impl AudioWaveformPanel {
             service.set_volume(self.effective_volume());
         }
         cx.notify();
+    }
+
+    pub(crate) fn export_wav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ed) = &self.editor else {
+            return;
+        };
+        let (buffer, parent_dir, default_name) = {
+            let Ok(doc) = ed.read(cx).document.read() else {
+                return;
+            };
+            let path = doc.path();
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_path_buf())
+                .or_else(dirs::download_dir)
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
+            (doc.buffer().clone(), parent, format!("{stem}.wav"))
+        };
+        let config = self.config.sanitized();
+        let prompt = cx.prompt_for_new_path(&parent_dir, Some(&default_name));
+
+        cx.spawn_in(window, async move |_, window| {
+            let Some(out_path) = prompt.await.ok().and_then(|r| r.ok()).flatten() else {
+                return;
+            };
+            let max_frames = crate::core::audio::decoder::DEFAULT_MAX_DECODE_FRAMES;
+            let write_task = window
+                .update(|_, cx| {
+                    cx.background_executor().spawn(async move {
+                        let samples =
+                            decode_to_interleaved_f32_cancellable(buffer.data(), &config, max_frames, None).ok_or_else(|| "decode cancelled".to_string())?;
+                        let wav_bytes = encode_pcm16_wav(&samples, config.channels, config.sample_rate, true);
+                        std::fs::write(&out_path, wav_bytes).map_err(|e| e.to_string())?;
+                        Ok::<String, String>(out_path.display().to_string())
+                    })
+                })
+                .ok();
+            let Some(write_task) = write_task else {
+                return;
+            };
+            match write_task.await {
+                Ok(path_str) => {
+                    let msg = t!("panel.audio.export_wav_success", path = path_str).into_owned();
+                    let _ = window.update(|window, cx| {
+                        window.push_notification(Notification::success(msg), cx);
+                    });
+                }
+                Err(detail) => {
+                    let msg = t!("panel.audio.export_wav_failed", detail = detail).into_owned();
+                    let _ = window.update(|window, cx| {
+                        window.push_notification(Notification::error(msg), cx);
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn render_footer(&self, theme: &gpui_kit::component::Theme, cx: &App) -> AnyElement {
