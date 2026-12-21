@@ -327,7 +327,7 @@ fn build_output_stream(processor: Arc<Mutex<PlaybackProcessor>>, shared: Arc<Sha
         CpalSampleFormat::F32 => {
             let mut cb = render_callback;
             device.build_output_stream(
-                &config,
+                config,
                 move |data: &mut [f32], _| {
                     let frames = data.len() / out_channels;
                     cb(frames, &mut |idx, s| {
@@ -343,7 +343,7 @@ fn build_output_stream(processor: Arc<Mutex<PlaybackProcessor>>, shared: Arc<Sha
         CpalSampleFormat::I16 => {
             let mut cb = render_callback;
             device.build_output_stream(
-                &config,
+                config,
                 move |data: &mut [i16], _| {
                     let frames = data.len() / out_channels;
                     cb(frames, &mut |idx, s| {
@@ -359,7 +359,7 @@ fn build_output_stream(processor: Arc<Mutex<PlaybackProcessor>>, shared: Arc<Sha
         CpalSampleFormat::U16 => {
             let mut cb = render_callback;
             device.build_output_stream(
-                &config,
+                config,
                 move |data: &mut [u16], _| {
                     let frames = data.len() / out_channels;
                     cb(frames, &mut |idx, s| {
@@ -386,7 +386,7 @@ fn query_device_sample_rate() -> Result<u32, String> {
     let cfg = device
         .default_output_config()
         .map_err(|e| format!("Failed to query output device config: {e}"))?;
-    Ok(cfg.sample_rate().0)
+    Ok(cfg.sample_rate())
 }
 
 fn audio_worker_loop(rx: mpsc::Receiver<AudioCommand>, shared: Arc<SharedState>) {
