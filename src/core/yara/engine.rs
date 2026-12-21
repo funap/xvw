@@ -1,0 +1,394 @@
+use super::model::{
+    DEFAULT_MATCH_PREVIEW_MAX_CHARS, YaraCompileDiagnostic, YaraDiagnosticSeverity, YaraExternalVars, YaraMatchSpan, YaraMetaValue, YaraPatternMatch,
+    YaraRuleMatch, YaraScanResult, format_match_preview,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use yara_x::{Compiler, MetaValue, Rules, ScanError, Scanner, SourceCode};
+
+/// In-memory YARA rule source passed to [`compile_sources`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YaraSourceInput {
+    pub path: PathBuf,
+    pub namespace: String,
+    pub content: String,
+}
+
+/// Compilation flags controlling `yara_x::Compiler` behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct YaraCompileOptions {
+    pub relaxed_re_syntax: bool,
+    pub inject_file_ext_vars: bool,
+    pub allow_includes: bool,
+}
+
+impl Default for YaraCompileOptions {
+    fn default() -> Self {
+        Self {
+            relaxed_re_syntax: true,
+            inject_file_ext_vars: true,
+            allow_includes: false,
+        }
+    }
+}
+
+/// Compiled `yara-x` rule bundle together with namespace provenance and diagnostics.
+pub struct CompiledYaraBundle {
+    rules: Option<Rules>,
+    namespace_to_path: HashMap<String, PathBuf>,
+    pub diagnostics: Vec<YaraCompileDiagnostic>,
+    pub compiled_file_count: usize,
+    pub skipped_file_count: usize,
+}
+
+impl CompiledYaraBundle {
+    /// Creates an empty bundle containing only diagnostics (for example when all rule reads failed).
+    pub fn empty(diagnostics: Vec<YaraCompileDiagnostic>, skipped_file_count: usize) -> Self {
+        Self {
+            rules: None,
+            namespace_to_path: HashMap::new(),
+            diagnostics,
+            compiled_file_count: 0,
+            skipped_file_count,
+        }
+    }
+
+    /// Resolves the originating rule file path for a namespace, if known.
+    pub fn source_path_for_namespace(&self, namespace: &str) -> Option<&PathBuf> {
+        self.namespace_to_path.get(namespace)
+    }
+
+    /// Returns `true` when at least one valid rule set is compiled and ready to scan.
+    pub fn has_rules(&self) -> bool {
+        self.rules.is_some()
+    }
+}
+
+fn configure_compiler(options: &YaraCompileOptions) -> Compiler<'static> {
+    let mut compiler = Compiler::new();
+    compiler.relaxed_re_syntax(options.relaxed_re_syntax);
+    compiler.enable_includes(options.allow_includes);
+    if options.inject_file_ext_vars {
+        let _ = compiler.define_global("filename", "");
+        let _ = compiler.define_global("filepath", "");
+        let _ = compiler.define_global("extension", "");
+    }
+    compiler
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn collect_compiler_warnings(compiler: &Compiler<'_>, fallback_path: &PathBuf, out: &mut Vec<YaraCompileDiagnostic>) {
+    for warning in compiler.warnings() {
+        out.push(YaraCompileDiagnostic {
+            path: fallback_path.clone(),
+            severity: YaraDiagnosticSeverity::Warning,
+            message: warning.to_string(),
+        });
+    }
+}
+
+/// Compiles `sources` into a [`CompiledYaraBundle`] with per-file namespace isolation and partial-compile resilience.
+///
+/// Fast path compiles all sources in a single `yara_x::Compiler` pass. If any source fails to compile,
+/// each source is validated individually so broken files are skipped with diagnostics while valid rules
+/// continue to compile and scan normally.
+pub fn compile_sources(sources: &[YaraSourceInput], options: &YaraCompileOptions, cancel: Option<&AtomicBool>) -> CompiledYaraBundle {
+    let mut namespace_to_path = HashMap::with_capacity(sources.len());
+    for src in sources {
+        namespace_to_path.insert(src.namespace.clone(), src.path.clone());
+    }
+
+    if sources.is_empty() || is_cancelled(cancel) {
+        return CompiledYaraBundle {
+            rules: None,
+            namespace_to_path,
+            diagnostics: Vec::new(),
+            compiled_file_count: 0,
+            skipped_file_count: 0,
+        };
+    }
+
+    // Fast path: compile every source in a single compiler invocation.
+    let mut batch = configure_compiler(options);
+    let mut batch_had_error = false;
+    for src in sources {
+        if is_cancelled(cancel) {
+            return CompiledYaraBundle {
+                rules: None,
+                namespace_to_path,
+                diagnostics: Vec::new(),
+                compiled_file_count: 0,
+                skipped_file_count: 0,
+            };
+        }
+        batch.new_namespace(&src.namespace);
+        let code = SourceCode::from(src.content.as_str()).with_origin(src.path.to_string_lossy().into_owned());
+        if batch.add_source(code).is_err() {
+            batch_had_error = true;
+            break;
+        }
+    }
+
+    if !batch_had_error {
+        let mut diagnostics = Vec::new();
+        for warning in batch.warnings() {
+            diagnostics.push(YaraCompileDiagnostic {
+                path: sources[0].path.clone(),
+                severity: YaraDiagnosticSeverity::Warning,
+                message: warning.to_string(),
+            });
+        }
+        let rules = batch.build();
+        return CompiledYaraBundle {
+            rules: Some(rules),
+            namespace_to_path,
+            diagnostics,
+            compiled_file_count: sources.len(),
+            skipped_file_count: 0,
+        };
+    }
+
+    // Fallback path: validate each source individually to isolate failing files.
+    let mut diagnostics = Vec::new();
+    let mut valid_sources: Vec<&YaraSourceInput> = Vec::with_capacity(sources.len());
+    let mut skipped_file_count = 0usize;
+
+    for src in sources {
+        if is_cancelled(cancel) {
+            return CompiledYaraBundle {
+                rules: None,
+                namespace_to_path,
+                diagnostics,
+                compiled_file_count: 0,
+                skipped_file_count,
+            };
+        }
+        let mut single = configure_compiler(options);
+        single.new_namespace(&src.namespace);
+        let code = SourceCode::from(src.content.as_str()).with_origin(src.path.to_string_lossy().into_owned());
+        match single.add_source(code) {
+            Ok(_) => {
+                collect_compiler_warnings(&single, &src.path, &mut diagnostics);
+                valid_sources.push(src);
+            }
+            Err(first_err) => {
+                skipped_file_count += 1;
+                let errors = single.errors();
+                if errors.is_empty() {
+                    diagnostics.push(YaraCompileDiagnostic {
+                        path: src.path.clone(),
+                        severity: YaraDiagnosticSeverity::Error,
+                        message: first_err.to_string(),
+                    });
+                } else {
+                    for err in errors {
+                        diagnostics.push(YaraCompileDiagnostic {
+                            path: src.path.clone(),
+                            severity: YaraDiagnosticSeverity::Error,
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if valid_sources.is_empty() || is_cancelled(cancel) {
+        return CompiledYaraBundle {
+            rules: None,
+            namespace_to_path,
+            diagnostics,
+            compiled_file_count: 0,
+            skipped_file_count,
+        };
+    }
+
+    let mut final_compiler = configure_compiler(options);
+    let mut compiled_file_count = 0usize;
+    for src in valid_sources {
+        if is_cancelled(cancel) {
+            return CompiledYaraBundle {
+                rules: None,
+                namespace_to_path,
+                diagnostics,
+                compiled_file_count: 0,
+                skipped_file_count,
+            };
+        }
+        final_compiler.new_namespace(&src.namespace);
+        let code = SourceCode::from(src.content.as_str()).with_origin(src.path.to_string_lossy().into_owned());
+        if final_compiler.add_source(code).is_ok() {
+            compiled_file_count += 1;
+        } else {
+            skipped_file_count += 1;
+            for err in final_compiler.errors() {
+                diagnostics.push(YaraCompileDiagnostic {
+                    path: src.path.clone(),
+                    severity: YaraDiagnosticSeverity::Error,
+                    message: err.to_string(),
+                });
+            }
+        }
+    }
+
+    let rules = if compiled_file_count > 0 { Some(final_compiler.build()) } else { None };
+
+    CompiledYaraBundle {
+        rules,
+        namespace_to_path,
+        diagnostics,
+        compiled_file_count,
+        skipped_file_count,
+    }
+}
+
+/// Scans `data` with a compiled [`CompiledYaraBundle`], offsetting all recorded matches by `base_offset`.
+pub fn scan_compiled(
+    bundle: &CompiledYaraBundle,
+    data: &[u8],
+    base_offset: usize,
+    timeout_secs: u64,
+    max_matches_per_pattern: usize,
+    ext_vars: Option<&YaraExternalVars>,
+    cancel: Option<&AtomicBool>,
+) -> YaraScanResult {
+    if is_cancelled(cancel) {
+        return YaraScanResult {
+            cancelled: true,
+            diagnostics: bundle.diagnostics.clone(),
+            compiled_file_count: bundle.compiled_file_count,
+            skipped_file_count: bundle.skipped_file_count,
+            ..Default::default()
+        };
+    }
+
+    let Some(rules) = &bundle.rules else {
+        return YaraScanResult {
+            diagnostics: bundle.diagnostics.clone(),
+            compiled_file_count: bundle.compiled_file_count,
+            skipped_file_count: bundle.skipped_file_count,
+            ..Default::default()
+        };
+    };
+
+    let started = Instant::now();
+    let max_matches = max_matches_per_pattern.max(1);
+    let mut scanner = Scanner::new(rules);
+    if timeout_secs > 0 {
+        scanner.set_timeout(Duration::from_secs(timeout_secs));
+    }
+    scanner.max_matches_per_pattern(max_matches);
+
+    if let Some(vars) = ext_vars {
+        let _ = scanner.set_global("filename", vars.filename.as_str());
+        let _ = scanner.set_global("filepath", vars.filepath.as_str());
+        let _ = scanner.set_global("extension", vars.extension.as_str());
+    }
+
+    let scan_outcome = scanner.scan(data);
+    let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+
+    if is_cancelled(cancel) {
+        return YaraScanResult {
+            cancelled: true,
+            elapsed_ms,
+            diagnostics: bundle.diagnostics.clone(),
+            compiled_file_count: bundle.compiled_file_count,
+            skipped_file_count: bundle.skipped_file_count,
+            ..Default::default()
+        };
+    }
+
+    match scan_outcome {
+        Ok(results) => {
+            let mut matched_rules = Vec::new();
+            for rule in results.matching_rules() {
+                let namespace = rule.namespace().to_string();
+                let source_path = bundle.source_path_for_namespace(&namespace).cloned();
+                let tags = rule.tags().map(|tag| tag.identifier().to_string()).collect();
+                let metadata = rule.metadata().map(|(key, val)| (key.to_string(), convert_meta_value(val))).collect();
+
+                let mut patterns = Vec::new();
+                for pattern in rule.patterns() {
+                    let mut spans = Vec::new();
+                    for m in pattern.matches() {
+                        let range = m.range();
+                        spans.push(YaraMatchSpan {
+                            offset: base_offset.saturating_add(range.start),
+                            len: range.len(),
+                            preview: format_match_preview(m.data(), DEFAULT_MATCH_PREVIEW_MAX_CHARS),
+                        });
+                    }
+                    if !spans.is_empty() {
+                        let truncated = spans.len() >= max_matches;
+                        patterns.push(YaraPatternMatch {
+                            identifier: pattern.identifier().to_string(),
+                            matches: spans,
+                            truncated,
+                        });
+                    }
+                }
+
+                matched_rules.push(YaraRuleMatch {
+                    identifier: rule.identifier().to_string(),
+                    namespace,
+                    source_path,
+                    tags,
+                    metadata,
+                    patterns,
+                });
+            }
+
+            YaraScanResult {
+                rules: matched_rules,
+                diagnostics: bundle.diagnostics.clone(),
+                compiled_file_count: bundle.compiled_file_count,
+                skipped_file_count: bundle.skipped_file_count,
+                elapsed_ms,
+                timed_out: false,
+                cancelled: false,
+            }
+        }
+        Err(ScanError::Timeout) => YaraScanResult {
+            diagnostics: bundle.diagnostics.clone(),
+            compiled_file_count: bundle.compiled_file_count,
+            skipped_file_count: bundle.skipped_file_count,
+            elapsed_ms,
+            timed_out: true,
+            cancelled: false,
+            ..Default::default()
+        },
+        Err(err) => {
+            let mut diagnostics = bundle.diagnostics.clone();
+            diagnostics.push(YaraCompileDiagnostic {
+                path: PathBuf::new(),
+                severity: YaraDiagnosticSeverity::Error,
+                message: err.to_string(),
+            });
+            YaraScanResult {
+                diagnostics,
+                compiled_file_count: bundle.compiled_file_count,
+                skipped_file_count: bundle.skipped_file_count,
+                elapsed_ms,
+                timed_out: false,
+                cancelled: false,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+fn convert_meta_value(value: MetaValue<'_>) -> YaraMetaValue {
+    match value {
+        MetaValue::Integer(v) => YaraMetaValue::Integer(v),
+        MetaValue::Float(v) => YaraMetaValue::Float(v),
+        MetaValue::Bool(v) => YaraMetaValue::Bool(v),
+        MetaValue::String(s) => YaraMetaValue::String(s.to_string()),
+        MetaValue::Bytes(b) => YaraMetaValue::Bytes(b.to_vec()),
+    }
+}
