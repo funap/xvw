@@ -841,6 +841,7 @@ settings:
     editor: "EDITOR"
     structure: "STRUCTURE ANALYSIS"
     diff_html: "DIFF HTML EXPORT"
+    yara: "YARA"
   language:
     label: "Language"
     description: "Display language for the user interface"
@@ -935,6 +936,29 @@ settings:
     interactive_inspector:
       label: "Interactive: Hover Sync & Byte Inspector"
       description: "Enable synchronized left/right cell hover highlights and bottom byte inspector"
+  yara:
+    rule_sources:
+      label: "Rule Sources"
+      description: "Folders or individual .yar/.yara rule files available in the YARA panel"
+      add_folder: "Add Folder"
+      add_file: "Add File"
+      remove: "Remove source"
+      empty: "No YARA rule sources configured. Add a folder or .yar/.yara file."
+      missing: "(missing)"
+      select_folder_prompt: "Select YARA rule folder(s)"
+      select_file_prompt: "Select YARA rule file(s)"
+    scan_timeout:
+      label: "Scan Timeout (seconds)"
+      description: "Maximum time allowed per YARA scan (0 = unlimited, max 600)"
+    max_matches:
+      label: "Max Matches per Pattern"
+      description: "Maximum match spans recorded for each pattern identifier (1–100,000)"
+    relaxed_re_syntax:
+      label: "Relaxed Regex Syntax"
+      description: "Allow legacy YARA regular expression syntax for broader rule compatibility"
+    inject_file_ext_vars:
+      label: "Inject File External Variables"
+      description: "Provide filename, filepath, and extension globals from the active document path"
 
 panel_labels:
   entropy_level:

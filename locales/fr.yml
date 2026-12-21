@@ -841,6 +841,7 @@ settings:
     editor: "ÉDITEUR"
     structure: "ANALYSE DE STRUCTURE"
     diff_html: "EXPORT HTML DES DIFFÉRENCES"
+    yara: "YARA"
   language:
     label: "Langue"
     description: "Langue d'affichage de l'interface utilisateur"
@@ -935,6 +936,29 @@ settings:
     interactive_inspector:
       label: "Interactif : Survol synchronisé et inspecteur"
       description: "Activer le surlignage synchronisé gauche/droite au survol et l'inspecteur d'octets inférieur"
+  yara:
+    rule_sources:
+      label: "Sources de règles"
+      description: "Dossiers ou fichiers .yar/.yara individuels disponibles dans le panneau YARA"
+      add_folder: "Ajouter un dossier"
+      add_file: "Ajouter un fichier"
+      remove: "Supprimer la source"
+      empty: "Aucune source de règles YARA configurée. Ajoutez un dossier ou un fichier .yar/.yara."
+      missing: "(introuvable)"
+      select_folder_prompt: "Sélectionner un ou plusieurs dossiers de règles YARA"
+      select_file_prompt: "Sélectionner un ou plusieurs fichiers de règles YARA"
+    scan_timeout:
+      label: "Délai maximal d'analyse (secondes)"
+      description: "Durée maximale autorisée par analyse YARA (0 = illimité, max 600)"
+    max_matches:
+      label: "Nombre maximal de correspondances par motif"
+      description: "Nombre maximal de correspondances enregistrées par identifiant de motif (1–100,000)"
+    relaxed_re_syntax:
+      label: "Syntaxe regex tolérante"
+      description: "Autoriser la syntaxe regex YARA historique pour une meilleure compatibilité"
+    inject_file_ext_vars:
+      label: "Injecter les variables externes de fichier"
+      description: "Fournir les variables globales filename, filepath et extension depuis le document actif"
 
 panel_labels:
   entropy_level:

@@ -841,6 +841,7 @@ settings:
     editor: "エディタ"
     structure: "構造解析"
     diff_html: "差分 HTML エクスポート"
+    yara: "YARA"
   language:
     label: "言語"
     description: "ユーザーインターフェースの表示言語"
@@ -935,6 +936,29 @@ settings:
     interactive_inspector:
       label: "インタラクティブ: ホバー同期とバイトインスペクタ"
       description: "左右セルのホバー連動ハイライトと下部バイトインスペクタを有効化"
+  yara:
+    rule_sources:
+      label: "ルールソース"
+      description: "YARA パネルで使用するルールフォルダまたは個別の .yar/.yara ファイル"
+      add_folder: "フォルダを追加"
+      add_file: "ファイルを追加"
+      remove: "ソースを削除"
+      empty: "YARA ルールソースが設定されていません。フォルダまたは .yar/.yara ファイルを追加してください。"
+      missing: "(見つかりません)"
+      select_folder_prompt: "YARA ルールフォルダを選択"
+      select_file_prompt: "YARA ルールファイルを選択"
+    scan_timeout:
+      label: "スキャンタイムアウト（秒）"
+      description: "1回の YARA スキャンに許可する最大時間（0 = 無制限、最大 600）"
+    max_matches:
+      label: "パターンごとの最大マッチ数"
+      description: "各パターン識別子で記録する最大マッチ件数（1–100,000）"
+    relaxed_re_syntax:
+      label: "緩和された正規表現構文"
+      description: "従来の YARA 正規表現構文を許可し、ルール互換性を高めます"
+    inject_file_ext_vars:
+      label: "ファイル外部変数を注入"
+      description: "アクティブなドキュメントのパスから filename / filepath / extension グローバル変数を提供します"
 
 panel_labels:
   entropy_level:

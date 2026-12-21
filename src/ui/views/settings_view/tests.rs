@@ -196,7 +196,7 @@ fn test_theme_list_delegate_is_item_checked() {
 fn test_settings_input_validators() {
     use super::{
         validate_bytes_per_row, validate_diff_html_context_rows, validate_diff_html_max_rows, validate_font_family, validate_font_size,
-        validate_yaml_sha_threshold,
+        validate_yaml_sha_threshold, validate_yara_max_matches, validate_yara_scan_timeout,
     };
 
     assert_eq!(validate_font_family(" JetBrains Mono "), Ok("JetBrains Mono".to_string()));
@@ -227,6 +227,19 @@ fn test_settings_input_validators() {
     assert_eq!(validate_diff_html_max_rows("1000000"), Ok(1_000_000));
     assert!(validate_diff_html_max_rows("1000001").is_err());
     assert!(validate_diff_html_max_rows("abc").is_err());
+
+    assert_eq!(validate_yara_scan_timeout("0"), Ok(0));
+    assert_eq!(validate_yara_scan_timeout(" 30 "), Ok(30));
+    assert_eq!(validate_yara_scan_timeout("600"), Ok(600));
+    assert!(validate_yara_scan_timeout("601").is_err());
+    assert!(validate_yara_scan_timeout("-1").is_err());
+
+    assert_eq!(validate_yara_max_matches("1"), Ok(1));
+    assert_eq!(validate_yara_max_matches("1000"), Ok(1_000));
+    assert_eq!(validate_yara_max_matches("100000"), Ok(100_000));
+    assert!(validate_yara_max_matches("0").is_err());
+    assert!(validate_yara_max_matches("100001").is_err());
+    assert!(validate_yara_max_matches("abc").is_err());
 }
 
 #[test]

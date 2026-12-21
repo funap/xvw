@@ -841,6 +841,7 @@ settings:
     editor: "EDITOR"
     structure: "ANÁLISIS DE ESTRUCTURA"
     diff_html: "EXPORTACIÓN HTML DE DIFERENCIAS"
+    yara: "YARA"
   language:
     label: "Idioma"
     description: "Idioma de visualización de la interfaz de usuario"
@@ -935,6 +936,29 @@ settings:
     interactive_inspector:
       label: "Interactivo: Sincronización al pasar el ratón e inspector"
       description: "Activar resaltado sincronizado de celdas izquierda/derecha e inspector inferior de bytes"
+  yara:
+    rule_sources:
+      label: "Orígenes de reglas"
+      description: "Carpetas o archivos .yar/.yara individuales disponibles en el panel YARA"
+      add_folder: "Añadir carpeta"
+      add_file: "Añadir archivo"
+      remove: "Eliminar origen"
+      empty: "No hay orígenes de reglas YARA configurados. Añade una carpeta o un archivo .yar/.yara."
+      missing: "(no encontrado)"
+      select_folder_prompt: "Seleccionar carpeta(s) de reglas YARA"
+      select_file_prompt: "Seleccionar archivo(s) de reglas YARA"
+    scan_timeout:
+      label: "Tiempo límite de escaneo (segundos)"
+      description: "Tiempo máximo permitido por escaneo YARA (0 = sin límite, máx. 600)"
+    max_matches:
+      label: "Máximo de coincidencias por patrón"
+      description: "Máximo de coincidencias registradas por identificador de patrón (1–100,000)"
+    relaxed_re_syntax:
+      label: "Sintaxis regex flexible"
+      description: "Permitir sintaxis de expresiones regulares YARA heredada para mayor compatibilidad"
+    inject_file_ext_vars:
+      label: "Inyectar variables externas de archivo"
+      description: "Proporcionar las variables globales filename, filepath y extension desde el documento activo"
 
 panel_labels:
   entropy_level:

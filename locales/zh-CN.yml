@@ -841,6 +841,7 @@ settings:
     editor: "编辑器"
     structure: "结构分析"
     diff_html: "差异 HTML 导出"
+    yara: "YARA"
   language:
     label: "语言"
     description: "用户界面的显示语言"
@@ -935,6 +936,29 @@ settings:
     interactive_inspector:
       label: "交互：悬停同步与字节检查器"
       description: "启用左右单元格同步悬停高亮和底部字节检查器"
+  yara:
+    rule_sources:
+      label: "规则来源"
+      description: "在 YARA 面板中可用的文件夹或单个 .yar/.yara 规则文件"
+      add_folder: "添加文件夹"
+      add_file: "添加文件"
+      remove: "移除来源"
+      empty: "尚未配置 YARA 规则来源。请添加文件夹或 .yar/.yara 文件。"
+      missing: "(缺失)"
+      select_folder_prompt: "选择 YARA 规则文件夹"
+      select_file_prompt: "选择 YARA 规则文件"
+    scan_timeout:
+      label: "扫描超时（秒）"
+      description: "单次 YARA 扫描允许的最长时间（0 = 无限制，最大 600）"
+    max_matches:
+      label: "每个模式的最大匹配数"
+      description: "为每个模式标识符记录的最大匹配数量（1–100,000）"
+    relaxed_re_syntax:
+      label: "宽松正则语法"
+      description: "允许旧版 YARA 正则表达式语法以提高规则兼容性"
+    inject_file_ext_vars:
+      label: "注入文件外部变量"
+      description: "根据当前文档路径提供 filename、filepath 和 extension 全局变量"
 
 panel_labels:
   entropy_level:
