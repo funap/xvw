@@ -1,3 +1,4 @@
+pub mod audio_waveform_panel;
 pub mod bookmark_panel;
 pub mod checksum_panel;
 pub mod common;

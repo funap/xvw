@@ -41,6 +41,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary_key!("shift-s"), crate::actions::SaveAs, None),
         // Panels & Views
         KeyBinding::new(primary_key!("b"), crate::actions::ToggleLeftPanel, None),
+        KeyBinding::new(primary_key!("shift-b"), crate::actions::ToggleBottomPanel, None),
         KeyBinding::new(alt_primary_key!("b"), crate::actions::ToggleRightPanel, None),
         KeyBinding::new(primary_key!("shift-f"), crate::actions::ToggleSearchPanel, None),
         // Scratchpad insertion shortcuts

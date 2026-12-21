@@ -1,4 +1,4 @@
-use crate::service::{CompressionService, DiffService, DocumentService, PatternRegistry, PatternService, SearchService, StructureService};
+use crate::service::{AudioService, CompressionService, DiffService, DocumentService, PatternRegistry, PatternService, SearchService, StructureService};
 use gpui_kit::{App, BorrowAppContext, Global};
 
 /// Application-wide editing mode shared by every open document view.
@@ -59,6 +59,7 @@ pub struct AppState {
     pub diff_service: DiffService,
     pub compression_service: CompressionService,
     pub pattern_service: PatternService,
+    pub audio_service: AudioService,
 }
 
 impl Global for AppState {}
@@ -80,6 +81,7 @@ impl AppState {
             diff_service: DiffService::new(),
             compression_service: CompressionService::new(),
             pattern_service: PatternService::new(),
+            audio_service: AudioService::new(),
         };
         cx.set_global::<AppState>(state);
         cx.set_global(InsertModeState::default());

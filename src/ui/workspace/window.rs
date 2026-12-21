@@ -66,6 +66,18 @@ pub fn init(cx: &mut App) {
             workspace.on_action_toggle_right_panel(&action, window, cx);
         });
     });
+    cx.on_action::<crate::actions::ToggleBottomPanel>(|action, cx| {
+        let action = action.clone();
+        defer_in_active_workspace(cx, move |workspace, window, cx| {
+            workspace.on_action_toggle_bottom_panel(&action, window, cx);
+        });
+    });
+    cx.on_action::<crate::actions::InspectSelectionAsAudio>(|action, cx| {
+        let action = action.clone();
+        defer_in_active_workspace(cx, move |workspace, window, cx| {
+            workspace.on_action_inspect_selection_as_audio(&action, window, cx);
+        });
+    });
     cx.on_action::<crate::actions::NewScratchpad>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_new_scratchpad(&crate::actions::NewScratchpad, window, cx);

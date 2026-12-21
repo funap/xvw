@@ -93,6 +93,15 @@ pub enum IconName {
     PanelRight,
     PanelBottom,
     BookOpen,
+    AudioWaveform,
+    ZoomIn,
+    ZoomOut,
+    Play,
+    Pause,
+    Square,
+    Volume2,
+    VolumeX,
+    Repeat,
 }
 
 impl IconNamed for IconName {
@@ -174,6 +183,15 @@ impl IconNamed for IconName {
             Self::PanelRight => "icons/panel-right.svg",
             Self::PanelBottom => "icons/panel-bottom.svg",
             Self::BookOpen => "icons/book-open.svg",
+            Self::AudioWaveform => "icons/audio-waveform.svg",
+            Self::ZoomIn => "icons/zoom-in.svg",
+            Self::ZoomOut => "icons/zoom-out.svg",
+            Self::Play => "icons/play.svg",
+            Self::Pause => "icons/pause.svg",
+            Self::Square => "icons/square.svg",
+            Self::Volume2 => "icons/volume-2.svg",
+            Self::VolumeX => "icons/volume-x.svg",
+            Self::Repeat => "icons/repeat.svg",
         }
         .into()
     }

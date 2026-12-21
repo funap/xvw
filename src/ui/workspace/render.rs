@@ -1,7 +1,7 @@
 use super::{ActivePalette, MAX_LEFT_PANEL_WIDTH, MIN_LEFT_PANEL_WIDTH, Workspace};
 use crate::ui::components::EventInterceptionExt;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -12,6 +12,8 @@ impl Render for Workspace {
             .id("workspace")
             .key_context("Workspace")
             .on_action(cx.listener(Self::on_action_focus_hex_view))
+            .on_action(cx.listener(Self::on_action_toggle_bottom_panel))
+            .on_action(cx.listener(Self::on_action_inspect_selection_as_audio))
             .on_action(cx.listener(Self::on_action_toggle_right_panel))
             .on_action(cx.listener(Self::on_action_new_file))
             .on_action(cx.listener(Self::on_action_new_empty_file))
@@ -222,6 +224,34 @@ impl Render for Workspace {
                             self.pane_tree.clone().into_any_element()
                         };
 
+                        let center_and_bottom = if self.is_bottom_panel_visible {
+                            let view = cx.entity().clone();
+                            v_resizable("workspace-bottom-resize")
+                                .with_state(&self.bottom_panel_resizable_state)
+                                .on_resize(move |state, _window, cx| {
+                                    let sizes = state.read(cx).sizes();
+                                    if let Some(bottom_size) = sizes.last() {
+                                        let h = bottom_size.as_f32();
+                                        if (super::MIN_BOTTOM_PANEL_HEIGHT..=super::MAX_BOTTOM_PANEL_HEIGHT).contains(&h) {
+                                            view.update(cx, |this, _| {
+                                                this.bottom_panel_height = h;
+                                            });
+                                        }
+                                    }
+                                })
+                                .child(resizable_panel().child(center_content))
+                                .child(
+                                    resizable_panel()
+                                        .size(px(self.bottom_panel_height))
+                                        .size_range(px(super::MIN_BOTTOM_PANEL_HEIGHT)..px(super::MAX_BOTTOM_PANEL_HEIGHT))
+                                        .flex_none()
+                                        .child(self.bottom_panel.clone()),
+                                )
+                                .into_any_element()
+                        } else {
+                            center_content
+                        };
+
                         let center_and_right = if self.is_right_panel_visible {
                             h_resizable("workspace-scratchpad-resize")
                                 .with_state(&self.workspace_resizable_state)
@@ -242,7 +272,7 @@ impl Render for Workspace {
                                         }
                                     }
                                 })
-                                .child(resizable_panel().child(center_content))
+                                .child(resizable_panel().child(center_and_bottom))
                                 .child(
                                     resizable_panel()
                                         .size(px(scratchpad_panel_width))
@@ -261,7 +291,7 @@ impl Render for Workspace {
                                 )
                                 .into_any_element()
                         } else {
-                            center_content
+                            center_and_bottom
                         };
 
                         let main_layout = if self.is_left_panel_visible {
