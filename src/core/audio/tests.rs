@@ -392,6 +392,6 @@ fn config_helpers_and_safety_span_navigation() {
     assert_eq!(ChannelLayout::Mono.short_label(), "1ch");
     assert_eq!(SAMPLE_RATE_PRESETS.len(), 8);
     assert_eq!(AudioScope::default(), AudioScope::WholeFile);
-    assert!(decoder::DEFAULT_MAX_DECODE_FRAMES > 0);
-    assert!(envelope::DEFAULT_TARGET_BUCKETS > 0);
+    const { assert!(decoder::DEFAULT_MAX_DECODE_FRAMES > 0) };
+    const { assert!(envelope::DEFAULT_TARGET_BUCKETS > 0) };
 }

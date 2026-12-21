@@ -110,6 +110,8 @@ pub(crate) struct WaveformElement {
     pub(crate) selection_bytes: Option<Range<usize>>,
     pub(crate) viewport_bytes: Option<Range<usize>>,
     pub(crate) hovered_frame: Option<usize>,
+    pub(crate) playhead_frame: Option<usize>,
+    pub(crate) is_safety_muted: bool,
     pub(crate) is_dragging_scrollbar: bool,
     pub(crate) scrollbar_hovered: bool,
 }
@@ -308,6 +310,32 @@ impl Element for WaveformElement {
                 window.paint_quad(fill(
                     Bounds::new(point(bounds.origin.x + px(cx_pos), bounds.origin.y), size(px(1.5), px(wave_h))),
                     theme.caret,
+                ));
+            }
+        }
+
+        // Live playback playhead
+        if let Some(pf) = self.playhead_frame {
+            let px_pos = frame_to_x(pf as f64);
+            if (0.0..=total_w).contains(&px_pos) {
+                let ph_color = if self.is_safety_muted {
+                    Hsla::from(Rgba {
+                        r: 0.92,
+                        g: 0.34,
+                        b: 0.34,
+                        a: 0.95,
+                    })
+                } else {
+                    Hsla::from(Rgba {
+                        r: 0.20,
+                        g: 0.78,
+                        b: 0.48,
+                        a: 0.95,
+                    })
+                };
+                window.paint_quad(fill(
+                    Bounds::new(point(bounds.origin.x + px(px_pos), bounds.origin.y), size(px(2.0), px(wave_h))),
+                    ph_color,
                 ));
             }
         }

@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub mod decoder;
+pub mod dsp;
 pub mod envelope;
 pub mod header;
 pub mod render;
@@ -16,6 +17,8 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use decoder::{InspectedSample, decode_pcm_frame_range, decode_to_interleaved_f32_cancellable, inspect_sample_at_frame};
+#[allow(unused_imports)]
+pub use dsp::{DEFAULT_PLAYBACK_VOLUME, LIMITER_CEILING, PlaybackProcessor, PlaybackSource, ProcessOutput, SafetyPlaybackMode, soft_limit};
 #[allow(unused_imports)]
 pub use envelope::{AudioAnalysisResult, AudioEnvelope, PeakBucket, build_analysis_cancellable};
 #[allow(unused_imports)]

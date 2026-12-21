@@ -1,3 +1,4 @@
+pub mod audio_service;
 pub mod bookmark_service;
 pub mod compression_service;
 pub mod diff_service;
@@ -7,6 +8,7 @@ pub mod scratch_service;
 pub mod search_service;
 pub mod structure_service;
 
+pub use audio_service::AudioService;
 pub use bookmark_service::BookmarkService;
 pub use compression_service::CompressionService;
 pub use diff_service::DiffService;

@@ -8,13 +8,16 @@ pub mod toolbar;
 
 use self::cache::CachedWaveformImage;
 use self::element::{H_SCROLLBAR_HEIGHT, WaveformElement, calc_horizontal_scrollbar};
+use crate::app_state::AppState;
 use crate::core::audio::{
-    AudioAnalysisResult, AudioDecodeConfig, AudioScope, SafeSpan, SafetyLevel, SafetyReason, SampleFormat, build_analysis_cancellable,
-    envelope::DEFAULT_TARGET_BUCKETS, format_duration, inspect_sample_at_frame,
+    AudioAnalysisResult, AudioDecodeConfig, AudioScope, DEFAULT_PLAYBACK_VOLUME, PlaybackSource, SafeSpan, SafetyLevel, SafetyPlaybackMode, SafetyReason,
+    SampleFormat, build_analysis_cancellable, decode_pcm_frame_range, decode_to_interleaved_f32_cancellable, envelope::DEFAULT_TARGET_BUCKETS, format_duration,
+    inspect_sample_at_frame,
 };
 use crate::core::dealloc::discard_in_background;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
+use crate::service::audio_service::{AudioPlaybackState, AudioService};
 use crate::settings::appearance::Appearance;
 use crate::settings::language::Language;
 use crate::ui::icon::IconName;
@@ -26,14 +29,20 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 const CONTEXT: &str = "AudioWaveformPanel";
 const MIN_FRAMES_PER_PIXEL: f64 = 1.0 / 32.0;
+const MAX_PLAYBACK_DURATION_SECS: usize = 5 * 60;
+const PLAYBACK_POLL_INTERVAL_MS: u64 = 33;
 
-actions!(audio_waveform_panel, [Dismiss]);
+actions!(audio_waveform_panel, [Dismiss, TogglePlayback]);
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("AudioWaveformPanel && !Input"))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Dismiss, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("space", TogglePlayback, Some("AudioWaveformPanel && !Input")),
+    ]);
 }
 
 /// Events emitted by [`AudioWaveformPanel`] to coordinate with `Workspace` and `HexView`.
@@ -102,6 +111,22 @@ pub struct AudioWaveformPanel {
     cached_image: RefCell<Option<CachedWaveformImage>>,
     is_panel_active: bool,
     needs_analysis: bool,
+    audio_service: Option<AudioService>,
+    playback_state: AudioPlaybackState,
+    playhead_frame: Option<usize>,
+    is_safety_muted: bool,
+    live_peak_l: f32,
+    live_peak_r: f32,
+    volume: f32,
+    is_muted: bool,
+    loop_playback: bool,
+    safety_mode: SafetyPlaybackMode,
+    playback_error: Option<String>,
+    is_preparing_playback: bool,
+    playback_generation: usize,
+    playback_prepare_task: Option<Task<()>>,
+    playback_prepare_cancel: Option<Arc<AtomicBool>>,
+    playback_poll_task: Option<Task<()>>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
     _language_subscription: Subscription,
@@ -111,6 +136,12 @@ impl Drop for AudioWaveformPanel {
     fn drop(&mut self) {
         if let Some(cancel) = self.analysis_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(cancel) = self.playback_prepare_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(service) = self.audio_service.take() {
+            service.stop();
         }
         if let Some(analysis) = self.analysis.take() {
             discard_in_background(analysis);
@@ -125,6 +156,7 @@ impl AudioWaveformPanel {
             format: if is_big_endian { SampleFormat::S16Be } else { SampleFormat::S16Le },
             ..Default::default()
         };
+        let audio_service = cx.try_global::<AppState>().map(|s| s.audio_service.clone());
         let _editor_subscription = editor.as_ref().map(|ed| Self::subscribe_editor(ed, cx));
         let _hex_case_subscription = cx.observe_global::<HexCase>(|_, cx| cx.notify());
         let _language_subscription = cx.observe_global::<Language>(|_, cx| cx.notify());
@@ -158,6 +190,22 @@ impl AudioWaveformPanel {
             cached_image: RefCell::new(None),
             is_panel_active: false,
             needs_analysis: true,
+            audio_service,
+            playback_state: AudioPlaybackState::Stopped,
+            playhead_frame: None,
+            is_safety_muted: false,
+            live_peak_l: 0.0,
+            live_peak_r: 0.0,
+            volume: DEFAULT_PLAYBACK_VOLUME,
+            is_muted: false,
+            loop_playback: false,
+            safety_mode: SafetyPlaybackMode::MuteUnsafe,
+            playback_error: None,
+            is_preparing_playback: false,
+            playback_generation: 0,
+            playback_prepare_task: None,
+            playback_prepare_cancel: None,
+            playback_poll_task: None,
             _editor_subscription,
             _hex_case_subscription,
             _language_subscription,
@@ -173,6 +221,7 @@ impl AudioWaveformPanel {
             let state_id = ed.read(cx).document.read().ok().map(|d| d.history().state_id()).unwrap_or(0);
             if state_id != this.last_state_id {
                 this.last_state_id = state_id;
+                this.stop_playback_silent();
                 if this.is_panel_active {
                     this.schedule_analysis(false, cx);
                 } else {
@@ -189,7 +238,9 @@ impl AudioWaveformPanel {
             return;
         }
         self.is_panel_active = active;
-        if active && (self.needs_analysis || self.analysis.is_none()) {
+        if !active {
+            self.stop_playback_silent();
+        } else if self.needs_analysis || self.analysis.is_none() {
             self.sync_scope_from_editor(cx);
             self.schedule_analysis(true, cx);
         }
@@ -204,6 +255,7 @@ impl AudioWaveformPanel {
         if same {
             return;
         }
+        self.stop_playback_silent();
         self.cancel_analysis();
         self._editor_subscription = editor.as_ref().map(|ed| Self::subscribe_editor(ed, cx));
         self.editor = editor.clone();
@@ -281,6 +333,7 @@ impl AudioWaveformPanel {
     }
 
     pub(crate) fn schedule_analysis(&mut self, fit_after: bool, cx: &mut Context<Self>) {
+        self.stop_playback_silent();
         self.cancel_analysis();
         self.needs_analysis = false;
 
@@ -653,6 +706,273 @@ impl AudioWaveformPanel {
         window.dispatch_action(Box::new(crate::actions::FocusHexView), cx);
     }
 
+    fn effective_volume(&self) -> f32 {
+        if self.is_muted { 0.0 } else { self.volume }
+    }
+
+    fn stop_playback_silent(&mut self) {
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        if let Some(cancel) = self.playback_prepare_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.playback_prepare_task = None;
+        self.playback_poll_task = None;
+        self.is_preparing_playback = false;
+        if let Some(service) = &self.audio_service {
+            service.stop();
+        }
+        self.playback_state = AudioPlaybackState::Stopped;
+        self.playhead_frame = None;
+        self.is_safety_muted = false;
+        self.live_peak_l = 0.0;
+        self.live_peak_r = 0.0;
+        self.playback_error = None;
+    }
+
+    pub(crate) fn stop_playback(&mut self, cx: &mut Context<Self>) {
+        self.stop_playback_silent();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.audio_service.clone() else {
+            return;
+        };
+        match self.playback_state {
+            AudioPlaybackState::Playing => {
+                service.pause();
+                self.playback_state = AudioPlaybackState::Paused;
+                self.playback_poll_task = None;
+                self.live_peak_l = 0.0;
+                self.live_peak_r = 0.0;
+                cx.notify();
+            }
+            AudioPlaybackState::Paused => {
+                service.resume();
+                self.playback_state = AudioPlaybackState::Playing;
+                self.spawn_playback_poll(cx);
+                cx.notify();
+            }
+            AudioPlaybackState::Stopped => {
+                let Some(analysis) = self.analysis.clone() else {
+                    return;
+                };
+                if analysis.total_frames == 0 {
+                    return;
+                }
+                let (start_frame, end_frame) = self
+                    .editor
+                    .as_ref()
+                    .and_then(|ed| ed.read(cx).selection_range())
+                    .filter(|r| !r.is_empty() && r.end > analysis.byte_range.start && r.start < analysis.byte_range.end)
+                    .map(|r| {
+                        let s = self.config.byte_offset_to_frame(r.start.max(analysis.byte_range.start));
+                        let e = self.config.byte_offset_to_frame(r.end.min(analysis.byte_range.end)).max(s + 1);
+                        (s.min(analysis.total_frames), e.min(analysis.total_frames))
+                    })
+                    .unwrap_or_else(|| {
+                        let cursor_frame = self
+                            .editor
+                            .as_ref()
+                            .map(|ed| self.config.byte_offset_to_frame(ed.read(cx).cursor.offset))
+                            .unwrap_or(0);
+                        let s = if cursor_frame < analysis.total_frames { cursor_frame } else { 0 };
+                        (s, analysis.total_frames)
+                    });
+                self.start_playback_range(start_frame, end_frame, cx);
+            }
+        }
+    }
+
+    pub(crate) fn play_safe_span(&mut self, cx: &mut Context<Self>) {
+        let anchor = self.current_anchor_frame(cx);
+        let span = self
+            .analysis
+            .as_ref()
+            .and_then(|a| a.safety.safe_span_containing(anchor).or_else(|| a.safety.next_safe_span(anchor)));
+        if let Some(s) = span {
+            self.center_on_span(s, cx);
+            self.start_playback_range(s.start_frame, s.end_frame, cx);
+        }
+    }
+
+    fn start_playback_range(&mut self, start_frame: usize, end_frame: usize, cx: &mut Context<Self>) {
+        let (Some(ed), Some(analysis), Some(service)) = (self.editor.as_ref(), self.analysis.clone(), self.audio_service.clone()) else {
+            return;
+        };
+        if start_frame >= end_frame || analysis.total_frames == 0 {
+            return;
+        }
+        let buffer = match ed.read(cx).document.read() {
+            Ok(doc) => doc.buffer().clone(),
+            Err(_) => return,
+        };
+        self.stop_playback_silent();
+        let generation = self.playback_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.playback_prepare_cancel = Some(Arc::clone(&cancel));
+        self.is_preparing_playback = true;
+
+        let config = self.config.sanitized();
+        let max_frames = (config.sample_rate as usize).saturating_mul(MAX_PLAYBACK_DURATION_SECS).max(1);
+        let clamped_end = end_frame.min(analysis.total_frames).min(start_frame.saturating_add(max_frames));
+        let channels = config.channels.channel_count();
+        let sample_rate = config.sample_rate;
+        let safety = Arc::clone(&analysis.safety);
+        let volume = self.effective_volume();
+        let looping = self.loop_playback;
+        let safety_mode = self.safety_mode;
+
+        let bg = cx.background_executor().spawn(async move {
+            if config.format.supports_random_access() {
+                let count = clamped_end.saturating_sub(start_frame);
+                let samples = decode_pcm_frame_range(buffer.data(), &config, start_frame, count)?;
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let frames = samples.len() / channels;
+                Some((
+                    PlaybackSource {
+                        samples: samples.into(),
+                        channels,
+                        sample_rate,
+                        total_frames: frames,
+                        base_frame_offset: start_frame,
+                        safety,
+                    },
+                    0usize,
+                    frames,
+                ))
+            } else {
+                let limit = clamped_end.min(max_frames);
+                let samples = decode_to_interleaved_f32_cancellable(buffer.data(), &config, limit, Some(&cancel))?;
+                let frames = samples.len() / channels;
+                let s = start_frame.min(frames);
+                let e = clamped_end.min(frames);
+                Some((
+                    PlaybackSource {
+                        samples: samples.into(),
+                        channels,
+                        sample_rate,
+                        total_frames: frames,
+                        base_frame_offset: 0,
+                        safety,
+                    },
+                    s,
+                    e,
+                ))
+            }
+        });
+
+        self.playback_prepare_task = Some(cx.spawn(async move |this, cx| {
+            let decoded = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.playback_generation != generation {
+                    return;
+                }
+                this.is_preparing_playback = false;
+                this.playback_prepare_cancel = None;
+                if let Some((source, rel_start, rel_end)) = decoded
+                    && rel_start < rel_end
+                {
+                    this.playhead_frame = Some(source.base_frame_offset.saturating_add(rel_start));
+                    this.playback_state = AudioPlaybackState::Playing;
+                    this.playback_error = None;
+                    service.play(source, rel_start, rel_end, volume, looping, safety_mode);
+                    this.spawn_playback_poll(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn spawn_playback_poll(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.audio_service.clone() else {
+            return;
+        };
+        let generation = self.playback_generation;
+        self.playback_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(PLAYBACK_POLL_INTERVAL_MS)).await;
+                let keep_polling = this
+                    .update(cx, |this, cx| {
+                        if this.playback_generation != generation {
+                            return false;
+                        }
+                        let snap = service.snapshot();
+                        this.playback_state = snap.state;
+                        this.is_safety_muted = snap.is_safety_muted;
+                        this.live_peak_l = snap.peak_l;
+                        this.live_peak_r = snap.peak_r;
+                        this.playback_error = snap.last_error;
+                        match snap.state {
+                            AudioPlaybackState::Playing => {
+                                this.playhead_frame = Some(snap.current_frame);
+                                cx.notify();
+                                true
+                            }
+                            AudioPlaybackState::Paused => {
+                                this.playhead_frame = Some(snap.current_frame);
+                                cx.notify();
+                                false
+                            }
+                            AudioPlaybackState::Stopped => {
+                                this.playhead_frame = None;
+                                this.live_peak_l = 0.0;
+                                this.live_peak_r = 0.0;
+                                cx.notify();
+                                false
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn toggle_loop(&mut self, cx: &mut Context<Self>) {
+        self.loop_playback = !self.loop_playback;
+        if let Some(service) = &self.audio_service {
+            service.set_looping(self.loop_playback);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_safety_mode(&mut self, mode: SafetyPlaybackMode, cx: &mut Context<Self>) {
+        if self.safety_mode == mode {
+            return;
+        }
+        self.safety_mode = mode;
+        if let Some(service) = &self.audio_service {
+            service.set_safety_mode(mode);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.is_muted = !self.is_muted;
+        if let Some(service) = &self.audio_service {
+            service.set_volume(self.effective_volume());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn step_volume(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = (self.volume + delta).clamp(0.0, 1.0);
+        self.volume = (next * 20.0).round() / 20.0;
+        if self.volume > 0.0 {
+            self.is_muted = false;
+        }
+        if let Some(service) = &self.audio_service {
+            service.set_volume(self.effective_volume());
+        }
+        cx.notify();
+    }
+
     fn render_footer(&self, theme: &gpui_kit::component::Theme, cx: &App) -> AnyElement {
         let font_family = cx.global::<Appearance>().font_family.clone();
         let hex_case = *cx.global::<HexCase>();
@@ -845,6 +1165,8 @@ impl Render for AudioWaveformPanel {
                         selection_bytes,
                         viewport_bytes,
                         hovered_frame: self.hovered_frame,
+                        playhead_frame: self.playhead_frame,
+                        is_safety_muted: self.is_safety_muted,
                         is_dragging_scrollbar: self.is_dragging_scrollbar,
                         scrollbar_hovered: self.scrollbar_hovered,
                     })
@@ -852,11 +1174,45 @@ impl Render for AudioWaveformPanel {
             }
         };
 
+        let error_banner = self.playback_error.clone().map(|err| {
+            h_flex()
+                .w_full()
+                .px_2()
+                .py_0p5()
+                .gap_1p5()
+                .items_center()
+                .bg(Hsla::from(Rgba {
+                    r: 0.92,
+                    g: 0.34,
+                    b: 0.34,
+                    a: 0.14,
+                }))
+                .border_t_1()
+                .border_color(Hsla::from(Rgba {
+                    r: 0.92,
+                    g: 0.34,
+                    b: 0.34,
+                    a: 0.45,
+                }))
+                .text_xs()
+                .text_color(Hsla::from(Rgba {
+                    r: 0.92,
+                    g: 0.34,
+                    b: 0.34,
+                    a: 1.0,
+                }))
+                .child(Icon::new(IconName::TriangleAlert).size(px(12.0)))
+                .child(div().truncate().child(t!("panel.audio.playback_error", detail = err).into_owned()))
+        });
+
         div()
             .id("audio-waveform-panel")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| {
+                this.toggle_play_pause(cx);
+            }))
             .flex()
             .flex_col()
             .size_full()
@@ -868,6 +1224,7 @@ impl Render for AudioWaveformPanel {
             .border_color(if is_focused { theme.primary } else { theme.border })
             .child(toolbar)
             .child(body)
+            .when_some(error_banner, |el, banner| el.child(banner))
             .child(footer)
     }
 }
