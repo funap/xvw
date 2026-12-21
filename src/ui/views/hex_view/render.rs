@@ -1802,6 +1802,12 @@ impl Render for HexView {
                             Box::new(AddSelectionToPatterns),
                             state.add_selection_to_patterns_disabled(),
                         )
+                        .menu_with_icon_and_disabled(
+                            t!("view.hex.menu_inspect_audio").into_owned(),
+                            IconName::AudioWaveform,
+                            Box::new(crate::actions::InspectSelectionAsAudio),
+                            !state.has_non_empty_doc,
+                        )
                         .separator()
                         .submenu(t!("menu.edit.bookmark").into_owned(), window, cx, move |menu, _window, _cx| {
                             let add_disabled = state.add_bookmark_disabled();

@@ -45,6 +45,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     panels::data_inspector_panel::init(cx);
     panels::checksum_panel::init(cx);
     panels::visual_map_panel::init(cx);
+    panels::audio_waveform_panel::init(cx);
     views::editor_view::init(cx);
     views::diff_view::init(cx);
     views::scratchpad_view::init(cx);

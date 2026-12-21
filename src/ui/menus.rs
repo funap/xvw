@@ -329,6 +329,7 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
         ToggleInsertMode => ("⌥⌘I", "Insert"),
         UnfoldBookmarkAtCursor => ("⇧⌘]", "Ctrl+Shift+]"),
         ToggleLeftPanel => ("⌘B", "Ctrl+B"),
+        ToggleBottomPanel => ("⇧⌘B", "Ctrl+Shift+B"),
         ToggleRightPanel => ("⌥⌘B", "Alt+Ctrl+B"),
         FocusHexView => ("Esc", "Esc"),
         CommandPalette => ("⇧⌘P", "Ctrl+Shift+P"),
@@ -1094,6 +1095,10 @@ fn build_view_menu(locale: &str) -> MenuDef {
             MenuItemDef::action(
                 rust_i18n::t!("menu.view.toggle_left_panel", locale = locale).into_owned(),
                 crate::actions::ToggleLeftPanel,
+            ),
+            MenuItemDef::action(
+                rust_i18n::t!("menu.view.toggle_bottom_panel", locale = locale).into_owned(),
+                crate::actions::ToggleBottomPanel,
             ),
             MenuItemDef::action(
                 rust_i18n::t!("menu.view.toggle_right_panel", locale = locale).into_owned(),
@@ -2122,6 +2127,7 @@ mod tests {
             assert_eq!(shortcut_for_action::<SaveAs>(), Some("⇧⌘S"));
             assert_eq!(shortcut_for_action::<OpenSettings>(), Some("⌘,"));
             assert_eq!(shortcut_for_action::<LoadStructureDefinition>(), Some("⇧⌘K"));
+            assert_eq!(shortcut_for_action::<ToggleBottomPanel>(), Some("⇧⌘B"));
             assert_eq!(shortcut_for_action::<ToggleRightPanel>(), Some("⌥⌘B"));
             assert_eq!(shortcut_for_action::<QuickOpen>(), Some("⌘P"));
             assert_eq!(shortcut_for_action::<ToggleScratchpadMode>(), Some("⌘E"));
@@ -2139,6 +2145,7 @@ mod tests {
             assert_eq!(shortcut_for_action::<SaveAs>(), Some("Ctrl+Shift+S"));
             assert_eq!(shortcut_for_action::<OpenSettings>(), Some("Ctrl+,"));
             assert_eq!(shortcut_for_action::<LoadStructureDefinition>(), Some("Ctrl+Shift+K"));
+            assert_eq!(shortcut_for_action::<ToggleBottomPanel>(), Some("Ctrl+Shift+B"));
             assert_eq!(shortcut_for_action::<ToggleRightPanel>(), Some("Alt+Ctrl+B"));
             assert_eq!(shortcut_for_action::<QuickOpen>(), Some("Ctrl+P"));
             assert_eq!(shortcut_for_action::<ToggleScratchpadMode>(), Some("Ctrl+E"));

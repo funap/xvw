@@ -140,6 +140,12 @@ pub struct ToggleLeftPanel;
 #[derive(Clone, PartialEq, Debug, Action)]
 pub struct ToggleRightPanel;
 
+#[derive(Clone, PartialEq, Debug, Action)]
+pub struct ToggleBottomPanel;
+
+#[derive(Clone, PartialEq, Debug, Action)]
+pub struct InspectSelectionAsAudio;
+
 #[derive(Clone, PartialEq, Action)]
 pub struct OpenSettings;
 

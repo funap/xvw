@@ -34,6 +34,7 @@ pub struct TitleBarState {
     pub is_dirty: bool,
     pub is_read_only: bool,
     pub is_left_panel_visible: bool,
+    pub is_bottom_panel_visible: bool,
     pub is_right_panel_visible: bool,
 }
 
@@ -152,6 +153,11 @@ impl Render for AppTitleBar {
         };
 
         let left_panel_tooltip = rust_i18n::t!("title_bar.toggle_left_panel_tooltip", shortcut = if is_macos { "⌘B" } else { "Ctrl+B" }).into_owned();
+        let bottom_panel_tooltip = rust_i18n::t!(
+            "title_bar.toggle_bottom_panel_tooltip",
+            shortcut = if is_macos { "⇧⌘B" } else { "Ctrl+Shift+B" }
+        )
+        .into_owned();
         let right_panel_tooltip = rust_i18n::t!("title_bar.toggle_scratchpad_tooltip", shortcut = if is_macos { "⌥⌘B" } else { "Alt+Ctrl+B" }).into_owned();
         let settings_tooltip = rust_i18n::t!("title_bar.settings_tooltip", shortcut = if is_macos { "⌘," } else { "Ctrl+," }).into_owned();
         let about_tooltip = rust_i18n::t!("title_bar.about_tooltip").into_owned();
@@ -181,6 +187,21 @@ impl Render for AppTitleBar {
                         })
                         .on_click(cx.listener(|_, _, window, cx| {
                             window.dispatch_action(Box::new(crate::actions::ToggleLeftPanel), cx);
+                        })),
+                )
+                .child(
+                    Button::new("toggle-bottom-panel")
+                        .small()
+                        .ghost()
+                        .selected(self.state.is_bottom_panel_visible)
+                        .icon(IconName::PanelBottom)
+                        .tooltip(bottom_panel_tooltip)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::ToggleBottomPanel), cx);
                         })),
                 )
                 .child(

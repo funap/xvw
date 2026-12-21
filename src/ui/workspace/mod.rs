@@ -74,18 +74,25 @@ pub fn next_active_palette_kind(current: Option<PaletteKind>, incoming: PaletteK
 pub const DEFAULT_LEFT_PANEL_WIDTH: f32 = 250.0;
 pub const MIN_LEFT_PANEL_WIDTH: f32 = 140.0;
 pub const MAX_LEFT_PANEL_WIDTH: f32 = 800.0;
+pub const DEFAULT_BOTTOM_PANEL_HEIGHT: f32 = 240.0;
+pub const MIN_BOTTOM_PANEL_HEIGHT: f32 = 150.0;
+pub const MAX_BOTTOM_PANEL_HEIGHT: f32 = 600.0;
 
 pub struct Workspace {
     pub pane_tree: Entity<PaneTree>,
     pub title_bar: Entity<AppTitleBar>,
     pub status_bar: Entity<StatusBar>,
     pub left_panel: Entity<LeftPanel>,
+    pub bottom_panel: Entity<crate::ui::panels::audio_waveform_panel::AudioWaveformPanel>,
     pub activity_bar: Entity<ActivityBar>,
     pub recent_definition_history: crate::core::structure::DefinitionHistory,
     pub recent_file_history: crate::core::recent_history::FileHistory,
     pub is_left_panel_visible: bool,
     pub left_panel_width: f32,
     pub left_panel_resizable_state: Entity<ResizableState>,
+    pub is_bottom_panel_visible: bool,
+    pub bottom_panel_height: f32,
+    pub bottom_panel_resizable_state: Entity<ResizableState>,
     pub scratchpad_panel: Entity<crate::ui::views::scratchpad_view::ScratchpadView>,
     pub workspace_resizable_state: Entity<ResizableState>,
     pub is_right_panel_visible: bool,
@@ -197,7 +204,46 @@ impl Workspace {
 
         let file_tree = cx.new(|cx| FileTreePanel::new("FILES", window, cx));
         let left_panel = cx.new(|cx| LeftPanel::new(file_tree.clone(), window, cx));
+        let bottom_panel = cx.new(|cx| crate::ui::panels::audio_waveform_panel::AudioWaveformPanel::new(None, cx));
         let activity_bar = cx.new(ActivityBar::new);
+
+        cx.subscribe_in(
+            &bottom_panel,
+            window,
+            |this, _, event: &crate::ui::panels::audio_waveform_panel::AudioWaveformPanelEvent, window, cx| match event {
+                crate::ui::panels::audio_waveform_panel::AudioWaveformPanelEvent::NavigateTo { offset } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            view.scroll_to_byte_if_needed(*offset, cx);
+                        });
+                    }
+                    if let Some(editor) = this.effective_editor(cx) {
+                        editor.update(cx, |ed, cx| {
+                            ed.set_cursor_offset(*offset);
+                            ed.clear_selection();
+                            cx.notify();
+                        });
+                    }
+                }
+                crate::ui::panels::audio_waveform_panel::AudioWaveformPanelEvent::SelectRange { range } => {
+                    if let Some(editor) = this.effective_editor(cx) {
+                        editor.update(cx, |ed, cx| {
+                            ed.set_selection_range(range.clone());
+                            cx.notify();
+                        });
+                    }
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            view.scroll_to_range_if_needed(range.clone(), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::audio_waveform_panel::AudioWaveformPanelEvent::RequestClose => {
+                    this.set_bottom_panel_visible(false, window, cx);
+                }
+            },
+        )
+        .detach();
 
         cx.subscribe_in(&activity_bar, window, |this, _, event: &ActivityBarEvent, window, cx| match event {
             ActivityBarEvent::Select(activity) => {
@@ -237,6 +283,7 @@ impl Workspace {
                     left_read.checksum_panel.read(cx).compare_input.read(cx).focus_handle(cx),
                     left_read.bookmark_panel.read(cx).focus_handle(cx),
                     left_read.pattern_panel.read(cx).focus_handle(cx),
+                    bottom_panel.read(cx).focus_handle(cx),
                 ],
                 left_read.bookmark_panel.clone(),
                 left_read.pattern_panel.clone(),
@@ -472,6 +519,7 @@ impl Workspace {
         });
 
         let left_panel_resizable_state = cx.new(|_| ResizableState::default());
+        let bottom_panel_resizable_state = cx.new(|_| ResizableState::default());
         let workspace_resizable_state = cx.new(|_| ResizableState::default());
 
         cx.observe_global::<crate::app_state::InsertModeState>(|this, cx| {
@@ -509,12 +557,16 @@ impl Workspace {
             title_bar,
             status_bar,
             left_panel,
+            bottom_panel,
             activity_bar,
             recent_definition_history: recent_history.definitions,
             recent_file_history: recent_history.files,
             is_left_panel_visible: true,
             left_panel_width: DEFAULT_LEFT_PANEL_WIDTH,
             left_panel_resizable_state,
+            is_bottom_panel_visible: false,
+            bottom_panel_height: DEFAULT_BOTTOM_PANEL_HEIGHT,
+            bottom_panel_resizable_state,
             scratchpad_panel,
             workspace_resizable_state,
             is_right_panel_visible: false,
@@ -1257,6 +1309,9 @@ impl Workspace {
         });
         if editor_changed {
             self.left_panel.update(cx, |panel, cx| {
+                panel.set_editor(effective_editor.clone(), cx);
+            });
+            self.bottom_panel.update(cx, |panel, cx| {
                 panel.set_editor(effective_editor, cx);
             });
         }
@@ -1285,6 +1340,7 @@ impl Workspace {
             is_dirty,
             is_read_only,
             is_left_panel_visible: self.is_left_panel_visible,
+            is_bottom_panel_visible: self.is_bottom_panel_visible,
             is_right_panel_visible: self.is_right_panel_visible,
         };
         self.title_bar.update(cx, |tb, cx| {
@@ -1311,6 +1367,30 @@ impl Workspace {
             }
 
             self.sync_activity_bar(cx);
+            self.sync_title_bar(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_bottom_panel_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_bottom_panel_visible != visible {
+            self.is_bottom_panel_visible = visible;
+
+            self.bottom_panel_resizable_state.update(cx, |state, _| {
+                state.clear();
+            });
+            self.bottom_panel.update(cx, |panel, cx| {
+                panel.set_panel_active(visible, cx);
+            });
+
+            if visible {
+                let focus_handle = self.bottom_panel.read(cx).focus_handle(cx);
+                focus_handle.focus(window, cx);
+            } else {
+                self.restore_editor_focus(window, cx);
+            }
+
+            self.sync_native_menus(cx);
             self.sync_title_bar(cx);
             cx.notify();
         }
@@ -1738,6 +1818,7 @@ impl Workspace {
             panel.visual_map.update(cx, |_, cx| cx.notify());
             panel.checksum_panel.update(cx, |_, cx| cx.notify());
         });
+        self.bottom_panel.update(cx, |_, cx| cx.notify());
 
         for group in self.pane_tree.read(cx).all_groups() {
             group.update(cx, |_, cx| cx.notify());

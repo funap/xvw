@@ -763,6 +763,11 @@ impl Render for StatusBar {
                     Box::new(ToggleLeftPanel),
                 )
                 .menu_with_icon(
+                    rust_i18n::t!("menu.view.toggle_bottom_panel").into_owned(),
+                    IconName::PanelBottom,
+                    Box::new(crate::actions::ToggleBottomPanel),
+                )
+                .menu_with_icon(
                     rust_i18n::t!("status_bar.toggle_scratchpad").into_owned(),
                     IconName::PanelRight,
                     Box::new(ToggleRightPanel),

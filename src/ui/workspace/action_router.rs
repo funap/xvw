@@ -1484,6 +1484,19 @@ impl Workspace {
         self.set_right_panel_visible(!self.is_right_panel_visible, window, cx);
     }
 
+    pub(crate) fn on_action_toggle_bottom_panel(&mut self, _: &crate::actions::ToggleBottomPanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_bottom_panel_visible(!self.is_bottom_panel_visible, window, cx);
+    }
+
+    pub(crate) fn on_action_inspect_selection_as_audio(&mut self, _: &crate::actions::InspectSelectionAsAudio, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.effective_editor(cx);
+        self.bottom_panel.update(cx, |panel, cx| {
+            panel.set_editor(editor, cx);
+            panel.inspect_selection(cx);
+        });
+        self.set_bottom_panel_visible(true, window, cx);
+    }
+
     pub(crate) fn on_action_toggle_search_panel(&mut self, _: &crate::actions::ToggleSearchPanel, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_left_panel_visible || self.left_panel.read(cx).active_tab != LeftPanelTab::Search {
             self.left_panel.update(cx, |p, cx| {
