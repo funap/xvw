@@ -1595,6 +1595,10 @@ impl Workspace {
         self.select_activity(Activity::Patterns, window, cx);
     }
 
+    pub(crate) fn on_action_show_yara_tab(&mut self, _: &ShowYaraTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_activity(Activity::Yara, window, cx);
+    }
+
     pub(crate) fn on_action_add_selection_to_patterns(&mut self, _: &AddSelectionToPatterns, window: &mut Window, cx: &mut Context<Self>) {
         let selected_bytes: Option<Vec<u8>> = self.active_editor(cx).and_then(|editor| {
             let ed = editor.read(cx);
@@ -1631,6 +1635,7 @@ impl Workspace {
             Activity::Checksum => LeftPanelTab::Checksum,
             Activity::Bookmarks => LeftPanelTab::Bookmarks,
             Activity::Patterns => LeftPanelTab::Patterns,
+            Activity::Yara => LeftPanelTab::Yara,
         }
     }
 

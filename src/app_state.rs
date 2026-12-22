@@ -1,4 +1,6 @@
-use crate::service::{CompressionService, DiffService, DocumentService, PatternRegistry, PatternService, SearchService, StructureService};
+use crate::service::{
+    CompressionService, DiffService, DocumentService, PatternRegistry, PatternService, SearchService, StructureService, YaraRegistry, YaraService,
+};
 use gpui_kit::{App, BorrowAppContext, Global};
 
 /// Application-wide editing mode shared by every open document view.
@@ -59,6 +61,7 @@ pub struct AppState {
     pub diff_service: DiffService,
     pub compression_service: CompressionService,
     pub pattern_service: PatternService,
+    pub yara_service: YaraService,
 }
 
 impl Global for AppState {}
@@ -80,11 +83,13 @@ impl AppState {
             diff_service: DiffService::new(),
             compression_service: CompressionService::new(),
             pattern_service: PatternService::new(),
+            yara_service: YaraService::new(),
         };
         cx.set_global::<AppState>(state);
         cx.set_global(InsertModeState::default());
         cx.set_global(PendingCompareState::default());
         cx.set_global(PatternRegistry::from_collection(PatternService::load_or_default()));
+        cx.set_global(YaraRegistry::from_selection(YaraService::load_selection_or_default()));
 
         cx.set_global(settings.appearance.clone());
         cx.set_global(settings.language);
@@ -103,6 +108,7 @@ impl AppState {
         cx.set_global(crate::settings::RecentHistoryState::from_settings(settings));
         cx.set_global(settings.scratchpad.clone());
         cx.set_global(settings.diff_html_export.clone());
+        cx.set_global(settings.yara.clone());
     }
 
     pub fn global(cx: &App) -> &Self {

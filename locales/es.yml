@@ -496,6 +496,7 @@ menu:
     panel_checksum: "Sumas de verificación"
     panel_bookmarks: "Marcadores"
     panel_patterns: "Coincidencia de patrones"
+    panel_yara: "Escaneo YARA"
     zoom_in: "Acercar"
     zoom_out: "Alejar"
     reset_zoom: "Restablecer zoom"
@@ -589,6 +590,7 @@ activity_bar:
   checksum: "Sumas de verificación y hashes"
   bookmarks: "Marcadores"
   patterns: "Coincidencia de patrones"
+  yara: "Escaneo YARA"
   settings: "Ajustes (%{shortcut})"
 
 welcome:
@@ -841,6 +843,7 @@ settings:
     editor: "EDITOR"
     structure: "ANÁLISIS DE ESTRUCTURA"
     diff_html: "EXPORTACIÓN HTML DE DIFERENCIAS"
+    yara: "YARA"
   language:
     label: "Idioma"
     description: "Idioma de visualización de la interfaz de usuario"
@@ -935,6 +938,37 @@ settings:
     interactive_inspector:
       label: "Interactivo: Sincronización al pasar el ratón e inspector"
       description: "Activar resaltado sincronizado de celdas izquierda/derecha e inspector inferior de bytes"
+  yara:
+    rule_sources:
+      label: "Orígenes de reglas"
+      description: "Carpetas o archivos .yar/.yara individuales disponibles en el panel YARA"
+      add_folder: "Añadir carpeta"
+      add_file: "Añadir archivo"
+      remove: "Eliminar origen"
+      empty: "No hay orígenes de reglas YARA configurados. Añade una carpeta o un archivo .yar/.yara."
+      missing: "(no encontrado)"
+      select_folder_prompt: "Seleccionar carpeta(s) de reglas YARA"
+      select_file_prompt: "Seleccionar archivo(s) de reglas YARA"
+    scan_timeout:
+      label: "Tiempo límite de escaneo (segundos)"
+      description: "Tiempo máximo permitido por escaneo YARA (0 = sin límite, máx. 600)"
+    max_matches:
+      label: "Máximo de coincidencias por patrón"
+      description: "Máximo de coincidencias registradas por identificador de patrón (1–100,000)"
+    relaxed_re_syntax:
+      label: "Sintaxis regex flexible"
+      description: "Permitir sintaxis de expresiones regulares YARA heredada para mayor compatibilidad"
+    inject_file_ext_vars:
+      label: "Inyectar variables externas de archivo"
+      description: "Proporcionar las variables globales filename, filepath y extension desde el documento activo"
+    cache_max_size:
+      label: "Límite de caché de compilación (MB)"
+      description: "Espacio máximo en disco para reglas YARA compiladas (0 = desactivar caché en disco, máx. 4,096)"
+    cache_usage:
+      label: "Caché de compilación"
+      calculating: "Calculando tamaño de la caché..."
+      summary: "Uso actual en disco: %{size} (%{count} archivo(s))"
+      clear: "Limpiar caché"
 
 panel_labels:
   entropy_level:
@@ -1397,6 +1431,53 @@ panel:
     footer_win: "Vent.: %{size}B"
     footer_rows: "%{rows} filas"
     footer_cols: "%{cols} cols @ x%{scale}"
+  yara:
+    title: "ESCANEO YARA"
+    scan: "Escanear"
+    cancel: "Cancelar"
+    scanning: "Escaneando..."
+    phase_reading: "Leyendo reglas (%{done}/%{total})..."
+    phase_compiling: "Compilando %{total} archivo(s) de reglas..."
+    phase_loading_cache: "Cargando reglas en caché..."
+    phase_scanning: "Escaneando documento..."
+    scope_full: "Todo el documento"
+    scope_selection: "Selección"
+    scope_selection_len: "Selección (%{len} B)"
+    reload_tooltip: "Recargar carpetas de reglas"
+    clear_cache_tooltip: "Limpiar caché de compilación"
+    clear_cache_tooltip_with_size: "Limpiar caché de compilación (%{size})"
+    cache_cleared: "Caché de compilación de YARA limpiada"
+    open_settings: "Abrir configuración"
+    rules_title: "Reglas"
+    all_on: "Activar todo"
+    all_off: "Desactivar todo"
+    loading_rules: "Cargando archivos de reglas..."
+    empty_sources: "Aún no hay orígenes de reglas YARA configurados."
+    no_matching_rules: "Ningún archivo de reglas coincide con el filtro."
+    rule_filter_placeholder: "Filtrar reglas..."
+    result_filter_placeholder: "Filtrar resultados..."
+    copy_path: "Copiar ruta"
+    copied_path: "Ruta copiada"
+    enable_only_file: "Activar solo este archivo"
+    remove_source: "Eliminar origen"
+    stale_results: "El documento o el alcance cambiaron — los resultados pueden estar desactualizados"
+    rescan: "Volver a escanear"
+    results_empty_prompt: "Activa reglas arriba y pulsa Escanear para analizar el documento activo."
+    skipped_files_banner: "%{count} archivo(s) de reglas fallaron al compilar y se omitieron"
+    timed_out: "El escaneo agotó el tiempo antes de finalizar."
+    truncated_notice: "Algunos patrones alcanzaron el límite máximo de coincidencias y se truncaron."
+    results_summary: "%{rules} reglas, %{matches} coincidencias • %{elapsed}"
+    sort_name: "Orden: Nombre"
+    sort_matches: "Orden: Coincid."
+    sort_offset: "Orden: Offset"
+    no_matches_found: "No hay reglas YARA coincidentes."
+    no_filtered_results: "Ningún resultado coincide con el filtro actual."
+    condition_only: "Solo condición"
+    copy_rule_name: "Copiar nombre de regla"
+    copied_rule_name: "Nombre de regla copiado"
+    copy_address: "Copiar dirección"
+    copy_value: "Copiar vista previa"
+    copied_value: "Vista previa copiada"
 
 view:
   editor:

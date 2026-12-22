@@ -229,11 +229,18 @@ mod tests {
             })
         ));
 
-        // Corrupted compressed payload
-        let mut corrupted = compressed.clone();
-        corrupted[1] ^= 0xFF;
+        // Stored block (BFINAL=1, BTYPE=00) with invalid NLEN != !LEN -> DecompressionFailed on all backends
         assert!(matches!(
-            decompress_raw_deflate_at(&corrupted, 0, None),
+            decompress_raw_deflate_at(&[0x01, 0x05, 0x00, 0x00, 0x00], 0, None),
+            Err(CompressionError::DecompressionFailed {
+                algorithm: CompressionAlgorithm::RawDeflate,
+                ..
+            })
+        ));
+
+        // Dynamic Huffman block (BFINAL=1, BTYPE=10) with corrupted code-length table header
+        assert!(matches!(
+            decompress_raw_deflate_at(&[0x05, 0xFF, 0xFF, 0xFF, 0xFF], 0, None),
             Err(CompressionError::DecompressionFailed {
                 algorithm: CompressionAlgorithm::RawDeflate,
                 ..

@@ -642,6 +642,9 @@ pub struct ExportPatterns;
 #[derive(Clone, PartialEq, Action)]
 pub struct ImportPatterns;
 
+#[derive(Clone, PartialEq, Action)]
+pub struct ShowYaraTab;
+
 /// Imports a Motorola S-Record or Intel HEX file.
 #[derive(Clone, PartialEq, Action)]
 pub struct ImportHexOrMot;

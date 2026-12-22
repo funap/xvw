@@ -496,6 +496,7 @@ menu:
     panel_checksum: "Checksum"
     panel_bookmarks: "Segnalibri"
     panel_patterns: "Corrispondenza pattern"
+    panel_yara: "Scansione YARA"
     zoom_in: "Ingrandisci"
     zoom_out: "Riduci"
     reset_zoom: "Ripristina zoom"
@@ -589,6 +590,7 @@ activity_bar:
   checksum: "Checksum e hash"
   bookmarks: "Segnalibri"
   patterns: "Corrispondenza pattern"
+  yara: "Scansione YARA"
   settings: "Impostazioni (%{shortcut})"
 
 welcome:
@@ -841,6 +843,7 @@ settings:
     editor: "EDITOR"
     structure: "ANALISI STRUTTURA"
     diff_html: "ESPORTAZIONE DIFF HTML"
+    yara: "YARA"
   language:
     label: "Lingua"
     description: "Lingua di visualizzazione dell'interfaccia utente"
@@ -935,6 +938,37 @@ settings:
     interactive_inspector:
       label: "Interattivo: sincronizzazione passaggio mouse e ispettore byte"
       description: "Abilita l'evidenziazione sincronizzata al passaggio del mouse tra sinistra e destra e l'ispettore byte inferiore"
+  yara:
+    rule_sources:
+      label: "Sorgenti delle regole"
+      description: "Cartelle o singoli file .yar/.yara disponibili nel pannello YARA"
+      add_folder: "Aggiungi cartella"
+      add_file: "Aggiungi file"
+      remove: "Rimuovi sorgente"
+      empty: "Nessuna sorgente di regole YARA configurata. Aggiungi una cartella o un file .yar/.yara."
+      missing: "(mancante)"
+      select_folder_prompt: "Seleziona cartella/e delle regole YARA"
+      select_file_prompt: "Seleziona file delle regole YARA"
+    scan_timeout:
+      label: "Timeout scansione (secondi)"
+      description: "Tempo massimo consentito per ogni scansione YARA (0 = illimitato, max 600)"
+    max_matches:
+      label: "Numero massimo di corrispondenze per pattern"
+      description: "Numero massimo di corrispondenze registrate per ciascun identificatore (1–100,000)"
+    relaxed_re_syntax:
+      label: "Sintassi regex flessibile"
+      description: "Consenti la sintassi regex YARA legacy per una maggiore compatibilità"
+    inject_file_ext_vars:
+      label: "Inietta variabili esterne file"
+      description: "Fornisci le variabili globali filename, filepath ed extension dal percorso del documento attivo"
+    cache_max_size:
+      label: "Limite cache di compilazione (MB)"
+      description: "Spazio massimo su disco per le regole YARA compilate (0 = disabilita cache su disco, max 4,096)"
+    cache_usage:
+      label: "Cache di compilazione"
+      calculating: "Calcolo della dimensione della cache..."
+      summary: "Utilizzo disco attuale: %{size} (%{count} file)"
+      clear: "Svuota cache"
 
 panel_labels:
   entropy_level:
@@ -1397,6 +1431,53 @@ panel:
     footer_win: "Fin: %{size}B"
     footer_rows: "%{rows} righe"
     footer_cols: "%{cols} col @ x%{scale}"
+  yara:
+    title: "SCANSIONE YARA"
+    scan: "Scansiona"
+    cancel: "Annulla"
+    scanning: "Scansione..."
+    phase_reading: "Lettura regole (%{done}/%{total})..."
+    phase_compiling: "Compilazione di %{total} file di regole..."
+    phase_loading_cache: "Caricamento delle regole memorizzate nella cache..."
+    phase_scanning: "Scansione del documento..."
+    scope_full: "Intero documento"
+    scope_selection: "Selezione"
+    scope_selection_len: "Selezione (%{len} B)"
+    reload_tooltip: "Ricarica le cartelle delle regole"
+    clear_cache_tooltip: "Svuota la cache di compilazione"
+    clear_cache_tooltip_with_size: "Svuota la cache di compilazione (%{size})"
+    cache_cleared: "Cache di compilazione YARA svuotata"
+    open_settings: "Apri impostazioni"
+    rules_title: "Regole"
+    all_on: "Attiva tutto"
+    all_off: "Disattiva tutto"
+    loading_rules: "Caricamento file di regole..."
+    empty_sources: "Nessuna sorgente di regole YARA ancora configurata."
+    no_matching_rules: "Nessun file di regole corrisponde al filtro."
+    rule_filter_placeholder: "Filtra regole..."
+    result_filter_placeholder: "Filtra risultati..."
+    copy_path: "Copia percorso"
+    copied_path: "Percorso copiato"
+    enable_only_file: "Abilita solo questo file"
+    remove_source: "Rimuovi sorgente"
+    stale_results: "Documento o ambito modificati — i risultati potrebbero non essere aggiornati"
+    rescan: "Scansiona di nuovo"
+    results_empty_prompt: "Abilita le regole sopra e fai clic su Scansiona per analizzare il documento attivo."
+    skipped_files_banner: "%{count} file di regole non compilati sono stati ignorati"
+    timed_out: "Scansione interrotta per timeout."
+    truncated_notice: "Alcuni pattern hanno raggiunto il limite massimo e sono stati troncati."
+    results_summary: "%{rules} regole, %{matches} corrisp. • %{elapsed}"
+    sort_name: "Ordina: Nome"
+    sort_matches: "Ordina: Corrisp."
+    sort_offset: "Ordina: Offset"
+    no_matches_found: "Nessuna regola YARA corrispondente."
+    no_filtered_results: "Nessun risultato corrisponde al filtro corrente."
+    condition_only: "Solo condizione"
+    copy_rule_name: "Copia nome regola"
+    copied_rule_name: "Nome regola copiato"
+    copy_address: "Copia indirizzo"
+    copy_value: "Copia anteprima"
+    copied_value: "Anteprima copiata"
 
 view:
   editor:

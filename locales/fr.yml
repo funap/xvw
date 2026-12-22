@@ -496,6 +496,7 @@ menu:
     panel_checksum: "Somme de contrôle"
     panel_bookmarks: "Signets"
     panel_patterns: "Correspondance de motifs"
+    panel_yara: "Analyse YARA"
     zoom_in: "Zoom avant"
     zoom_out: "Zoom arrière"
     reset_zoom: "Réinitialiser le zoom"
@@ -589,6 +590,7 @@ activity_bar:
   checksum: "Sommes de contrôle et hachages"
   bookmarks: "Signets"
   patterns: "Correspondance de motifs"
+  yara: "Analyse YARA"
   settings: "Paramètres (%{shortcut})"
 
 welcome:
@@ -841,6 +843,7 @@ settings:
     editor: "ÉDITEUR"
     structure: "ANALYSE DE STRUCTURE"
     diff_html: "EXPORT HTML DES DIFFÉRENCES"
+    yara: "YARA"
   language:
     label: "Langue"
     description: "Langue d'affichage de l'interface utilisateur"
@@ -935,6 +938,37 @@ settings:
     interactive_inspector:
       label: "Interactif : Survol synchronisé et inspecteur"
       description: "Activer le surlignage synchronisé gauche/droite au survol et l'inspecteur d'octets inférieur"
+  yara:
+    rule_sources:
+      label: "Sources de règles"
+      description: "Dossiers ou fichiers .yar/.yara individuels disponibles dans le panneau YARA"
+      add_folder: "Ajouter un dossier"
+      add_file: "Ajouter un fichier"
+      remove: "Supprimer la source"
+      empty: "Aucune source de règles YARA configurée. Ajoutez un dossier ou un fichier .yar/.yara."
+      missing: "(introuvable)"
+      select_folder_prompt: "Sélectionner un ou plusieurs dossiers de règles YARA"
+      select_file_prompt: "Sélectionner un ou plusieurs fichiers de règles YARA"
+    scan_timeout:
+      label: "Délai maximal d'analyse (secondes)"
+      description: "Durée maximale autorisée par analyse YARA (0 = illimité, max 600)"
+    max_matches:
+      label: "Nombre maximal de correspondances par motif"
+      description: "Nombre maximal de correspondances enregistrées par identifiant de motif (1–100,000)"
+    relaxed_re_syntax:
+      label: "Syntaxe regex tolérante"
+      description: "Autoriser la syntaxe regex YARA historique pour une meilleure compatibilité"
+    inject_file_ext_vars:
+      label: "Injecter les variables externes de fichier"
+      description: "Fournir les variables globales filename, filepath et extension depuis le document actif"
+    cache_max_size:
+      label: "Limite du cache de compilation (Mo)"
+      description: "Espace disque maximal pour les règles YARA compilées (0 = désactiver le cache disque, max. 4,096)"
+    cache_usage:
+      label: "Cache de compilation"
+      calculating: "Calcul de la taille du cache..."
+      summary: "Utilisation disque actuelle : %{size} (%{count} fichier(s))"
+      clear: "Vider le cache"
 
 panel_labels:
   entropy_level:
@@ -1397,6 +1431,53 @@ panel:
     footer_win: "Fen. : %{size}B"
     footer_rows: "%{rows} lignes"
     footer_cols: "%{cols} cols @ x%{scale}"
+  yara:
+    title: "ANALYSE YARA"
+    scan: "Analyser"
+    cancel: "Annuler"
+    scanning: "Analyse en cours..."
+    phase_reading: "Lecture des règles (%{done}/%{total})..."
+    phase_compiling: "Compilation de %{total} fichier(s) de règles..."
+    phase_loading_cache: "Chargement des règles en cache..."
+    phase_scanning: "Analyse du document..."
+    scope_full: "Document entier"
+    scope_selection: "Sélection"
+    scope_selection_len: "Sélection (%{len} B)"
+    reload_tooltip: "Recharger les dossiers de règles"
+    clear_cache_tooltip: "Vider le cache de compilation"
+    clear_cache_tooltip_with_size: "Vider le cache de compilation (%{size})"
+    cache_cleared: "Cache de compilation YARA vidé"
+    open_settings: "Ouvrir les paramètres"
+    rules_title: "Règles"
+    all_on: "Tout activer"
+    all_off: "Tout désactiver"
+    loading_rules: "Chargement des fichiers de règles..."
+    empty_sources: "Aucune source de règles YARA n'est encore configurée."
+    no_matching_rules: "Aucun fichier de règles ne correspond au filtre."
+    rule_filter_placeholder: "Filtrer les règles..."
+    result_filter_placeholder: "Filtrer les résultats..."
+    copy_path: "Copier le chemin"
+    copied_path: "Chemin copié"
+    enable_only_file: "Activer uniquement ce fichier"
+    remove_source: "Supprimer la source"
+    stale_results: "Document ou portée modifié — les résultats sont peut-être obsolètes"
+    rescan: "Réanalyser"
+    results_empty_prompt: "Activez des règles ci-dessus et cliquez sur Analyser pour examiner le document actif."
+    skipped_files_banner: "%{count} fichier(s) de règles n'ont pas compilé et ont été ignorés"
+    timed_out: "L'analyse a expiré avant la fin."
+    truncated_notice: "Certains motifs ont atteint la limite maximale et ont été tronqués."
+    results_summary: "%{rules} règles, %{matches} corresp. • %{elapsed}"
+    sort_name: "Tri : Nom"
+    sort_matches: "Tri : Corresp."
+    sort_offset: "Tri : Offset"
+    no_matches_found: "Aucune règle YARA correspondante."
+    no_filtered_results: "Aucun résultat ne correspond au filtre actuel."
+    condition_only: "Condition seule"
+    copy_rule_name: "Copier le nom de la règle"
+    copied_rule_name: "Nom de la règle copié"
+    copy_address: "Copier l'adresse"
+    copy_value: "Copier l'aperçu"
+    copied_value: "Aperçu copié"
 
 view:
   editor:

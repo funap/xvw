@@ -19,6 +19,7 @@ pub enum Activity {
     Strings = 7,
     Compression = 8,
     Patterns = 9,
+    Yara = 10,
 }
 
 /// Returns the descriptive tooltip label (including shortcut hints where defined) for an ActivityBar icon.
@@ -34,6 +35,7 @@ pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> String {
         Activity::Checksum => rust_i18n::t!("activity_bar.checksum").into_owned(),
         Activity::Bookmarks => rust_i18n::t!("activity_bar.bookmarks").into_owned(),
         Activity::Patterns => rust_i18n::t!("activity_bar.patterns").into_owned(),
+        Activity::Yara => rust_i18n::t!("activity_bar.yara").into_owned(),
     }
 }
 
@@ -113,6 +115,7 @@ impl Render for ActivityBar {
                         activity_tooltip(Activity::Compression, is_macos),
                         cx,
                     ))
+                    .child(self.render_icon(Activity::Yara, IconName::Yara, activity_tooltip(Activity::Yara, is_macos), cx))
                     .child(self.render_icon(Activity::Structure, IconName::Braces, activity_tooltip(Activity::Structure, is_macos), cx))
                     .child(self.render_icon(Activity::Inspector, IconName::Binary, activity_tooltip(Activity::Inspector, is_macos), cx))
                     .child(self.render_icon(Activity::Map, IconName::Map, activity_tooltip(Activity::Map, is_macos), cx))
@@ -210,6 +213,7 @@ mod tests {
             Activity::Search,
             Activity::Strings,
             Activity::Compression,
+            Activity::Yara,
             Activity::Structure,
             Activity::Inspector,
             Activity::Map,

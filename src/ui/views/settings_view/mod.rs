@@ -3,6 +3,7 @@ mod theme_selector;
 #[cfg(test)]
 mod tests;
 
+use crate::app_state::AppState;
 use crate::core::diff_export::{
     DEFAULT_DIFF_HTML_CONTEXT_ROWS, DEFAULT_DIFF_HTML_MAX_ROWS, DiffHtmlExportSettings, DiffHtmlLayout, DiffHtmlScope, DiffHtmlTheme,
     MAX_DIFF_HTML_CONTEXT_ROWS, MAX_DIFF_HTML_MAX_ROWS,
@@ -12,6 +13,11 @@ use crate::core::encoding::Encoding;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOrder, CategoryColor, DisplayRadix, HexByteCategory, HexCase};
 use crate::core::structure::{MAX_STRUCTURE_YAML_SHA_THRESHOLD, StructureYamlIncludeOffsets, StructureYamlShaThreshold};
+use crate::core::yara::{
+    DEFAULT_YARA_DISK_CACHE_MAX_MB, DEFAULT_YARA_MAX_MATCHES_PER_PATTERN, DEFAULT_YARA_SCAN_TIMEOUT_SECS, MAX_YARA_DISK_CACHE_MAX_MB,
+    MAX_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_SCAN_TIMEOUT_SECS, MIN_YARA_MAX_MATCHES_PER_PATTERN, YaraSettings, format_yara_cache_size,
+};
+use crate::service::YaraRegistry;
 use crate::settings::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::settings::language::Language;
 use crate::settings::{DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, ShowUnsavedChangeMarkers};
@@ -31,8 +37,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, Subscription, Window, div, px,
+    Anchor, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions,
+    Render, SharedString, Subscription, Task, Window, div, px,
 };
 use rust_i18n::t;
 
@@ -113,6 +119,51 @@ pub(crate) fn validate_diff_html_max_rows(value: &str) -> Result<usize, String> 
     }
 }
 
+pub(crate) fn validate_yara_scan_timeout(value: &str) -> Result<u64, String> {
+    let parsed = value
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_YARA_SCAN_TIMEOUT_SECS).into_owned())?;
+    if parsed > MAX_YARA_SCAN_TIMEOUT_SECS {
+        Err(t!("settings.validation.at_most", max = MAX_YARA_SCAN_TIMEOUT_SECS).into_owned())
+    } else {
+        Ok(parsed)
+    }
+}
+
+pub(crate) fn validate_yara_max_matches(value: &str) -> Result<usize, String> {
+    let parsed = value.trim().parse::<usize>().map_err(|_| {
+        t!(
+            "settings.validation.enter_integer",
+            min = MIN_YARA_MAX_MATCHES_PER_PATTERN,
+            max = MAX_YARA_MAX_MATCHES_PER_PATTERN
+        )
+        .into_owned()
+    })?;
+    if !(MIN_YARA_MAX_MATCHES_PER_PATTERN..=MAX_YARA_MAX_MATCHES_PER_PATTERN).contains(&parsed) {
+        Err(t!(
+            "settings.validation.between",
+            min = MIN_YARA_MAX_MATCHES_PER_PATTERN,
+            max = MAX_YARA_MAX_MATCHES_PER_PATTERN
+        )
+        .into_owned())
+    } else {
+        Ok(parsed)
+    }
+}
+
+pub(crate) fn validate_yara_cache_max_mb(value: &str) -> Result<u64, String> {
+    let parsed = value
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_YARA_DISK_CACHE_MAX_MB).into_owned())?;
+    if parsed > MAX_YARA_DISK_CACHE_MAX_MB {
+        Err(t!("settings.validation.at_most", max = MAX_YARA_DISK_CACHE_MAX_MB).into_owned())
+    } else {
+        Ok(parsed)
+    }
+}
+
 pub(crate) fn matches_settings_filter(query: &str, section: &str, label: &str, description: &str) -> bool {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -133,12 +184,21 @@ pub struct SettingsView {
     structure_yaml_sha_threshold_input: Entity<InputState>,
     diff_html_context_rows_input: Entity<InputState>,
     diff_html_max_rows_input: Entity<InputState>,
+    yara_timeout_input: Entity<InputState>,
+    yara_max_matches_input: Entity<InputState>,
+    yara_cache_max_mb_input: Entity<InputState>,
     font_family_error: Option<String>,
     font_size_error: Option<String>,
     bytes_per_row_error: Option<String>,
     yaml_sha_threshold_error: Option<String>,
     diff_html_context_rows_error: Option<String>,
     diff_html_max_rows_error: Option<String>,
+    yara_timeout_error: Option<String>,
+    yara_max_matches_error: Option<String>,
+    yara_cache_max_mb_error: Option<String>,
+    is_clearing_yara_cache: bool,
+    yara_cache_prune_task: Option<Task<()>>,
+    yara_cache_action_task: Option<Task<()>>,
     theme_preview_state: Rc<RefCell<ThemePreviewState>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -175,13 +235,22 @@ impl SettingsView {
         let structure_yaml_sha_threshold_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_STRUCTURE_YAML_SHA_THRESHOLD as f64));
         let diff_html_context_rows_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_DIFF_HTML_CONTEXT_ROWS as f64));
         let diff_html_max_rows_input = cx.new(|cx| InputState::new(window, cx).step(500.0).min(0.0).max(MAX_DIFF_HTML_MAX_ROWS as f64));
+        let yara_timeout_input = cx.new(|cx| InputState::new(window, cx).step(5.0).min(0.0).max(MAX_YARA_SCAN_TIMEOUT_SECS as f64));
+        let yara_max_matches_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .step(100.0)
+                .min(MIN_YARA_MAX_MATCHES_PER_PATTERN as f64)
+                .max(MAX_YARA_MAX_MATCHES_PER_PATTERN as f64)
+        });
+        let yara_cache_max_mb_input = cx.new(|cx| InputState::new(window, cx).step(32.0).min(0.0).max(MAX_YARA_DISK_CACHE_MAX_MB as f64));
 
         // The global must be retrieved after the entities have been created.
-        let (family, size, bytes_per_row, yaml_sha_threshold, diff_ctx_rows, diff_max_rows) = {
+        let (family, size, bytes_per_row, yaml_sha_threshold, diff_ctx_rows, diff_max_rows, yara_timeout, yara_max_matches, yara_cache_max_mb) = {
             let appearance = cx.global::<Appearance>();
             let bytes_per_row = cx.global::<BytesPerRow>().0;
             let yaml_sha_threshold = cx.global::<StructureYamlShaThreshold>().0;
             let diff_export = cx.global::<DiffHtmlExportSettings>();
+            let yara = cx.global::<YaraSettings>();
             (
                 appearance.font_family.clone(),
                 appearance.font_size.to_string(),
@@ -189,6 +258,9 @@ impl SettingsView {
                 yaml_sha_threshold.to_string(),
                 diff_export.context_rows.to_string(),
                 diff_export.max_rows.to_string(),
+                yara.scan_timeout_secs.to_string(),
+                yara.max_matches_per_pattern.to_string(),
+                yara.disk_cache_max_mb.to_string(),
             )
         };
 
@@ -215,6 +287,18 @@ impl SettingsView {
 
         diff_html_max_rows_input.update(cx, |input: &mut InputState, cx| {
             input.set_value(diff_max_rows, window, cx);
+        });
+
+        yara_timeout_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(yara_timeout, window, cx);
+        });
+
+        yara_max_matches_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(yara_max_matches, window, cx);
+        });
+
+        yara_cache_max_mb_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(yara_cache_max_mb, window, cx);
         });
 
         let mut subscriptions = Vec::new();
@@ -299,6 +383,15 @@ impl SettingsView {
 
         subscriptions.push(cx.observe_global_in::<DiffHtmlExportSettings>(window, |this, window, cx| {
             this.sync_inputs_from_globals(window, cx);
+            cx.notify();
+        }));
+
+        subscriptions.push(cx.observe_global_in::<YaraSettings>(window, |this, window, cx| {
+            this.sync_inputs_from_globals(window, cx);
+            cx.notify();
+        }));
+
+        subscriptions.push(cx.observe_global::<YaraRegistry>(|_, cx| {
             cx.notify();
         }));
 
@@ -430,6 +523,87 @@ impl SettingsView {
             }),
         );
 
+        subscriptions.push(
+            cx.subscribe(&yara_timeout_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
+                if let input::InputEvent::Change = event {
+                    let value = input.read(cx).value().to_string();
+                    match validate_yara_scan_timeout(&value) {
+                        Ok(secs) => {
+                            this.yara_timeout_error = None;
+                            cx.update_global::<YaraSettings, _>(|current, _| {
+                                current.scan_timeout_secs = secs;
+                            });
+                            crate::settings::save_current(cx);
+                        }
+                        Err(err) => {
+                            this.yara_timeout_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+            }),
+        );
+
+        subscriptions.push(
+            cx.subscribe(&yara_max_matches_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
+                if let input::InputEvent::Change = event {
+                    let value = input.read(cx).value().to_string();
+                    match validate_yara_max_matches(&value) {
+                        Ok(max_matches) => {
+                            this.yara_max_matches_error = None;
+                            cx.update_global::<YaraSettings, _>(|current, _| {
+                                current.max_matches_per_pattern = max_matches;
+                            });
+                            crate::settings::save_current(cx);
+                        }
+                        Err(err) => {
+                            this.yara_max_matches_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+            }),
+        );
+
+        subscriptions.push(cx.subscribe(
+            &yara_cache_max_mb_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
+                    let value = input.read(cx).value().to_string();
+                    match validate_yara_cache_max_mb(&value) {
+                        Ok(max_mb) => {
+                            this.yara_cache_max_mb_error = None;
+                            cx.update_global::<YaraSettings, _>(|current, _| {
+                                current.disk_cache_max_mb = max_mb;
+                            });
+                            crate::settings::save_current(cx);
+                            this.schedule_yara_cache_prune(max_mb, 600, cx);
+                        }
+                        Err(err) => {
+                            this.yara_cache_max_mb_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } if this.yara_cache_max_mb_error.is_none() => {
+                    let max_mb = cx.global::<YaraSettings>().disk_cache_max_mb;
+                    this.schedule_yara_cache_prune(max_mb, 0, cx);
+                }
+                _ => {}
+            },
+        ));
+
+        if let Some(service) = cx.try_global::<AppState>().map(|s| s.yara_service.clone()) {
+            let bg_task = service.inspect_cache_stats(cx);
+            cx.spawn(async move |_, cx| {
+                let stats = bg_task.await;
+                cx.update(|cx| {
+                    YaraRegistry::set_cache_stats(cx, stats);
+                });
+            })
+            .detach();
+        }
+
         subscriptions.push(cx.subscribe(&theme_select, |this, _, event: &SelectEvent<ThemeListDelegate>, cx| {
             if let SelectEvent::Confirm(Some(theme_name)) = event {
                 this.theme_preview_state.borrow_mut().confirm();
@@ -499,12 +673,21 @@ impl SettingsView {
             structure_yaml_sha_threshold_input,
             diff_html_context_rows_input,
             diff_html_max_rows_input,
+            yara_timeout_input,
+            yara_max_matches_input,
+            yara_cache_max_mb_input,
             font_family_error: None,
             font_size_error: None,
             bytes_per_row_error: None,
             yaml_sha_threshold_error: None,
             diff_html_context_rows_error: None,
             diff_html_max_rows_error: None,
+            yara_timeout_error: None,
+            yara_max_matches_error: None,
+            yara_cache_max_mb_error: None,
+            is_clearing_yara_cache: false,
+            yara_cache_prune_task: None,
+            yara_cache_action_task: None,
             theme_preview_state,
             _subscriptions: subscriptions,
         }
@@ -520,6 +703,10 @@ impl SettingsView {
         let diff_ctx_str = diff_export.context_rows.to_string();
         let diff_max_str = diff_export.max_rows.to_string();
         let diff_theme = diff_export.theme.clone();
+        let yara = cx.global::<YaraSettings>();
+        let yara_timeout_str = yara.scan_timeout_secs.to_string();
+        let yara_max_matches_str = yara.max_matches_per_pattern.to_string();
+        let yara_cache_max_mb_str = yara.disk_cache_max_mb.to_string();
 
         let active_theme = cx.theme().theme_name().clone();
         self.theme_select.update(cx, |select, cx| {
@@ -566,12 +753,30 @@ impl SettingsView {
                 input.set_value(diff_max_str, window, cx);
             }
         });
+        self.yara_timeout_input.update(cx, |input, cx| {
+            if input.value() != yara_timeout_str.as_str() {
+                input.set_value(yara_timeout_str, window, cx);
+            }
+        });
+        self.yara_max_matches_input.update(cx, |input, cx| {
+            if input.value() != yara_max_matches_str.as_str() {
+                input.set_value(yara_max_matches_str, window, cx);
+            }
+        });
+        self.yara_cache_max_mb_input.update(cx, |input, cx| {
+            if input.value() != yara_cache_max_mb_str.as_str() {
+                input.set_value(yara_cache_max_mb_str, window, cx);
+            }
+        });
         self.font_family_error = None;
         self.font_size_error = None;
         self.bytes_per_row_error = None;
         self.yaml_sha_threshold_error = None;
         self.diff_html_context_rows_error = None;
         self.diff_html_max_rows_error = None;
+        self.yara_timeout_error = None;
+        self.yara_max_matches_error = None;
+        self.yara_cache_max_mb_error = None;
     }
 
     fn revalidate_errors(&mut self, cx: &App) {
@@ -592,6 +797,15 @@ impl SettingsView {
         }
         if self.diff_html_max_rows_error.is_some() {
             self.diff_html_max_rows_error = validate_diff_html_max_rows(&self.diff_html_max_rows_input.read(cx).value()).err();
+        }
+        if self.yara_timeout_error.is_some() {
+            self.yara_timeout_error = validate_yara_scan_timeout(&self.yara_timeout_input.read(cx).value()).err();
+        }
+        if self.yara_max_matches_error.is_some() {
+            self.yara_max_matches_error = validate_yara_max_matches(&self.yara_max_matches_input.read(cx).value()).err();
+        }
+        if self.yara_cache_max_mb_error.is_some() {
+            self.yara_cache_max_mb_error = validate_yara_cache_max_mb(&self.yara_cache_max_mb_input.read(cx).value()).err();
         }
     }
 
@@ -618,6 +832,7 @@ impl SettingsView {
             || cx.global::<StructureYamlIncludeOffsets>().0 != crate::settings::DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS
             || cx.global::<ShowUnsavedChangeMarkers>().0 != DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS
             || *cx.global::<DiffHtmlExportSettings>() != DiffHtmlExportSettings::default()
+            || *cx.global::<YaraSettings>() != YaraSettings::default()
     }
 
     fn reset_all_to_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -671,6 +886,9 @@ impl SettingsView {
         cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
             *current = DiffHtmlExportSettings::default();
         });
+        cx.update_global::<YaraSettings, _>(|current, _| {
+            *current = YaraSettings::default();
+        });
         self.diff_html_theme_select.update(cx, |select, cx| {
             select.set_selected_index(Some(IndexPath::new(0)), window, cx);
         });
@@ -693,16 +911,112 @@ impl SettingsView {
         self.diff_html_max_rows_input.update(cx, |input, cx| {
             input.set_value(DEFAULT_DIFF_HTML_MAX_ROWS.to_string(), window, cx);
         });
+        self.yara_timeout_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_YARA_SCAN_TIMEOUT_SECS.to_string(), window, cx);
+        });
+        self.yara_max_matches_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_YARA_MAX_MATCHES_PER_PATTERN.to_string(), window, cx);
+        });
+        self.yara_cache_max_mb_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_YARA_DISK_CACHE_MAX_MB.to_string(), window, cx);
+        });
+        self.schedule_yara_cache_prune(DEFAULT_YARA_DISK_CACHE_MAX_MB, 0, cx);
         self.font_family_error = None;
         self.font_size_error = None;
         self.bytes_per_row_error = None;
         self.yaml_sha_threshold_error = None;
         self.diff_html_context_rows_error = None;
         self.diff_html_max_rows_error = None;
+        self.yara_timeout_error = None;
+        self.yara_max_matches_error = None;
+        self.yara_cache_max_mb_error = None;
 
         i18n::set_language(Language::default(), cx);
         window.push_notification(Notification::info(t!("settings.reset_all_done").into_owned()), cx);
         cx.notify();
+    }
+
+    fn schedule_yara_cache_prune(&mut self, max_mb: u64, debounce_ms: u64, cx: &mut Context<Self>) {
+        let Some(service) = cx.try_global::<AppState>().map(|s| s.yara_service.clone()) else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            if debounce_ms > 0 {
+                cx.background_executor().timer(std::time::Duration::from_millis(debounce_ms)).await;
+            }
+            let bg_task = cx.update(|cx| service.prune_disk_cache_to_limit(max_mb, cx));
+            let stats = bg_task.await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    this.yara_cache_prune_task = None;
+                    YaraRegistry::set_cache_stats(cx, stats);
+                    cx.notify();
+                });
+            }
+        });
+        self.yara_cache_prune_task = Some(task);
+    }
+
+    fn clear_yara_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(service) = cx.try_global::<AppState>().map(|s| s.yara_service.clone()) else {
+            return;
+        };
+        self.yara_cache_prune_task = None;
+        self.is_clearing_yara_cache = true;
+        let bg_task = service.clear_cache_async(cx);
+        let task = cx.spawn_in(window, async move |this, window| {
+            let stats = bg_task.await;
+            window
+                .update(|window, cx| {
+                    YaraRegistry::set_cache_stats(cx, stats);
+                    window.push_notification(Notification::info(t!("panel.yara.cache_cleared").into_owned()), cx);
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |this, cx| {
+                            this.is_clearing_yara_cache = false;
+                            this.yara_cache_action_task = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .ok();
+        });
+        self.yara_cache_action_task = Some(task);
+        cx.notify();
+    }
+
+    fn prompt_add_yara_source(&mut self, directories: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt_key = if directories {
+            "settings.yara.rule_sources.select_folder_prompt"
+        } else {
+            "settings.yara.rule_sources.select_file_prompt"
+        };
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: true,
+            prompt: Some(t!(prompt_key).into_owned().into()),
+        });
+        cx.spawn_in(window, async move |_, window| {
+            if let Some(paths) = prompt.await.ok().and_then(|r| r.ok()).flatten() {
+                window
+                    .update(|_, cx| {
+                        let mut changed = false;
+                        cx.update_global::<YaraSettings, _>(|settings, _| {
+                            for path in paths {
+                                let canonical = path.canonicalize().unwrap_or(path);
+                                if settings.add_rule_source(canonical) {
+                                    changed = true;
+                                }
+                            }
+                        });
+                        if changed {
+                            crate::settings::save_current(cx);
+                        }
+                    })
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     fn open_reset_all_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -884,6 +1198,7 @@ impl Render for SettingsView {
         let sec_editor = t!("settings.section.editor").into_owned();
         let sec_structure = t!("settings.section.structure").into_owned();
         let sec_diff_html = t!("settings.section.diff_html").into_owned();
+        let sec_yara = t!("settings.section.yara").into_owned();
         let enabled_label = t!("settings.enabled").into_owned();
         let disabled_label = t!("settings.disabled").into_owned();
 
@@ -2121,18 +2436,342 @@ impl Render for SettingsView {
             "diff-html-interactive-inspector",
             t!("settings.diff_html.interactive_inspector.label").into_owned(),
             t!("settings.diff_html.interactive_inspector.description").into_owned(),
-            enabled_label,
-            disabled_label,
+            enabled_label.clone(),
+            disabled_label.clone(),
             diff_export.interactive_inspector,
             diff_defaults.interactive_inspector,
             |s, v| s.interactive_inspector = v,
         );
+
+        // --- Section 5: YARA ---
+        let mut yara_rows: Vec<AnyElement> = Vec::new();
+        let yara = cx.global::<YaraSettings>().clone();
+        let yara_defaults = YaraSettings::default();
+        {
+            let label = t!("settings.yara.rule_sources.label").into_owned();
+            let desc = t!("settings.yara.rule_sources.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_yara, &label, &desc) {
+                let is_modified = !yara.rule_sources.is_empty();
+                let add_buttons = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("yara-add-folder")
+                            .label(t!("settings.yara.rule_sources.add_folder").into_owned())
+                            .icon(IconName::FolderOpen)
+                            .outline()
+                            .with_size(Size::Small)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_add_yara_source(true, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("yara-add-file")
+                            .label(t!("settings.yara.rule_sources.add_file").into_owned())
+                            .icon(IconName::FileCode)
+                            .outline()
+                            .with_size(Size::Small)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_add_yara_source(false, window, cx);
+                            })),
+                    );
+                let control = add_buttons.into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-yara-rule-sources")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default").into_owned())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            cx.update_global::<YaraSettings, _>(|s, _| {
+                                s.rule_sources.clear();
+                            });
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                yara_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+
+                let sources_list = if yara.rule_sources.is_empty() {
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("settings.yara.rule_sources.empty").into_owned())
+                        .into_any_element()
+                } else {
+                    let mut list_el = div().flex().flex_col().gap_1();
+                    for (idx, path) in yara.rule_sources.iter().enumerate() {
+                        let exists = path.exists();
+                        let is_dir = path.is_dir();
+                        let path_text = path.to_string_lossy().into_owned();
+                        let path_for_remove = path.clone();
+                        let icon = if !exists {
+                            IconName::TriangleAlert
+                        } else if is_dir {
+                            IconName::Folder
+                        } else {
+                            IconName::FileCode
+                        };
+                        let icon_color = if !exists { theme.warning } else { theme.muted_foreground };
+                        list_el = list_el.child(
+                            div()
+                                .id(SharedString::from(format!("yara-source-row-{idx}")))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.background)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(icon_color))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(if exists { theme.foreground } else { theme.warning })
+                                                .truncate()
+                                                .child(path_text),
+                                        )
+                                        .when(!exists, |el| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .flex_shrink_0()
+                                                    .text_color(theme.warning)
+                                                    .child(t!("settings.yara.rule_sources.missing").into_owned()),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("yara-remove-source-{idx}")))
+                                        .icon(IconName::Delete)
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .tooltip(t!("settings.yara.rule_sources.remove").into_owned())
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            let target = path_for_remove.clone();
+                                            cx.update_global::<YaraSettings, _>(|s, _| {
+                                                s.remove_rule_source(&target);
+                                            });
+                                            crate::settings::save_current(cx);
+                                        })),
+                                ),
+                        );
+                    }
+                    list_el.into_any_element()
+                };
+                yara_rows.push(div().px_1().pb_1().child(sources_list).into_any_element());
+            }
+        }
+        {
+            let label = t!("settings.yara.scan_timeout.label").into_owned();
+            let desc = t!("settings.yara.scan_timeout.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_yara, &label, &desc) {
+                let is_modified = yara.scan_timeout_secs != yara_defaults.scan_timeout_secs;
+                let control = NumberInput::new(&self.yara_timeout_input).small().w_full().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-yara-timeout")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = yara_defaults.scan_timeout_secs).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.update_global::<YaraSettings, _>(|s, _| {
+                                s.scan_timeout_secs = DEFAULT_YARA_SCAN_TIMEOUT_SECS;
+                            });
+                            this.yara_timeout_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_YARA_SCAN_TIMEOUT_SECS.to_string(), window, cx);
+                            });
+                            this.yara_timeout_error = None;
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                yara_rows.push(render_setting_row(label, desc, control, self.yara_timeout_error.as_deref(), reset, &theme));
+            }
+        }
+        {
+            let label = t!("settings.yara.max_matches.label").into_owned();
+            let desc = t!("settings.yara.max_matches.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_yara, &label, &desc) {
+                let is_modified = yara.max_matches_per_pattern != yara_defaults.max_matches_per_pattern;
+                let control = NumberInput::new(&self.yara_max_matches_input).small().w_full().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-yara-max-matches")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = yara_defaults.max_matches_per_pattern).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.update_global::<YaraSettings, _>(|s, _| {
+                                s.max_matches_per_pattern = DEFAULT_YARA_MAX_MATCHES_PER_PATTERN;
+                            });
+                            this.yara_max_matches_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_YARA_MAX_MATCHES_PER_PATTERN.to_string(), window, cx);
+                            });
+                            this.yara_max_matches_error = None;
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                yara_rows.push(render_setting_row(label, desc, control, self.yara_max_matches_error.as_deref(), reset, &theme));
+            }
+        }
+        #[allow(clippy::too_many_arguments)]
+        let mut push_yara_bool_row = |id: &'static str,
+                                      label: String,
+                                      description: String,
+                                      true_label: String,
+                                      false_label: String,
+                                      current_val: bool,
+                                      default_val: bool,
+                                      setter: fn(&mut YaraSettings, bool)| {
+            if !matches_settings_filter(&filter_query, &sec_yara, &label, &description) {
+                return;
+            }
+            let is_modified = current_val != default_val;
+            let true_opt = true_label.clone();
+            let false_opt = false_label.clone();
+            let control = Button::new(id)
+                .w_full()
+                .label(if current_val { true_label.clone() } else { false_label.clone() })
+                .outline()
+                .dropdown_caret(true)
+                .with_size(Size::Small)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                    menu.item(PopupMenuItem::new(true_opt.clone()).checked(current_val).on_click(move |_, _, cx| {
+                        cx.update_global::<YaraSettings, _>(|s, _| setter(s, true));
+                        crate::settings::save_current(cx);
+                    }))
+                    .item(PopupMenuItem::new(false_opt.clone()).checked(!current_val).on_click(move |_, _, cx| {
+                        cx.update_global::<YaraSettings, _>(|s, _| setter(s, false));
+                        crate::settings::save_current(cx);
+                    }))
+                })
+                .into_any_element();
+            let default_hint = if default_val { true_label } else { false_label };
+            let reset = is_modified.then(|| {
+                let reset_name = label.clone();
+                Button::new(format!("reset-{id}"))
+                    .icon(IconName::Undo2)
+                    .ghost()
+                    .with_size(Size::Small)
+                    .tooltip(t!("settings.reset_to_default_value", value = default_hint).into_owned())
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        cx.update_global::<YaraSettings, _>(|s, _| setter(s, default_val));
+                        crate::settings::save_current(cx);
+                        window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                    }))
+                    .into_any_element()
+            });
+            yara_rows.push(render_setting_row(label, description, control, None, reset, &theme));
+        };
+        push_yara_bool_row(
+            "yara-relaxed-re-syntax",
+            t!("settings.yara.relaxed_re_syntax.label").into_owned(),
+            t!("settings.yara.relaxed_re_syntax.description").into_owned(),
+            enabled_label.clone(),
+            disabled_label.clone(),
+            yara.relaxed_re_syntax,
+            yara_defaults.relaxed_re_syntax,
+            |s, v| s.relaxed_re_syntax = v,
+        );
+        push_yara_bool_row(
+            "yara-inject-file-ext-vars",
+            t!("settings.yara.inject_file_ext_vars.label").into_owned(),
+            t!("settings.yara.inject_file_ext_vars.description").into_owned(),
+            enabled_label,
+            disabled_label,
+            yara.inject_file_ext_vars,
+            yara_defaults.inject_file_ext_vars,
+            |s, v| s.inject_file_ext_vars = v,
+        );
+        {
+            let label = t!("settings.yara.cache_max_size.label").into_owned();
+            let desc = t!("settings.yara.cache_max_size.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_yara, &label, &desc) {
+                let is_modified = yara.disk_cache_max_mb != yara_defaults.disk_cache_max_mb;
+                let control = NumberInput::new(&self.yara_cache_max_mb_input).small().w_full().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-yara-cache-max-mb")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = yara_defaults.disk_cache_max_mb).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.update_global::<YaraSettings, _>(|s, _| {
+                                s.disk_cache_max_mb = DEFAULT_YARA_DISK_CACHE_MAX_MB;
+                            });
+                            this.yara_cache_max_mb_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_YARA_DISK_CACHE_MAX_MB.to_string(), window, cx);
+                            });
+                            this.yara_cache_max_mb_error = None;
+                            crate::settings::save_current(cx);
+                            this.schedule_yara_cache_prune(DEFAULT_YARA_DISK_CACHE_MAX_MB, 0, cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                yara_rows.push(render_setting_row(label, desc, control, self.yara_cache_max_mb_error.as_deref(), reset, &theme));
+            }
+        }
+        {
+            let label = t!("settings.yara.cache_usage.label").into_owned();
+            let cache_stats = cx.try_global::<YaraRegistry>().and_then(|reg| reg.cache_stats);
+            let desc = match cache_stats {
+                Some(stats) => t!(
+                    "settings.yara.cache_usage.summary",
+                    size = format_yara_cache_size(stats.disk_bytes),
+                    count = stats.disk_files
+                )
+                .into_owned(),
+                None => t!("settings.yara.cache_usage.calculating").into_owned(),
+            };
+            if matches_settings_filter(&filter_query, &sec_yara, &label, &desc) {
+                let is_empty = cache_stats.is_some_and(|s| s.disk_bytes == 0 && s.disk_files == 0 && !s.has_memory_cache);
+                let control = Button::new("yara-clear-cache-settings")
+                    .w_full()
+                    .label(t!("settings.yara.cache_usage.clear").into_owned())
+                    .icon(IconName::Eraser)
+                    .outline()
+                    .with_size(Size::Small)
+                    .disabled(self.is_clearing_yara_cache || is_empty)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.clear_yara_cache(window, cx);
+                    }))
+                    .into_any_element();
+                yara_rows.push(render_setting_row(label, desc, control, None, None, &theme));
+            }
+        }
 
         let sections: Vec<AnyElement> = [
             render_settings_section(sec_appearance, appearance_rows, &theme),
             render_settings_section(sec_editor, editor_rows, &theme),
             render_settings_section(sec_structure, structure_rows, &theme),
             render_settings_section(sec_diff_html, diff_html_rows, &theme),
+            render_settings_section(sec_yara, yara_rows, &theme),
         ]
         .into_iter()
         .flatten()

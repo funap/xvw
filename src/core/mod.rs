@@ -39,6 +39,7 @@ pub mod inspector;
 pub mod strings;
 pub mod structure;
 pub mod visual_map;
+pub mod yara;
 
 // Color primitives
 pub mod color;

@@ -496,6 +496,7 @@ menu:
     panel_checksum: "校验和"
     panel_bookmarks: "书签"
     panel_patterns: "模式匹配"
+    panel_yara: "YARA 扫描"
     zoom_in: "放大"
     zoom_out: "缩小"
     reset_zoom: "重置缩放"
@@ -589,6 +590,7 @@ activity_bar:
   checksum: "校验和与哈希"
   bookmarks: "书签"
   patterns: "模式匹配"
+  yara: "YARA 扫描"
   settings: "设置 (%{shortcut})"
 
 welcome:
@@ -841,6 +843,7 @@ settings:
     editor: "编辑器"
     structure: "结构分析"
     diff_html: "差异 HTML 导出"
+    yara: "YARA"
   language:
     label: "语言"
     description: "用户界面的显示语言"
@@ -935,6 +938,37 @@ settings:
     interactive_inspector:
       label: "交互：悬停同步与字节检查器"
       description: "启用左右单元格同步悬停高亮和底部字节检查器"
+  yara:
+    rule_sources:
+      label: "规则来源"
+      description: "在 YARA 面板中可用的文件夹或单个 .yar/.yara 规则文件"
+      add_folder: "添加文件夹"
+      add_file: "添加文件"
+      remove: "移除来源"
+      empty: "尚未配置 YARA 规则来源。请添加文件夹或 .yar/.yara 文件。"
+      missing: "(缺失)"
+      select_folder_prompt: "选择 YARA 规则文件夹"
+      select_file_prompt: "选择 YARA 规则文件"
+    scan_timeout:
+      label: "扫描超时（秒）"
+      description: "单次 YARA 扫描允许的最长时间（0 = 无限制，最大 600）"
+    max_matches:
+      label: "每个模式的最大匹配数"
+      description: "为每个模式标识符记录的最大匹配数量（1–100,000）"
+    relaxed_re_syntax:
+      label: "宽松正则语法"
+      description: "允许旧版 YARA 正则表达式语法以提高规则兼容性"
+    inject_file_ext_vars:
+      label: "注入文件外部变量"
+      description: "根据当前文档路径提供 filename、filepath 和 extension 全局变量"
+    cache_max_size:
+      label: "编译缓存上限 (MB)"
+      description: "已编译 YARA 规则的磁盘缓存最大空间（0 = 禁用磁盘缓存，最大 4,096）"
+    cache_usage:
+      label: "编译缓存"
+      calculating: "正在计算缓存大小..."
+      summary: "当前磁盘占用: %{size}（%{count} 个文件）"
+      clear: "清除缓存"
 
 panel_labels:
   entropy_level:
@@ -1397,6 +1431,53 @@ panel:
     footer_win: "窗口: %{size}B"
     footer_rows: "%{rows} 行"
     footer_cols: "%{cols} 列 @ x%{scale}"
+  yara:
+    title: "YARA 扫描"
+    scan: "扫描"
+    cancel: "取消"
+    scanning: "正在扫描..."
+    phase_reading: "正在读取规则 (%{done}/%{total})..."
+    phase_compiling: "正在编译 %{total} 个规则文件..."
+    phase_loading_cache: "正在加载缓存的规则..."
+    phase_scanning: "正在扫描文档..."
+    scope_full: "整个文档"
+    scope_selection: "选区"
+    scope_selection_len: "选区 (%{len} B)"
+    reload_tooltip: "重新加载规则文件夹"
+    clear_cache_tooltip: "清除编译缓存"
+    clear_cache_tooltip_with_size: "清除编译缓存 (%{size})"
+    cache_cleared: "已清除 YARA 编译缓存"
+    open_settings: "打开设置"
+    rules_title: "规则"
+    all_on: "全部启用"
+    all_off: "全部禁用"
+    loading_rules: "正在加载规则文件..."
+    empty_sources: "尚未配置 YARA 规则来源。"
+    no_matching_rules: "没有匹配过滤条件的规则文件。"
+    rule_filter_placeholder: "过滤规则..."
+    result_filter_placeholder: "过滤结果..."
+    copy_path: "复制路径"
+    copied_path: "已复制路径"
+    enable_only_file: "仅启用此文件"
+    remove_source: "移除来源"
+    stale_results: "文档或范围已更改 — 结果可能已过期"
+    rescan: "重新扫描"
+    results_empty_prompt: "在上方启用规则并点击“扫描”以分析当前文档。"
+    skipped_files_banner: "%{count} 个规则文件编译失败并已跳过"
+    timed_out: "扫描在完成前超时。"
+    truncated_notice: "部分模式已达到最大匹配数上限并被截断。"
+    results_summary: "%{rules} 条规则，%{matches} 个匹配 • %{elapsed}"
+    sort_name: "排序: 名称"
+    sort_matches: "排序: 匹配数"
+    sort_offset: "排序: 偏移"
+    no_matches_found: "没有匹配的 YARA 规则。"
+    no_filtered_results: "没有符合当前过滤条件的结果。"
+    condition_only: "仅条件匹配"
+    copy_rule_name: "复制规则名"
+    copied_rule_name: "已复制规则名"
+    copy_address: "复制地址"
+    copy_value: "复制预览值"
+    copied_value: "已复制预览值"
 
 view:
   editor:

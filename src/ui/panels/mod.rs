@@ -10,5 +10,6 @@ pub mod search_panel;
 pub mod strings_panel;
 pub mod struct_tree_panel;
 pub mod visual_map_panel;
+pub mod yara_panel;
 
 pub use common::*;

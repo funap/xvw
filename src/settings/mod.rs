@@ -12,6 +12,7 @@ use crate::core::recent_history::{FileHistory, RecentFileEntry};
 pub use crate::core::scratch::ScratchpadMode;
 use crate::core::structure::DefinitionHistory;
 pub use crate::core::structure::{DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS, DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD, MAX_STRUCTURE_YAML_SHA_THRESHOLD};
+use crate::core::yara::YaraSettings;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, BorrowAppContext};
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,31 @@ where
         interactive_navigation: table_field_or(table, "interactive_navigation", d.interactive_navigation),
         interactive_view_toggles: table_field_or(table, "interactive_view_toggles", d.interactive_view_toggles),
         interactive_inspector: table_field_or(table, "interactive_inspector", d.interactive_inspector),
+    }
+    .sanitized())
+}
+
+fn deserialize_yara_settings<'de, D>(deserializer: D) -> Result<YaraSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let Some(table) = value.as_table() else {
+        return Ok(YaraSettings::default());
+    };
+    let d = YaraSettings::default();
+    let rule_sources = table
+        .get("rule_sources")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|item| item.as_str().map(PathBuf::from)).collect::<Vec<_>>())
+        .unwrap_or(d.rule_sources);
+    Ok(YaraSettings {
+        rule_sources,
+        scan_timeout_secs: table_field_or(table, "scan_timeout_secs", d.scan_timeout_secs),
+        max_matches_per_pattern: table_field_or(table, "max_matches_per_pattern", d.max_matches_per_pattern),
+        relaxed_re_syntax: table_field_or(table, "relaxed_re_syntax", d.relaxed_re_syntax),
+        inject_file_ext_vars: table_field_or(table, "inject_file_ext_vars", d.inject_file_ext_vars),
+        disk_cache_max_mb: table_field_or(table, "disk_cache_max_mb", d.disk_cache_max_mb),
     }
     .sanitized())
 }
@@ -207,6 +233,8 @@ pub struct Settings {
     pub scratchpad: ScratchpadSettings,
     #[serde(default, deserialize_with = "deserialize_diff_html_export")]
     pub diff_html_export: DiffHtmlExportSettings,
+    #[serde(default, deserialize_with = "deserialize_yara_settings")]
+    pub yara: YaraSettings,
 }
 
 pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
@@ -367,6 +395,7 @@ impl Default for Settings {
             recent_files: Vec::new(),
             scratchpad: ScratchpadSettings::default(),
             diff_html_export: DiffHtmlExportSettings::default(),
+            yara: YaraSettings::default(),
         }
     }
 }
@@ -441,6 +470,7 @@ impl Settings {
             recent_files: recent_history.files.entries().to_vec(),
             scratchpad: cx.try_global::<ScratchpadSettings>().cloned().unwrap_or_default(),
             diff_html_export: cx.try_global::<DiffHtmlExportSettings>().cloned().unwrap_or_default(),
+            yara: cx.try_global::<YaraSettings>().cloned().unwrap_or_default(),
         }
     }
 
@@ -528,6 +558,7 @@ impl Settings {
             self.scratchpad.panel_width = DEFAULT_SCRATCHPAD_PANEL_WIDTH;
         }
         self.diff_html_export.sanitize();
+        self.yara = self.yara.sanitized();
         self
     }
 }
@@ -695,6 +726,14 @@ mod tests {
                 interactive_navigation: false,
                 interactive_view_toggles: false,
                 interactive_inspector: false,
+            },
+            yara: YaraSettings {
+                rule_sources: vec![PathBuf::from("/rules/base"), PathBuf::from("/rules/extra.yar")],
+                scan_timeout_secs: 60,
+                max_matches_per_pattern: 500,
+                relaxed_re_syntax: false,
+                inject_file_ext_vars: false,
+                disk_cache_max_mb: 512,
             },
         };
 
@@ -1243,5 +1282,49 @@ include_checksums = "nope"
         fs::write(&file.path, "language = \"klingon\"\n").expect("write invalid language");
         let fallback = Settings::load_from(&file.path).expect("load fallback settings");
         assert_eq!(fallback.language, Language::System);
+    }
+
+    #[test]
+    fn yara_settings_persist_and_fall_back_on_invalid() {
+        let file = TestSettingsFile::new("yara-roundtrip");
+        let settings = Settings {
+            yara: YaraSettings {
+                rule_sources: vec![PathBuf::from("/rules/core"), PathBuf::from("/rules/custom.yar")],
+                scan_timeout_secs: 45,
+                max_matches_per_pattern: 250,
+                relaxed_re_syntax: false,
+                inject_file_ext_vars: false,
+                disk_cache_max_mb: 128,
+            },
+            ..Settings::default()
+        };
+        settings.save_to(&file.path).expect("save yara settings");
+        let loaded = Settings::load_from(&file.path).expect("load yara settings");
+        assert_eq!(loaded.yara, settings.yara);
+
+        let invalid = TestSettingsFile::new("yara-invalid");
+        fs::write(
+            &invalid.path,
+            r#"
+light_theme = "Nord Light"
+
+[yara]
+rule_sources = ["/rules/ok", 123, "", "/rules/ok"]
+scan_timeout_secs = 99999
+max_matches_per_pattern = 0
+relaxed_re_syntax = "nope"
+inject_file_ext_vars = 42
+disk_cache_max_mb = 99999
+"#,
+        )
+        .expect("write invalid yara settings");
+        let loaded_invalid = Settings::load_from(&invalid.path).expect("load invalid yara with fallback");
+        assert_eq!(loaded_invalid.light_theme, "Nord Light");
+        assert_eq!(loaded_invalid.yara.rule_sources, vec![PathBuf::from("/rules/ok")]);
+        assert_eq!(loaded_invalid.yara.scan_timeout_secs, crate::core::yara::MAX_YARA_SCAN_TIMEOUT_SECS);
+        assert_eq!(loaded_invalid.yara.max_matches_per_pattern, crate::core::yara::MIN_YARA_MAX_MATCHES_PER_PATTERN);
+        assert!(loaded_invalid.yara.relaxed_re_syntax);
+        assert!(loaded_invalid.yara.inject_file_ext_vars);
+        assert_eq!(loaded_invalid.yara.disk_cache_max_mb, crate::core::yara::MAX_YARA_DISK_CACHE_MAX_MB);
     }
 }

@@ -496,6 +496,7 @@ menu:
     panel_checksum: "Checksum"
     panel_bookmarks: "Marcadores"
     panel_patterns: "Correspondência de padrões"
+    panel_yara: "Verificação YARA"
     zoom_in: "Aumentar zoom"
     zoom_out: "Diminuir zoom"
     reset_zoom: "Redefinir zoom"
@@ -589,6 +590,7 @@ activity_bar:
   checksum: "Checksums e hashes"
   bookmarks: "Marcadores"
   patterns: "Correspondência de padrões"
+  yara: "Verificação YARA"
   settings: "Configurações (%{shortcut})"
 
 welcome:
@@ -841,6 +843,7 @@ settings:
     editor: "EDITOR"
     structure: "ANÁLISE DE ESTRUTURA"
     diff_html: "EXPORTAÇÃO DE DIFF EM HTML"
+    yara: "YARA"
   language:
     label: "Idioma"
     description: "Idioma de exibição da interface do usuário"
@@ -935,6 +938,37 @@ settings:
     interactive_inspector:
       label: "Interativo: Sincronização ao passar o mouse e inspetor de bytes"
       description: "Ativar destaque sincronizado entre células esquerda/direita ao passar o mouse e inspetor de bytes inferior"
+  yara:
+    rule_sources:
+      label: "Fontes de regras"
+      description: "Pastas ou arquivos .yar/.yara individuais disponíveis no painel YARA"
+      add_folder: "Adicionar pasta"
+      add_file: "Adicionar arquivo"
+      remove: "Remover fonte"
+      empty: "Nenhuma fonte de regras YARA configurada. Adicione uma pasta ou arquivo .yar/.yara."
+      missing: "(ausente)"
+      select_folder_prompt: "Selecionar pasta(s) de regras YARA"
+      select_file_prompt: "Selecionar arquivo(s) de regras YARA"
+    scan_timeout:
+      label: "Tempo limite de verificação (segundos)"
+      description: "Tempo máximo permitido por verificação YARA (0 = ilimitado, máx. 600)"
+    max_matches:
+      label: "Máximo de ocorrências por padrão"
+      description: "Máximo de ocorrências registradas para cada identificador de padrão (1–100,000)"
+    relaxed_re_syntax:
+      label: "Sintaxe regex flexível"
+      description: "Permitir sintaxe de expressões regulares YARA legada para maior compatibilidade"
+    inject_file_ext_vars:
+      label: "Injetar variáveis externas de arquivo"
+      description: "Fornecer as variáveis globais filename, filepath e extension a partir do documento ativo"
+    cache_max_size:
+      label: "Limite do cache de compilação (MB)"
+      description: "Espaço máximo em disco para regras YARA compiladas (0 = desativar cache em disco, máx. 4,096)"
+    cache_usage:
+      label: "Cache de compilação"
+      calculating: "Calculando tamanho do cache..."
+      summary: "Uso atual em disco: %{size} (%{count} arquivo(s))"
+      clear: "Limpar cache"
 
 panel_labels:
   entropy_level:
@@ -1397,6 +1431,53 @@ panel:
     footer_win: "Jan.: %{size}B"
     footer_rows: "%{rows} linhas"
     footer_cols: "%{cols} cols @ x%{scale}"
+  yara:
+    title: "VERIFICAÇÃO YARA"
+    scan: "Verificar"
+    cancel: "Cancelar"
+    scanning: "Verificando..."
+    phase_reading: "Lendo regras (%{done}/%{total})..."
+    phase_compiling: "Compilando %{total} arquivo(s) de regras..."
+    phase_loading_cache: "Carregando regras em cache..."
+    phase_scanning: "Verificando documento..."
+    scope_full: "Documento inteiro"
+    scope_selection: "Seleção"
+    scope_selection_len: "Seleção (%{len} B)"
+    reload_tooltip: "Recarregar pastas de regras"
+    clear_cache_tooltip: "Limpar cache de compilação"
+    clear_cache_tooltip_with_size: "Limpar cache de compilação (%{size})"
+    cache_cleared: "Cache de compilação do YARA limpo"
+    open_settings: "Abrir configurações"
+    rules_title: "Regras"
+    all_on: "Ativar tudo"
+    all_off: "Desativar tudo"
+    loading_rules: "Carregando arquivos de regras..."
+    empty_sources: "Nenhuma fonte de regras YARA configurada ainda."
+    no_matching_rules: "Nenhum arquivo de regras corresponde ao filtro."
+    rule_filter_placeholder: "Filtrar regras..."
+    result_filter_placeholder: "Filtrar resultados..."
+    copy_path: "Copiar caminho"
+    copied_path: "Caminho copiado"
+    enable_only_file: "Ativar apenas este arquivo"
+    remove_source: "Remover fonte"
+    stale_results: "O documento ou escopo mudou — os resultados podem estar desatualizados"
+    rescan: "Verificar novamente"
+    results_empty_prompt: "Ative regras acima e clique em Verificar para analisar o documento ativo."
+    skipped_files_banner: "%{count} arquivo(s) de regras falharam ao compilar e foram ignorados"
+    timed_out: "A verificação excedeu o tempo limite antes de concluir."
+    truncated_notice: "Alguns padrões atingiram o limite máximo de ocorrências e foram truncados."
+    results_summary: "%{rules} regras, %{matches} ocorrências • %{elapsed}"
+    sort_name: "Ordem: Nome"
+    sort_matches: "Ordem: Ocorr."
+    sort_offset: "Ordem: Offset"
+    no_matches_found: "Nenhuma regra YARA correspondente."
+    no_filtered_results: "Nenhum resultado corresponde ao filtro atual."
+    condition_only: "Apenas condição"
+    copy_rule_name: "Copiar nome da regra"
+    copied_rule_name: "Nome da regra copiado"
+    copy_address: "Copiar endereço"
+    copy_value: "Copiar prévia"
+    copied_value: "Prévia copiada"
 
 view:
   editor:
