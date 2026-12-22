@@ -35,14 +35,8 @@ impl YaraRuleNode {
         }
     }
 
-    /// Returns whether this node represents a user-configured root rule source.
-    pub fn is_root(&self) -> bool {
-        match self {
-            Self::Folder { is_root, .. } | Self::File { is_root, .. } => *is_root,
-        }
-    }
-
     /// Returns whether this node points to a missing path on disk.
+    #[cfg(test)]
     pub fn is_missing(&self) -> bool {
         match self {
             Self::Folder { is_missing, .. } | Self::File { is_missing, .. } => *is_missing,

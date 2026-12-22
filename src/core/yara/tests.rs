@@ -1,3 +1,5 @@
+use super::model::{YaraMatchSpan, YaraMetaValue, YaraPatternMatch, YaraRuleMatch, format_match_preview};
+use super::tree::collect_descendants;
 use super::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -261,7 +263,7 @@ fn partial_compilation_skips_broken_file_and_keeps_valid_rules() {
         bundle
             .diagnostics
             .iter()
-            .any(|d| d.path == PathBuf::from("broken.yar") && d.severity == YaraDiagnosticSeverity::Error)
+            .any(|d| d.path == Path::new("broken.yar") && d.severity == YaraDiagnosticSeverity::Error)
     );
 
     let res = scan_compiled(&bundle, b"RESULT=OK", 0, 10, 100, None, None);

@@ -3,7 +3,7 @@ use super::model::{
     YaraRuleMatch, YaraScanResult, format_match_preview,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use yara_x::{Compiler, MetaValue, Rules, ScanError, Scanner, SourceCode};
@@ -61,6 +61,7 @@ impl CompiledYaraBundle {
     }
 
     /// Returns `true` when at least one valid rule set is compiled and ready to scan.
+    #[cfg(test)]
     pub fn has_rules(&self) -> bool {
         self.rules.is_some()
     }
@@ -100,10 +101,10 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
-fn collect_compiler_warnings(compiler: &Compiler<'_>, fallback_path: &PathBuf, out: &mut Vec<YaraCompileDiagnostic>) {
+fn collect_compiler_warnings(compiler: &Compiler<'_>, fallback_path: &Path, out: &mut Vec<YaraCompileDiagnostic>) {
     for warning in compiler.warnings() {
         out.push(YaraCompileDiagnostic {
-            path: fallback_path.clone(),
+            path: fallback_path.to_path_buf(),
             severity: YaraDiagnosticSeverity::Warning,
             message: warning.to_string(),
         });

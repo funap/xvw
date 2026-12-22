@@ -12,10 +12,10 @@ mod tests;
 pub use engine::{CompiledYaraBundle, YaraCompileOptions, YaraSourceInput, compile_sources, scan_compiled};
 pub use model::{
     DEFAULT_YARA_MAX_MATCHES_PER_PATTERN, DEFAULT_YARA_SCAN_TIMEOUT_SECS, MAX_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_SCAN_TIMEOUT_SECS,
-    MIN_YARA_MAX_MATCHES_PER_PATTERN, YaraCompileDiagnostic, YaraDiagnosticSeverity, YaraExternalVars, YaraMatchSpan, YaraMetaValue, YaraPatternMatch,
-    YaraResultSort, YaraRuleMatch, YaraRuleSelectionState, YaraScanResult, YaraScanScope, YaraSettings, filter_and_sort_rules, format_match_preview,
+    MIN_YARA_MAX_MATCHES_PER_PATTERN, YaraCompileDiagnostic, YaraDiagnosticSeverity, YaraExternalVars, YaraResultSort, YaraRuleSelectionState, YaraScanResult,
+    YaraScanScope, YaraSettings, filter_and_sort_rules,
 };
 pub use tree::{
-    FlattenedRuleRow, FolderToggleState, YaraRuleNode, collect_all_files, collect_descendants, collect_enabled_files, flatten_visible_rule_nodes,
-    folder_toggle_state, is_yara_rule_extension, sort_rule_nodes,
+    FolderToggleState, YaraRuleNode, collect_all_files, collect_enabled_files, flatten_visible_rule_nodes, folder_toggle_state, is_yara_rule_extension,
+    sort_rule_nodes,
 };
