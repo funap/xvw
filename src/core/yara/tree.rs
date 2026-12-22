@@ -55,15 +55,17 @@ pub enum FolderToggleState {
 
 impl FolderToggleState {
     /// Returns whether the folder's `Switch` should render in the checked (ON) state.
+    ///
+    /// Stays ON while at least one descendant rule file is enabled (`AllEnabled` or `Partial`).
     pub fn switch_checked(&self) -> bool {
-        matches!(self, Self::AllEnabled { .. })
+        matches!(self, Self::AllEnabled { .. } | Self::Partial { .. })
     }
 
     /// Returns the target state applied when the user toggles the folder's `Switch`.
     ///
-    /// `AllEnabled` turns everything OFF; `Partial` and `AllDisabled` complete to all ON.
+    /// `AllEnabled` and `Partial` turn everything OFF; `AllDisabled` turns everything ON.
     pub fn next_toggle_target(&self) -> bool {
-        matches!(self, Self::AllDisabled { .. } | Self::Partial { .. })
+        matches!(self, Self::AllDisabled { .. })
     }
 
     /// Returns `(enabled, total)` counts across non-missing descendant files.

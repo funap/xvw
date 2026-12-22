@@ -91,14 +91,17 @@ fn selection_state_inheritance_partial_folder_and_toml_roundtrip() {
     assert!(state.is_file_enabled(Path::new("/rules/malware/trojan.yara")));
     let partial = folder_toggle_state(root_folder, &state);
     assert_eq!(partial, FolderToggleState::Partial { enabled: 2, total: 3 });
-    assert!(!partial.switch_checked());
-    assert!(partial.next_toggle_target());
+    assert!(partial.switch_checked());
+    assert!(!partial.next_toggle_target());
 
     // Toggle folder OFF clears descendants and disables entire subtree.
     let (desc_files, desc_folders) = collect_descendants(root_folder);
     state.set_folder_enabled(Path::new("/rules"), false, &desc_files, &desc_folders);
     assert!(state.file_states.is_empty());
-    assert_eq!(folder_toggle_state(root_folder, &state), FolderToggleState::AllDisabled { total: 3 });
+    let disabled = folder_toggle_state(root_folder, &state);
+    assert_eq!(disabled, FolderToggleState::AllDisabled { total: 3 });
+    assert!(!disabled.switch_checked());
+    assert!(disabled.next_toggle_target());
     assert!(!state.is_file_enabled(Path::new("/rules/malware/trojan.yara")));
 
     // Enable only one file.
