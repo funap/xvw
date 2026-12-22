@@ -43,6 +43,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     panels::struct_tree_panel::init(cx);
     panels::bookmark_panel::init(cx);
     panels::pattern_panel::init(cx);
+    panels::yara_panel::init(cx);
     panels::data_inspector_panel::init(cx);
     panels::checksum_panel::init(cx);
     panels::visual_map_panel::init(cx);

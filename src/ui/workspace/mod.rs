@@ -383,6 +383,28 @@ impl Workspace {
         cx.subscribe_in(
             &left_panel,
             window,
+            |this, _, event: &crate::ui::panels::yara_panel::YaraPanelEvent, window, cx| match event {
+                crate::ui::panels::yara_panel::YaraPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let match_len = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::yara_panel::YaraPanelEvent::FocusEditor => {
+                    this.restore_editor_focus(window, cx);
+                }
+                crate::ui::panels::yara_panel::YaraPanelEvent::OpenSettings => {
+                    this.open_settings_view(window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &left_panel,
+            window,
             |this, _, event: &crate::ui::panels::visual_map_panel::VisualMapPanelEvent, _window, cx| match event {
                 crate::ui::panels::visual_map_panel::VisualMapPanelEvent::NavigateTo { offset } => {
                     if let Some(editor_view) = this.effective_editor_view(cx) {
@@ -1763,6 +1785,7 @@ impl Workspace {
                     LeftPanelTab::Checksum => activity_bar.set_activity(Some(Activity::Checksum), cx),
                     LeftPanelTab::Bookmarks => activity_bar.set_activity(Some(Activity::Bookmarks), cx),
                     LeftPanelTab::Patterns => activity_bar.set_activity(Some(Activity::Patterns), cx),
+                    LeftPanelTab::Yara => activity_bar.set_activity(Some(Activity::Yara), cx),
                 }
             } else {
                 activity_bar.set_activity(None, cx);

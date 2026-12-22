@@ -22,6 +22,7 @@ pub(super) fn resolve_cli_panel(panel_name: &str) -> Option<(LeftPanelTab, Optio
         "checksum" => Some((LeftPanelTab::Checksum, None)),
         "bookmarks" => Some((LeftPanelTab::Bookmarks, None)),
         "patterns" | "pattern" => Some((LeftPanelTab::Patterns, None)),
+        "yara" => Some((LeftPanelTab::Yara, None)),
         _ => None,
     }
 }
@@ -403,6 +404,11 @@ pub fn init(cx: &mut App) {
     cx.on_action::<ShowPatternsTab>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_show_patterns_tab(&ShowPatternsTab, window, cx);
+        });
+    });
+    cx.on_action::<ShowYaraTab>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_show_yara_tab(&ShowYaraTab, window, cx);
         });
     });
     cx.on_action::<AddSelectionToPatterns>(|_, cx| {

@@ -19,6 +19,7 @@ pub enum Activity {
     Strings = 7,
     Compression = 8,
     Patterns = 9,
+    Yara = 10,
 }
 
 /// Returns the descriptive tooltip label (including shortcut hints where defined) for an ActivityBar icon.
@@ -34,6 +35,7 @@ pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> String {
         Activity::Checksum => rust_i18n::t!("activity_bar.checksum").into_owned(),
         Activity::Bookmarks => rust_i18n::t!("activity_bar.bookmarks").into_owned(),
         Activity::Patterns => rust_i18n::t!("activity_bar.patterns").into_owned(),
+        Activity::Yara => rust_i18n::t!("activity_bar.yara").into_owned(),
     }
 }
 
@@ -118,7 +120,8 @@ impl Render for ActivityBar {
                     .child(self.render_icon(Activity::Map, IconName::Map, activity_tooltip(Activity::Map, is_macos), cx))
                     .child(self.render_icon(Activity::Checksum, IconName::Hash, activity_tooltip(Activity::Checksum, is_macos), cx))
                     .child(self.render_icon(Activity::Bookmarks, IconName::Bookmark, activity_tooltip(Activity::Bookmarks, is_macos), cx))
-                    .child(self.render_icon(Activity::Patterns, IconName::Highlighter, activity_tooltip(Activity::Patterns, is_macos), cx)),
+                    .child(self.render_icon(Activity::Patterns, IconName::Highlighter, activity_tooltip(Activity::Patterns, is_macos), cx))
+                    .child(self.render_icon(Activity::Yara, IconName::ShieldCheck, activity_tooltip(Activity::Yara, is_macos), cx)),
             )
             .child(
                 div()
@@ -216,6 +219,7 @@ mod tests {
             Activity::Checksum,
             Activity::Bookmarks,
             Activity::Patterns,
+            Activity::Yara,
         ];
         for activity in all {
             assert!(!activity_tooltip(activity, true).is_empty());

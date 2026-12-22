@@ -1,0 +1,159 @@
+use super::model::{
+    CachedYaraState, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed, format_yara_address, step_selection,
+};
+use crate::core::format::HexCase;
+use crate::core::yara::model::{YaraMatchSpan, YaraMetaValue, YaraPatternMatch, YaraRuleMatch};
+use crate::core::yara::{YaraResultSort, YaraScanResult, YaraScanScope};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+fn sample_result() -> YaraScanResult {
+    YaraScanResult {
+        rules: vec![
+            YaraRuleMatch {
+                identifier: "rule_b".to_string(),
+                namespace: "ns".to_string(),
+                source_path: None,
+                tags: vec!["tag1".to_string()],
+                metadata: vec![("desc".to_string(), YaraMetaValue::String("sample".to_string()))],
+                patterns: vec![YaraPatternMatch {
+                    identifier: "$a".to_string(),
+                    matches: vec![
+                        YaraMatchSpan {
+                            offset: 0x10,
+                            len: 4,
+                            preview: "TEST".to_string(),
+                        },
+                        YaraMatchSpan {
+                            offset: 0x20,
+                            len: 4,
+                            preview: "TEST".to_string(),
+                        },
+                    ],
+                    truncated: false,
+                }],
+            },
+            YaraRuleMatch {
+                identifier: "rule_a".to_string(),
+                namespace: "ns".to_string(),
+                source_path: None,
+                tags: vec![],
+                metadata: vec![],
+                patterns: vec![],
+            },
+        ],
+        diagnostics: vec![],
+        compiled_file_count: 1,
+        skipped_file_count: 0,
+        elapsed_ms: 42,
+        timed_out: false,
+        cancelled: false,
+    }
+}
+
+#[test]
+fn build_visible_result_rows_respects_expand_and_sort() {
+    let result = sample_result();
+    let mut expanded_rules = HashSet::new();
+    let mut expanded_patterns = HashSet::new();
+
+    let collapsed = build_visible_result_rows(&result, "", YaraResultSort::RuleName, &expanded_rules, &expanded_patterns);
+    assert_eq!(collapsed, vec![ResultRowItem::Rule { rule_idx: 1 }, ResultRowItem::Rule { rule_idx: 0 }]);
+
+    expanded_rules.insert(0);
+    let rule_open = build_visible_result_rows(&result, "", YaraResultSort::RuleName, &expanded_rules, &expanded_patterns);
+    assert_eq!(
+        rule_open,
+        vec![
+            ResultRowItem::Rule { rule_idx: 1 },
+            ResultRowItem::Rule { rule_idx: 0 },
+            ResultRowItem::Meta { rule_idx: 0 },
+            ResultRowItem::Pattern { rule_idx: 0, pattern_idx: 0 },
+        ]
+    );
+
+    expanded_patterns.insert((0, 0));
+    let full = build_visible_result_rows(&result, "", YaraResultSort::RuleName, &expanded_rules, &expanded_patterns);
+    assert_eq!(full.len(), 6);
+    assert_eq!(
+        full[4],
+        ResultRowItem::Match {
+            rule_idx: 0,
+            pattern_idx: 0,
+            match_idx: 0
+        }
+    );
+    assert_eq!(
+        full[5],
+        ResultRowItem::Match {
+            rule_idx: 0,
+            pattern_idx: 0,
+            match_idx: 1
+        }
+    );
+}
+
+#[test]
+fn formatting_and_navigation_helpers() {
+    assert_eq!(format_yara_address(0x1a2b, HexCase::Lower), "0x00001a2b");
+    assert_eq!(format_yara_address(0x1a2b, HexCase::Upper), "0x00001A2B");
+    assert_eq!(format_elapsed(120), "120 ms");
+    assert_eq!(format_elapsed(1500), "1.50 s");
+
+    assert_eq!(step_selection(None, 0, true), None);
+    assert_eq!(step_selection(None, 3, true), Some(0));
+    assert_eq!(step_selection(None, 3, false), Some(2));
+    assert_eq!(step_selection(Some(2), 3, true), Some(2));
+    assert_eq!(step_selection(Some(0), 3, false), Some(0));
+}
+
+#[test]
+fn scan_signature_detects_scope_and_content_changes() {
+    let a = ScanSignature {
+        content_state: 1,
+        byte_len: 100,
+        scope: YaraScanScope::FullDocument,
+    };
+    let b = ScanSignature {
+        content_state: 2,
+        byte_len: 100,
+        scope: YaraScanScope::FullDocument,
+    };
+    let c = ScanSignature {
+        content_state: 1,
+        byte_len: 100,
+        scope: YaraScanScope::Selection(0..10),
+    };
+    assert_ne!(a, b);
+    assert_ne!(a, c);
+}
+
+#[test]
+fn yara_state_cache_evicts_oldest_entry() {
+    use gpui_kit::EntityId;
+
+    let make_state = |elapsed_ms: u64| {
+        let mut res = sample_result();
+        res.elapsed_ms = elapsed_ms;
+        CachedYaraState {
+            result: Some(Arc::new(res)),
+            scan_signature: None,
+            has_scanned: true,
+            expanded_rules: HashSet::new(),
+            expanded_patterns: HashSet::new(),
+            selected_row: None,
+        }
+    };
+
+    let mut cache = YaraStateCache::new(2);
+    cache.insert(EntityId::from(1u64), make_state(1));
+    cache.insert(EntityId::from(2u64), make_state(2));
+    assert_eq!(cache.len(), 2);
+
+    cache.insert(EntityId::from(3u64), make_state(3));
+    assert_eq!(cache.len(), 2);
+    assert!(cache.take(EntityId::from(1u64)).is_none());
+    assert_eq!(cache.take(EntityId::from(2u64)).and_then(|s| s.result).map(|r| r.elapsed_ms), Some(2));
+    assert_eq!(cache.take(EntityId::from(3u64)).and_then(|s| s.result).map(|r| r.elapsed_ms), Some(3));
+    assert_eq!(cache.len(), 0);
+}
