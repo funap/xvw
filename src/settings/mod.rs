@@ -127,6 +127,7 @@ where
         max_matches_per_pattern: table_field_or(table, "max_matches_per_pattern", d.max_matches_per_pattern),
         relaxed_re_syntax: table_field_or(table, "relaxed_re_syntax", d.relaxed_re_syntax),
         inject_file_ext_vars: table_field_or(table, "inject_file_ext_vars", d.inject_file_ext_vars),
+        disk_cache_max_mb: table_field_or(table, "disk_cache_max_mb", d.disk_cache_max_mb),
     }
     .sanitized())
 }
@@ -732,6 +733,7 @@ mod tests {
                 max_matches_per_pattern: 500,
                 relaxed_re_syntax: false,
                 inject_file_ext_vars: false,
+                disk_cache_max_mb: 512,
             },
         };
 
@@ -1292,6 +1294,7 @@ include_checksums = "nope"
                 max_matches_per_pattern: 250,
                 relaxed_re_syntax: false,
                 inject_file_ext_vars: false,
+                disk_cache_max_mb: 128,
             },
             ..Settings::default()
         };
@@ -1311,6 +1314,7 @@ scan_timeout_secs = 99999
 max_matches_per_pattern = 0
 relaxed_re_syntax = "nope"
 inject_file_ext_vars = 42
+disk_cache_max_mb = 99999
 "#,
         )
         .expect("write invalid yara settings");
@@ -1321,5 +1325,6 @@ inject_file_ext_vars = 42
         assert_eq!(loaded_invalid.yara.max_matches_per_pattern, crate::core::yara::MIN_YARA_MAX_MATCHES_PER_PATTERN);
         assert!(loaded_invalid.yara.relaxed_re_syntax);
         assert!(loaded_invalid.yara.inject_file_ext_vars);
+        assert_eq!(loaded_invalid.yara.disk_cache_max_mb, crate::core::yara::MAX_YARA_DISK_CACHE_MAX_MB);
     }
 }

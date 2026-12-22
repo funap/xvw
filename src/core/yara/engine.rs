@@ -2,11 +2,72 @@ use super::model::{
     DEFAULT_MATCH_PREVIEW_MAX_CHARS, YaraCompileDiagnostic, YaraDiagnosticSeverity, YaraExternalVars, YaraMatchSpan, YaraMetaValue, YaraPatternMatch,
     YaraRuleMatch, YaraScanResult, format_match_preview,
 };
+use crate::core::checksum::sha256;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::error::Error;
+use std::fmt::{Display, Formatter};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use yara_x::errors::SerializationError;
 use yara_x::{Compiler, MetaValue, Rules, ScanError, Scanner, SourceCode};
+
+const CACHE_MAGIC: &[u8; 8] = b"XVYARAC\0";
+const CACHE_FORMAT_VERSION: u32 = 1;
+const CACHE_HEADER_LEN: usize = CACHE_MAGIC.len() + size_of::<u32>() + 32;
+const CACHE_ZSTD_LEVEL: i32 = 1;
+const MAX_CACHE_UNCOMPRESSED_BYTES: usize = 512 * 1024 * 1024;
+
+/// Errors returned while serializing or deserializing a cached [`CompiledYaraBundle`].
+#[derive(Debug)]
+pub enum YaraBundleCacheError {
+    NoCompiledRules,
+    InvalidHeader,
+    UnsupportedVersion { expected: u32, actual: u32 },
+    ChecksumMismatch,
+    PayloadTooLarge,
+    Compression(std::io::Error),
+    Metadata(serde_json::Error),
+    Rules(SerializationError),
+}
+
+impl Display for YaraBundleCacheError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoCompiledRules => write!(f, "bundle contains no compiled rules"),
+            Self::InvalidHeader => write!(f, "invalid YARA cache header"),
+            Self::UnsupportedVersion { expected, actual } => {
+                write!(f, "unsupported YARA cache version {actual} (expected {expected})")
+            }
+            Self::ChecksumMismatch => write!(f, "YARA cache checksum mismatch"),
+            Self::PayloadTooLarge => write!(f, "YARA cache payload exceeds size limit"),
+            Self::Compression(err) => write!(f, "YARA cache compression error: {err}"),
+            Self::Metadata(err) => write!(f, "YARA cache metadata error: {err}"),
+            Self::Rules(err) => write!(f, "YARA rules serialization error: {err}"),
+        }
+    }
+}
+
+impl Error for YaraBundleCacheError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Compression(err) => Some(err),
+            Self::Metadata(err) => Some(err),
+            Self::Rules(err) => Some(err),
+            Self::NoCompiledRules | Self::InvalidHeader | Self::UnsupportedVersion { .. } | Self::ChecksumMismatch | Self::PayloadTooLarge => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SerializedBundleMeta {
+    namespace_to_path: HashMap<String, PathBuf>,
+    diagnostics: Vec<YaraCompileDiagnostic>,
+    compiled_file_count: usize,
+    skipped_file_count: usize,
+}
 
 /// In-memory YARA rule source passed to [`compile_sources`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,9 +122,93 @@ impl CompiledYaraBundle {
     }
 
     /// Returns `true` when at least one valid rule set is compiled and ready to scan.
-    #[cfg(test)]
     pub fn has_rules(&self) -> bool {
         self.rules.is_some()
+    }
+
+    /// Serializes this compiled bundle into a checksummed, zstd-compressed binary payload.
+    pub fn to_cache_bytes(&self) -> Result<Vec<u8>, YaraBundleCacheError> {
+        let Some(rules) = &self.rules else {
+            return Err(YaraBundleCacheError::NoCompiledRules);
+        };
+        let meta = SerializedBundleMeta {
+            namespace_to_path: self.namespace_to_path.clone(),
+            diagnostics: self.diagnostics.clone(),
+            compiled_file_count: self.compiled_file_count,
+            skipped_file_count: self.skipped_file_count,
+        };
+        let meta_json = serde_json::to_vec(&meta).map_err(YaraBundleCacheError::Metadata)?;
+        let meta_len = u32::try_from(meta_json.len()).map_err(|_| YaraBundleCacheError::PayloadTooLarge)?;
+        let rules_bytes = rules.serialize().map_err(YaraBundleCacheError::Rules)?;
+
+        let mut raw = Vec::with_capacity(4 + meta_json.len() + rules_bytes.len());
+        raw.extend_from_slice(&meta_len.to_le_bytes());
+        raw.extend_from_slice(&meta_json);
+        raw.extend_from_slice(&rules_bytes);
+
+        let compressed = zstd::encode_all(raw.as_slice(), CACHE_ZSTD_LEVEL).map_err(YaraBundleCacheError::Compression)?;
+        let digest = sha256(&compressed);
+
+        let mut out = Vec::with_capacity(CACHE_HEADER_LEN + compressed.len());
+        out.extend_from_slice(CACHE_MAGIC);
+        out.extend_from_slice(&CACHE_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&digest);
+        out.extend_from_slice(&compressed);
+        Ok(out)
+    }
+
+    /// Deserializes and validates a bundle previously created with [`Self::to_cache_bytes`].
+    pub fn from_cache_bytes(bytes: &[u8]) -> Result<Self, YaraBundleCacheError> {
+        if bytes.len() < CACHE_HEADER_LEN || &bytes[..CACHE_MAGIC.len()] != CACHE_MAGIC {
+            return Err(YaraBundleCacheError::InvalidHeader);
+        }
+        let version_start = CACHE_MAGIC.len();
+        let version = u32::from_le_bytes(
+            bytes[version_start..version_start + size_of::<u32>()]
+                .try_into()
+                .map_err(|_| YaraBundleCacheError::InvalidHeader)?,
+        );
+        if version != CACHE_FORMAT_VERSION {
+            return Err(YaraBundleCacheError::UnsupportedVersion {
+                expected: CACHE_FORMAT_VERSION,
+                actual: version,
+            });
+        }
+        let digest_start = version_start + size_of::<u32>();
+        let expected_digest = &bytes[digest_start..CACHE_HEADER_LEN];
+        let compressed = &bytes[CACHE_HEADER_LEN..];
+        if sha256(compressed).as_slice() != expected_digest {
+            return Err(YaraBundleCacheError::ChecksumMismatch);
+        }
+
+        let decoder = zstd::stream::read::Decoder::new(compressed).map_err(YaraBundleCacheError::Compression)?;
+        let mut raw = Vec::new();
+        decoder
+            .take((MAX_CACHE_UNCOMPRESSED_BYTES + 1) as u64)
+            .read_to_end(&mut raw)
+            .map_err(YaraBundleCacheError::Compression)?;
+        if raw.len() > MAX_CACHE_UNCOMPRESSED_BYTES {
+            return Err(YaraBundleCacheError::PayloadTooLarge);
+        }
+        if raw.len() < 4 {
+            return Err(YaraBundleCacheError::InvalidHeader);
+        }
+
+        let meta_len = u32::from_le_bytes(raw[..4].try_into().map_err(|_| YaraBundleCacheError::InvalidHeader)?) as usize;
+        let meta_end = 4usize.checked_add(meta_len).ok_or(YaraBundleCacheError::InvalidHeader)?;
+        if meta_end > raw.len() {
+            return Err(YaraBundleCacheError::InvalidHeader);
+        }
+        let meta: SerializedBundleMeta = serde_json::from_slice(&raw[4..meta_end]).map_err(YaraBundleCacheError::Metadata)?;
+        let rules = Rules::deserialize(&raw[meta_end..]).map_err(YaraBundleCacheError::Rules)?;
+
+        Ok(Self {
+            rules: Some(rules),
+            namespace_to_path: meta.namespace_to_path,
+            diagnostics: meta.diagnostics,
+            compiled_file_count: meta.compiled_file_count,
+            skipped_file_count: meta.skipped_file_count,
+        })
     }
 }
 

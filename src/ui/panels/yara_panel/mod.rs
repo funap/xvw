@@ -14,7 +14,7 @@ use crate::core::editor::Editor;
 use crate::core::format::HexCase;
 use crate::core::yara::{
     FolderToggleState, YaraCompileDiagnostic, YaraDiagnosticSeverity, YaraResultSort, YaraRuleNode, YaraScanResult, YaraScanScope, YaraSettings,
-    collect_all_files, collect_enabled_files, flatten_visible_rule_nodes, folder_toggle_state,
+    collect_all_files, collect_enabled_files, flatten_visible_rule_nodes, folder_toggle_state, format_yara_cache_size,
 };
 use crate::service::YaraRegistry;
 use crate::service::yara_service::{YaraScanPhase, YaraScanProgress};
@@ -141,7 +141,7 @@ impl YaraPanel {
             if sources != this.last_rule_sources {
                 this.last_rule_sources = sources;
                 if this.has_loaded_rules_once || this.is_panel_active {
-                    this.refresh_rule_tree(false, cx);
+                    this.refresh_rule_tree(cx);
                 }
             } else {
                 cx.notify();
@@ -206,7 +206,8 @@ impl YaraPanel {
         }
         self.is_panel_active = active;
         if active && !self.has_loaded_rules_once {
-            self.refresh_rule_tree(false, cx);
+            self.refresh_rule_tree(cx);
+            self.refresh_cache_stats(cx);
         }
         cx.notify();
     }
@@ -277,7 +278,7 @@ impl YaraPanel {
         cx.notify();
     }
 
-    fn refresh_rule_tree(&mut self, invalidate_cache: bool, cx: &mut Context<Self>) {
+    fn refresh_rule_tree(&mut self, cx: &mut Context<Self>) {
         let sources = cx.try_global::<YaraSettings>().map(|s| s.rule_sources.clone()).unwrap_or_default();
         self.last_rule_sources = sources.clone();
         self.has_loaded_rules_once = true;
@@ -285,9 +286,6 @@ impl YaraPanel {
         let generation = self.discover_generation;
 
         let service = AppState::global(cx).yara_service.clone();
-        if invalidate_cache {
-            service.invalidate_cache();
-        }
         YaraRegistry::set_loading(cx, true);
 
         let bg_task = service.discover_rule_tree(sources, cx);
@@ -314,6 +312,31 @@ impl YaraPanel {
         });
         self.discover_task = Some(task);
         cx.notify();
+    }
+
+    fn refresh_cache_stats(&self, cx: &mut Context<Self>) {
+        let bg_task = AppState::global(cx).yara_service.inspect_cache_stats(cx);
+        cx.spawn(async move |_, cx| {
+            let stats = bg_task.await;
+            cx.update(|cx| {
+                YaraRegistry::set_cache_stats(cx, stats);
+            });
+        })
+        .detach();
+    }
+
+    fn clear_compile_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bg_task = AppState::global(cx).yara_service.clear_cache_async(cx);
+        cx.spawn_in(window, async move |_, window| {
+            let stats = bg_task.await;
+            window
+                .update(|window, cx| {
+                    YaraRegistry::set_cache_stats(cx, stats);
+                    window.push_notification(Notification::info(t!("panel.yara.cache_cleared").into_owned()), cx);
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn prompt_add_source(&mut self, directories: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -345,7 +368,7 @@ impl YaraPanel {
                         if changed {
                             crate::settings::save_current(cx);
                             view.update(cx, |this, cx| {
-                                this.refresh_rule_tree(false, cx);
+                                this.refresh_rule_tree(cx);
                             });
                         }
                     })
@@ -449,6 +472,7 @@ impl YaraPanel {
                         discard_in_background(old);
                     }
                     this.rebuild_diagnostics_index();
+                    this.refresh_cache_stats(cx);
                     cx.notify();
                 });
             } else {
@@ -842,7 +866,7 @@ impl YaraPanel {
                                     });
                                     if removed {
                                         crate::settings::save_current(cx);
-                                        view.update(cx, |this, cx| this.refresh_rule_tree(false, cx));
+                                        view.update(cx, |this, cx| this.refresh_rule_tree(cx));
                                     }
                                 }));
                             }
@@ -961,7 +985,7 @@ impl YaraPanel {
                                     });
                                     if removed {
                                         crate::settings::save_current(cx);
-                                        view.update(cx, |this, cx| this.refresh_rule_tree(false, cx));
+                                        view.update(cx, |this, cx| this.refresh_rule_tree(cx));
                                     }
                                 }));
                             }
@@ -1496,6 +1520,7 @@ impl Render for YaraPanel {
         let progress_label = if self.is_scanning {
             match phase {
                 YaraScanPhase::Reading => Some(t!("panel.yara.phase_reading", done = done, total = total).into_owned()),
+                YaraScanPhase::LoadingCache => Some(t!("panel.yara.phase_loading_cache").into_owned()),
                 YaraScanPhase::Compiling => Some(t!("panel.yara.phase_compiling", total = total).into_owned()),
                 YaraScanPhase::Scanning => Some(t!("panel.yara.phase_scanning").into_owned()),
                 YaraScanPhase::Idle => Some(t!("panel.yara.scanning").into_owned()),
@@ -1533,9 +1558,25 @@ impl Render for YaraPanel {
                                     .with_size(Size::XSmall)
                                     .tooltip(t!("panel.yara.reload_tooltip").into_owned())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_rule_tree(true, cx);
+                                        this.refresh_rule_tree(cx);
                                     })),
                             )
+                            .child({
+                                let cache_tooltip = cx
+                                    .try_global::<YaraRegistry>()
+                                    .and_then(|reg| reg.cache_stats)
+                                    .filter(|stats| stats.disk_bytes > 0)
+                                    .map(|stats| t!("panel.yara.clear_cache_tooltip_with_size", size = format_yara_cache_size(stats.disk_bytes)).into_owned())
+                                    .unwrap_or_else(|| t!("panel.yara.clear_cache_tooltip").into_owned());
+                                Button::new("yara-clear-cache")
+                                    .icon(IconName::Eraser)
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .tooltip(cache_tooltip)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_compile_cache(window, cx);
+                                    }))
+                            })
                             .child(
                                 Button::new("yara-add-folder")
                                     .icon(IconName::FolderOpen)
@@ -1577,7 +1618,7 @@ impl Render for YaraPanel {
                         } else {
                             t!("panel.yara.scan").into_owned()
                         })
-                        .icon(if self.is_scanning { IconName::Close } else { IconName::ShieldCheck })
+                        .icon(if self.is_scanning { IconName::Close } else { IconName::Yara })
                         .primary()
                         .with_size(Size::Small)
                         .disabled(!self.is_scanning && !can_scan)

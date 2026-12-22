@@ -1,7 +1,7 @@
 use gpui_kit::component::{Icon, IconNamed};
 use gpui_kit::{AnyElement, App, IntoElement, RenderOnce, SharedString, Window};
 
-/// Application icon set powered by official Lucide SVG icons.
+/// Application icon set powered by official Lucide SVG icons and custom brand icons.
 #[derive(IntoElement, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconName {
     // Files & Folders
@@ -32,6 +32,7 @@ pub enum IconName {
     SearchText,
     Eye,
     EyeOff,
+    Yara,
 
     // Visual Map
     Map,
@@ -121,6 +122,7 @@ impl IconNamed for IconName {
             Self::SearchText => "icons/search-text.svg",
             Self::Eye => "icons/eye.svg",
             Self::EyeOff => "icons/eye-off.svg",
+            Self::Yara => "icons/yara.svg",
             Self::Map => "icons/map.svg",
             Self::Grid2x2 => "icons/grid-2x2.svg",
             Self::Image => "icons/image.svg",

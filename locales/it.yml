@@ -961,6 +961,14 @@ settings:
     inject_file_ext_vars:
       label: "Inietta variabili esterne file"
       description: "Fornisci le variabili globali filename, filepath ed extension dal percorso del documento attivo"
+    cache_max_size:
+      label: "Limite cache di compilazione (MB)"
+      description: "Spazio massimo su disco per le regole YARA compilate (0 = disabilita cache su disco, max 4,096)"
+    cache_usage:
+      label: "Cache di compilazione"
+      calculating: "Calcolo della dimensione della cache..."
+      summary: "Utilizzo disco attuale: %{size} (%{count} file)"
+      clear: "Svuota cache"
 
 panel_labels:
   entropy_level:
@@ -1430,11 +1438,15 @@ panel:
     scanning: "Scansione..."
     phase_reading: "Lettura regole (%{done}/%{total})..."
     phase_compiling: "Compilazione di %{total} file di regole..."
+    phase_loading_cache: "Caricamento delle regole memorizzate nella cache..."
     phase_scanning: "Scansione del documento..."
     scope_full: "Intero documento"
     scope_selection: "Selezione"
     scope_selection_len: "Selezione (%{len} B)"
-    reload_tooltip: "Ricarica le cartelle delle regole e svuota la cache di compilazione"
+    reload_tooltip: "Ricarica le cartelle delle regole"
+    clear_cache_tooltip: "Svuota la cache di compilazione"
+    clear_cache_tooltip_with_size: "Svuota la cache di compilazione (%{size})"
+    cache_cleared: "Cache di compilazione YARA svuotata"
     open_settings: "Apri impostazioni"
     rules_title: "Regole"
     all_on: "Attiva tutto"

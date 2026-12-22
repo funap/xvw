@@ -196,7 +196,7 @@ fn test_theme_list_delegate_is_item_checked() {
 fn test_settings_input_validators() {
     use super::{
         validate_bytes_per_row, validate_diff_html_context_rows, validate_diff_html_max_rows, validate_font_family, validate_font_size,
-        validate_yaml_sha_threshold, validate_yara_max_matches, validate_yara_scan_timeout,
+        validate_yaml_sha_threshold, validate_yara_cache_max_mb, validate_yara_max_matches, validate_yara_scan_timeout,
     };
 
     assert_eq!(validate_font_family(" JetBrains Mono "), Ok("JetBrains Mono".to_string()));
@@ -240,6 +240,13 @@ fn test_settings_input_validators() {
     assert!(validate_yara_max_matches("0").is_err());
     assert!(validate_yara_max_matches("100001").is_err());
     assert!(validate_yara_max_matches("abc").is_err());
+
+    assert_eq!(validate_yara_cache_max_mb("0"), Ok(0));
+    assert_eq!(validate_yara_cache_max_mb(" 256 "), Ok(256));
+    assert_eq!(validate_yara_cache_max_mb("4096"), Ok(4_096));
+    assert!(validate_yara_cache_max_mb("4097").is_err());
+    assert!(validate_yara_cache_max_mb("-1").is_err());
+    assert!(validate_yara_cache_max_mb("abc").is_err());
 }
 
 #[test]

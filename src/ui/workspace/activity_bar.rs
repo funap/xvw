@@ -115,13 +115,13 @@ impl Render for ActivityBar {
                         activity_tooltip(Activity::Compression, is_macos),
                         cx,
                     ))
+                    .child(self.render_icon(Activity::Yara, IconName::Yara, activity_tooltip(Activity::Yara, is_macos), cx))
                     .child(self.render_icon(Activity::Structure, IconName::Braces, activity_tooltip(Activity::Structure, is_macos), cx))
                     .child(self.render_icon(Activity::Inspector, IconName::Binary, activity_tooltip(Activity::Inspector, is_macos), cx))
                     .child(self.render_icon(Activity::Map, IconName::Map, activity_tooltip(Activity::Map, is_macos), cx))
                     .child(self.render_icon(Activity::Checksum, IconName::Hash, activity_tooltip(Activity::Checksum, is_macos), cx))
                     .child(self.render_icon(Activity::Bookmarks, IconName::Bookmark, activity_tooltip(Activity::Bookmarks, is_macos), cx))
-                    .child(self.render_icon(Activity::Patterns, IconName::Highlighter, activity_tooltip(Activity::Patterns, is_macos), cx))
-                    .child(self.render_icon(Activity::Yara, IconName::ShieldCheck, activity_tooltip(Activity::Yara, is_macos), cx)),
+                    .child(self.render_icon(Activity::Patterns, IconName::Highlighter, activity_tooltip(Activity::Patterns, is_macos), cx)),
             )
             .child(
                 div()
@@ -213,13 +213,13 @@ mod tests {
             Activity::Search,
             Activity::Strings,
             Activity::Compression,
+            Activity::Yara,
             Activity::Structure,
             Activity::Inspector,
             Activity::Map,
             Activity::Checksum,
             Activity::Bookmarks,
             Activity::Patterns,
-            Activity::Yara,
         ];
         for activity in all {
             assert!(!activity_tooltip(activity, true).is_empty());

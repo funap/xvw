@@ -16,6 +16,11 @@ pub const MIN_YARA_MAX_MATCHES_PER_PATTERN: usize = 1;
 /// Maximum configurable maximum matches per pattern.
 pub const MAX_YARA_MAX_MATCHES_PER_PATTERN: usize = 100_000;
 
+/// Default maximum disk cache size in MiB for compiled YARA bundles (`0` disables disk caching).
+pub const DEFAULT_YARA_DISK_CACHE_MAX_MB: u64 = 256;
+/// Maximum configurable disk cache size in MiB for compiled YARA bundles.
+pub const MAX_YARA_DISK_CACHE_MAX_MB: u64 = 4_096;
+
 /// Default maximum character count used when rendering a match preview snippet.
 pub const DEFAULT_MATCH_PREVIEW_MAX_CHARS: usize = 64;
 
@@ -28,6 +33,7 @@ pub struct YaraSettings {
     pub max_matches_per_pattern: usize,
     pub relaxed_re_syntax: bool,
     pub inject_file_ext_vars: bool,
+    pub disk_cache_max_mb: u64,
 }
 
 impl Default for YaraSettings {
@@ -38,6 +44,7 @@ impl Default for YaraSettings {
             max_matches_per_pattern: DEFAULT_YARA_MAX_MATCHES_PER_PATTERN,
             relaxed_re_syntax: true,
             inject_file_ext_vars: true,
+            disk_cache_max_mb: DEFAULT_YARA_DISK_CACHE_MAX_MB,
         }
     }
 }
@@ -49,6 +56,7 @@ impl YaraSettings {
         self.max_matches_per_pattern = self
             .max_matches_per_pattern
             .clamp(MIN_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_MAX_MATCHES_PER_PATTERN);
+        self.disk_cache_max_mb = self.disk_cache_max_mb.min(MAX_YARA_DISK_CACHE_MAX_MB);
 
         let mut seen = HashSet::new();
         let mut deduped = Vec::with_capacity(self.rule_sources.len());
@@ -196,14 +204,14 @@ impl YaraExternalVars {
 }
 
 /// Severity of a rule compilation or loading diagnostic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum YaraDiagnosticSeverity {
     Error,
     Warning,
 }
 
 /// Diagnostic produced while reading or compiling a YARA rule source file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct YaraCompileDiagnostic {
     pub path: PathBuf,
     pub severity: YaraDiagnosticSeverity,
@@ -386,6 +394,19 @@ fn rule_matches_term(rule: &YaraRuleMatch, term_lower: &str) -> bool {
         return true;
     }
     rule.patterns.iter().any(|p| p.identifier.to_lowercase().contains(term_lower))
+}
+
+/// Formats a byte count using human-readable binary units for cache usage display.
+pub fn format_yara_cache_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
 }
 
 /// Formats matched bytes into a safe, bounded single-line preview string.

@@ -961,6 +961,14 @@ settings:
     inject_file_ext_vars:
       label: "Inject File External Variables"
       description: "Provide filename, filepath, and extension globals from the active document path"
+    cache_max_size:
+      label: "Compile Cache Limit (MB)"
+      description: "Maximum disk space for cached compiled YARA rules (0 = disable disk cache, max 4,096)"
+    cache_usage:
+      label: "Compile Cache"
+      calculating: "Calculating cache size..."
+      summary: "Current disk usage: %{size} (%{count} file(s))"
+      clear: "Clear Cache"
 
 panel_labels:
   entropy_level:
@@ -1429,12 +1437,16 @@ panel:
     cancel: "Cancel"
     scanning: "Scanning..."
     phase_reading: "Reading rules (%{done}/%{total})..."
+    phase_loading_cache: "Loading cached rules..."
     phase_compiling: "Compiling %{total} rule file(s)..."
     phase_scanning: "Scanning document..."
     scope_full: "Full Document"
     scope_selection: "Selection"
     scope_selection_len: "Selection (%{len} B)"
-    reload_tooltip: "Reload rule folders and clear compile cache"
+    reload_tooltip: "Reload rule folders"
+    clear_cache_tooltip: "Clear compile cache"
+    clear_cache_tooltip_with_size: "Clear compile cache (%{size})"
+    cache_cleared: "YARA compile cache cleared"
     open_settings: "Open Settings"
     rules_title: "Rules"
     all_on: "All ON"

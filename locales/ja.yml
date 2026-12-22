@@ -961,6 +961,14 @@ settings:
     inject_file_ext_vars:
       label: "ファイル外部変数を注入"
       description: "アクティブなドキュメントのパスから filename / filepath / extension グローバル変数を提供します"
+    cache_max_size:
+      label: "コンパイルキャッシュ上限（MB）"
+      description: "コンパイル済み YARA ルールのディスクキャッシュ上限（0 = ディスクキャッシュ無効、最大 4,096）"
+    cache_usage:
+      label: "コンパイルキャッシュ"
+      calculating: "キャッシュサイズを計算中..."
+      summary: "現在の使用量: %{size}（%{count} ファイル）"
+      clear: "キャッシュを破棄"
 
 panel_labels:
   entropy_level:
@@ -1429,12 +1437,16 @@ panel:
     cancel: "キャンセル"
     scanning: "スキャン中..."
     phase_reading: "ルール読み込み中 (%{done}/%{total})..."
+    phase_loading_cache: "キャッシュ済みルールを読み込み中..."
     phase_compiling: "%{total} 件のルールファイルをコンパイル中..."
     phase_scanning: "ドキュメントをスキャン中..."
     scope_full: "全体"
     scope_selection: "選択範囲"
     scope_selection_len: "選択範囲 (%{len} B)"
-    reload_tooltip: "ルールフォルダを再読み込みしてキャッシュを破棄"
+    reload_tooltip: "ルールフォルダを再読み込み"
+    clear_cache_tooltip: "コンパイルキャッシュを破棄"
+    clear_cache_tooltip_with_size: "コンパイルキャッシュを破棄（%{size}）"
+    cache_cleared: "YARA コンパイルキャッシュを破棄しました"
     open_settings: "設定を開く"
     rules_title: "ルール"
     all_on: "すべてON"

@@ -59,12 +59,14 @@ fn settings_sanitized_clamps_and_deduplicates() {
         max_matches_per_pattern: 0,
         relaxed_re_syntax: false,
         inject_file_ext_vars: true,
+        disk_cache_max_mb: 99_999,
     }
     .sanitized();
 
     assert_eq!(settings.rule_sources, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
     assert_eq!(settings.scan_timeout_secs, MAX_YARA_SCAN_TIMEOUT_SECS);
     assert_eq!(settings.max_matches_per_pattern, MIN_YARA_MAX_MATCHES_PER_PATTERN);
+    assert_eq!(settings.disk_cache_max_mb, MAX_YARA_DISK_CACHE_MAX_MB);
 
     let high = YaraSettings {
         max_matches_per_pattern: MAX_YARA_MAX_MATCHES_PER_PATTERN + 50,
@@ -371,4 +373,91 @@ fn format_match_preview_is_utf8_safe() {
 
     let ctrl = b"A\r\n\t\x00B";
     assert_eq!(format_match_preview(ctrl, 32), "A\\r\\n\\t\\0B");
+}
+
+#[test]
+fn compiled_bundle_cache_bytes_roundtrip_preserves_scan_and_diagnostics() {
+    let valid_path = PathBuf::from("/rules/valid.yar");
+    let broken_path = PathBuf::from("/rules/broken.yar");
+    let sources = vec![
+        YaraSourceInput {
+            path: valid_path.clone(),
+            namespace: "valid_ns".to_string(),
+            content: r#"rule hit_rule { strings: $a = "MAGIC" condition: $a }"#.to_string(),
+        },
+        YaraSourceInput {
+            path: broken_path.clone(),
+            namespace: "broken_ns".to_string(),
+            content: "rule broken { condition: unknown_ident }".to_string(),
+        },
+    ];
+    let options = YaraCompileOptions::default();
+    let original = compile_sources(&sources, &options, None);
+    assert!(original.has_rules());
+    assert_eq!(original.compiled_file_count, 1);
+    assert_eq!(original.skipped_file_count, 1);
+    assert!(!original.diagnostics.is_empty());
+
+    let encoded = original.to_cache_bytes().expect("serialize compiled bundle");
+    let restored = CompiledYaraBundle::from_cache_bytes(&encoded).expect("deserialize compiled bundle");
+
+    assert_eq!(restored.compiled_file_count, original.compiled_file_count);
+    assert_eq!(restored.skipped_file_count, original.skipped_file_count);
+    assert_eq!(restored.diagnostics, original.diagnostics);
+    assert_eq!(restored.source_path_for_namespace("valid_ns"), Some(&valid_path));
+    assert_eq!(restored.source_path_for_namespace("broken_ns"), Some(&broken_path));
+
+    let res = scan_compiled(&restored, b"__MAGIC__", 16, 10, 100, None, None);
+    assert_eq!(res.rules.len(), 1);
+    assert_eq!(res.rules[0].identifier, "hit_rule");
+    assert_eq!(res.rules[0].source_path.as_ref(), Some(&valid_path));
+    assert_eq!(res.rules[0].patterns[0].matches[0].offset, 18);
+    assert_eq!(res.compiled_file_count, 1);
+    assert_eq!(res.skipped_file_count, 1);
+    assert_eq!(res.diagnostics, original.diagnostics);
+}
+
+#[test]
+fn compiled_bundle_cache_bytes_rejects_empty_and_corrupted_payloads() {
+    let empty = CompiledYaraBundle::empty(Vec::new(), 0);
+    assert!(matches!(empty.to_cache_bytes(), Err(YaraBundleCacheError::NoCompiledRules)));
+
+    let sources = vec![YaraSourceInput {
+        path: PathBuf::from("/rules/ok.yar"),
+        namespace: "ok_ns".to_string(),
+        content: r#"rule ok { strings: $a = "OK" condition: $a }"#.to_string(),
+    }];
+    let bundle = compile_sources(&sources, &YaraCompileOptions::default(), None);
+    let encoded = bundle.to_cache_bytes().expect("serialize compiled bundle");
+
+    let mut bad_magic = encoded.clone();
+    bad_magic[0] ^= 0xFF;
+    assert!(matches!(
+        CompiledYaraBundle::from_cache_bytes(&bad_magic),
+        Err(YaraBundleCacheError::InvalidHeader)
+    ));
+
+    let mut bad_version = encoded.clone();
+    bad_version[8..12].copy_from_slice(&99u32.to_le_bytes());
+    assert!(matches!(
+        CompiledYaraBundle::from_cache_bytes(&bad_version),
+        Err(YaraBundleCacheError::UnsupportedVersion { expected: 1, actual: 99 })
+    ));
+
+    let mut tampered = encoded;
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x01;
+    assert!(matches!(
+        CompiledYaraBundle::from_cache_bytes(&tampered),
+        Err(YaraBundleCacheError::ChecksumMismatch)
+    ));
+}
+
+#[test]
+fn format_yara_cache_size_formats_units() {
+    assert_eq!(format_yara_cache_size(0), "0 B");
+    assert_eq!(format_yara_cache_size(512), "512 B");
+    assert_eq!(format_yara_cache_size(1_536), "1.5 KB");
+    assert_eq!(format_yara_cache_size(2 * 1024 * 1024), "2.00 MB");
+    assert_eq!(format_yara_cache_size(3 * 1024 * 1024 * 1024), "3.00 GB");
 }
