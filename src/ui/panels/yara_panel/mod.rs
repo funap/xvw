@@ -5,8 +5,8 @@ pub mod model;
 mod tests;
 
 use self::model::{
-    CachedYaraState, MAX_CACHED_STATES, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed, format_yara_address,
-    step_selection,
+    CachedYaraState, MAX_CACHED_STATES, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed,
+    format_yara_address, step_selection, step_selection_by,
 };
 use crate::app_state::AppState;
 use crate::core::dealloc::discard_in_background;
@@ -25,6 +25,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::{ScrollableElement, ScrollbarHandle};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable, Size, StyledExt as _, WindowExt as _, h_flex, v_flex};
@@ -32,13 +33,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-actions!(yara_panel, [Dismiss, MoveUp, MoveDown, ConfirmSelect, ToggleExpand]);
+actions!(
+    yara_panel,
+    [Dismiss, MoveUp, MoveDown, MoveTop, MoveBottom, PageUp, PageDown, ConfirmSelect, ToggleExpand]
+);
 
 const CONTEXT: &str = "YaraPanel";
+const RESULT_ROW_HEIGHT: Pixels = px(24.0);
 
 /// Registers keybindings for the YARA sidebar panel.
 pub fn init(cx: &mut App) {
@@ -48,6 +54,18 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", MoveDown, Some("YaraPanel && !Input")),
         KeyBinding::new("k", MoveUp, Some("YaraPanel && !Input")),
         KeyBinding::new("j", MoveDown, Some("YaraPanel && !Input")),
+        KeyBinding::new("home", MoveTop, Some("YaraPanel && !Input")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-home", MoveTop, Some("YaraPanel && !Input")),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-home", MoveTop, Some("YaraPanel && !Input")),
+        KeyBinding::new("end", MoveBottom, Some("YaraPanel && !Input")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-end", MoveBottom, Some("YaraPanel && !Input")),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-end", MoveBottom, Some("YaraPanel && !Input")),
+        KeyBinding::new("pageup", PageUp, Some("YaraPanel && !Input")),
+        KeyBinding::new("pagedown", PageDown, Some("YaraPanel && !Input")),
         KeyBinding::new("enter", ConfirmSelect, Some("YaraPanel && !Input")),
         KeyBinding::new("space", ToggleExpand, Some("YaraPanel && !Input")),
     ]);
@@ -96,6 +114,9 @@ pub struct YaraPanel {
     expanded_rules: HashSet<usize>,
     expanded_patterns: HashSet<(usize, usize)>,
     selected_row: Option<usize>,
+    results_scroll_handle: UniformListScrollHandle,
+    cached_result_rows: Vec<ResultRowItem>,
+    result_rows_dirty: bool,
     cached_states: YaraStateCache,
     // Diagnostics indexed by canonical path from the latest scan
     diagnostics_by_path: HashMap<PathBuf, Vec<YaraCompileDiagnostic>>,
@@ -130,6 +151,8 @@ impl YaraPanel {
         subscriptions.push(cx.subscribe_in(&result_filter_input, window, |this, _, event: &input::InputEvent, _, cx| {
             if matches!(event, input::InputEvent::Change) {
                 this.selected_row = None;
+                this.invalidate_result_rows();
+                this.set_results_scroll_offset(point(px(0.), px(0.)));
                 cx.notify();
             }
         }));
@@ -190,6 +213,9 @@ impl YaraPanel {
             expanded_rules: HashSet::new(),
             expanded_patterns: HashSet::new(),
             selected_row: None,
+            results_scroll_handle: UniformListScrollHandle::new(),
+            cached_result_rows: Vec::new(),
+            result_rows_dirty: true,
             cached_states: YaraStateCache::new(MAX_CACHED_STATES),
             diagnostics_by_path: HashMap::new(),
             is_panel_active: false,
@@ -233,6 +259,7 @@ impl YaraPanel {
                 expanded_rules: std::mem::take(&mut self.expanded_rules),
                 expanded_patterns: std::mem::take(&mut self.expanded_patterns),
                 selected_row: self.selected_row.take(),
+                scroll_offset: self.results_scroll_offset(),
             };
             self.cached_states.insert(prev_id, snapshot);
         }
@@ -240,6 +267,8 @@ impl YaraPanel {
         self.editor = editor.clone();
         self.has_scanned = false;
         self.diagnostics_expanded = false;
+        self.cached_result_rows.clear();
+        self.invalidate_result_rows();
         self.rebuild_diagnostics_index();
 
         if let Some(next_editor) = &editor {
@@ -250,7 +279,10 @@ impl YaraPanel {
                 self.expanded_rules = cached.expanded_rules;
                 self.expanded_patterns = cached.expanded_patterns;
                 self.selected_row = cached.selected_row;
+                self.set_results_scroll_offset(cached.scroll_offset);
                 self.rebuild_diagnostics_index();
+            } else {
+                self.set_results_scroll_offset(point(px(0.), px(0.)));
             }
             self._editor_subscription = Some(cx.observe(next_editor, |this, _, cx| {
                 if this.is_panel_active {
@@ -258,6 +290,7 @@ impl YaraPanel {
                 }
             }));
         } else {
+            self.set_results_scroll_offset(point(px(0.), px(0.)));
             self._editor_subscription = None;
         }
         cx.notify();
@@ -466,6 +499,8 @@ impl YaraPanel {
                         }
                     }
                     this.selected_row = None;
+                    this.invalidate_result_rows();
+                    this.set_results_scroll_offset(point(px(0.), px(0.)));
                     this.scan_signature = signature;
                     this.has_scanned = true;
                     if let Some(old) = this.result.replace(result_arc) {
@@ -492,12 +527,30 @@ impl YaraPanel {
         }
     }
 
-    fn visible_result_rows(&self, cx: &App) -> Vec<ResultRowItem> {
-        let Some(result) = &self.result else {
-            return Vec::new();
-        };
-        let query = self.result_filter_input.read(cx).value();
-        build_visible_result_rows(result, &query, self.sort_mode, &self.expanded_rules, &self.expanded_patterns)
+    fn results_scroll_offset(&self) -> Point<Pixels> {
+        ScrollbarHandle::offset(&self.results_scroll_handle)
+    }
+
+    fn set_results_scroll_offset(&self, offset: Point<Pixels>) {
+        self.results_scroll_handle.0.borrow_mut().deferred_scroll_to_item = None;
+        ScrollbarHandle::set_offset(&self.results_scroll_handle, offset);
+    }
+
+    fn invalidate_result_rows(&mut self) {
+        self.result_rows_dirty = true;
+    }
+
+    fn ensure_result_rows(&mut self, cx: &App) {
+        if !self.result_rows_dirty {
+            return;
+        }
+        if let Some(result) = &self.result {
+            let query = self.result_filter_input.read(cx).value();
+            self.cached_result_rows = build_visible_result_rows(result, &query, self.sort_mode, &self.expanded_rules, &self.expanded_patterns);
+        } else {
+            self.cached_result_rows.clear();
+        }
+        self.result_rows_dirty = false;
     }
 
     fn jump_to_match(&mut self, offset: usize, len: usize, focus_editor: bool, cx: &mut Context<Self>) {
@@ -527,6 +580,7 @@ impl YaraPanel {
                 if !self.expanded_rules.remove(&rule_idx) {
                     self.expanded_rules.insert(rule_idx);
                 }
+                self.invalidate_result_rows();
                 cx.notify();
             }
             ResultRowItem::Pattern { rule_idx, pattern_idx } => {
@@ -534,6 +588,7 @@ impl YaraPanel {
                 if !self.expanded_patterns.remove(&key) {
                     self.expanded_patterns.insert(key);
                 }
+                self.invalidate_result_rows();
                 cx.notify();
             }
             ResultRowItem::Match {
@@ -560,47 +615,63 @@ impl YaraPanel {
         cx.emit(YaraPanelEvent::FocusEditor);
     }
 
-    fn on_action_move(&mut self, down: bool, cx: &mut Context<Self>) {
-        let rows = self.visible_result_rows(cx);
-        let next = step_selection(self.selected_row, rows.len(), down);
-        if next != self.selected_row {
-            self.selected_row = next;
-            if let Some(idx) = next
-                && let Some(ResultRowItem::Match {
-                    rule_idx,
-                    pattern_idx,
-                    match_idx,
-                }) = rows.get(idx).copied()
-            {
-                self.activate_row(
-                    ResultRowItem::Match {
-                        rule_idx,
-                        pattern_idx,
-                        match_idx,
-                    },
-                    false,
-                    cx,
-                );
-            }
-            cx.notify();
+    fn select_result_row(&mut self, next: Option<usize>, cx: &mut Context<Self>) {
+        let Some(idx) = next else {
+            return;
+        };
+        let changed = self.selected_row != Some(idx);
+        self.selected_row = Some(idx);
+        self.results_scroll_handle.scroll_to_item(idx, ScrollStrategy::Nearest);
+        if changed && let Some(row @ ResultRowItem::Match { .. }) = self.cached_result_rows.get(idx).copied() {
+            self.activate_row(row, false, cx);
         }
+        cx.notify();
+    }
+
+    fn on_action_move(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.ensure_result_rows(cx);
+        let next = step_selection(self.selected_row, self.cached_result_rows.len(), down);
+        self.select_result_row(next, cx);
+    }
+
+    fn on_action_page_move(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.ensure_result_rows(cx);
+        let delta = if down { RESULT_PAGE_STEP as isize } else { -(RESULT_PAGE_STEP as isize) };
+        let next = step_selection_by(self.selected_row, self.cached_result_rows.len(), delta);
+        self.select_result_row(next, cx);
+    }
+
+    fn on_action_move_top(&mut self, _: &MoveTop, _window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_result_rows(cx);
+        let next = (!self.cached_result_rows.is_empty()).then_some(0);
+        self.select_result_row(next, cx);
+    }
+
+    fn on_action_move_bottom(&mut self, _: &MoveBottom, _window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_result_rows(cx);
+        let next = self.cached_result_rows.len().checked_sub(1);
+        self.select_result_row(next, cx);
     }
 
     fn on_action_confirm(&mut self, _: &ConfirmSelect, _window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.visible_result_rows(cx);
+        self.ensure_result_rows(cx);
         if let Some(idx) = self.selected_row
-            && let Some(row) = rows.get(idx).copied()
+            && let Some(row) = self.cached_result_rows.get(idx).copied()
         {
+            if matches!(row, ResultRowItem::Rule { .. } | ResultRowItem::Pattern { .. }) {
+                self.results_scroll_handle.scroll_to_item(idx, ScrollStrategy::Nearest);
+            }
             self.activate_row(row, true, cx);
         }
     }
 
     fn on_action_toggle_expand(&mut self, _: &ToggleExpand, _window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.visible_result_rows(cx);
+        self.ensure_result_rows(cx);
         if let Some(idx) = self.selected_row
-            && let Some(row) = rows.get(idx).copied()
+            && let Some(row) = self.cached_result_rows.get(idx).copied()
             && matches!(row, ResultRowItem::Rule { .. } | ResultRowItem::Pattern { .. })
         {
+            self.results_scroll_handle.scroll_to_item(idx, ScrollStrategy::Nearest);
             self.activate_row(row, false, cx);
         }
     }
@@ -1015,12 +1086,6 @@ impl YaraPanel {
 
     fn render_results_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
-        let address_map = self
-            .editor
-            .as_ref()
-            .and_then(|e| e.read(cx).document.read().ok().map(|d| d.address_map.clone()))
-            .unwrap_or_default();
 
         let is_stale = self.has_scanned
             && match (&self.scan_signature, self.current_signature(cx)) {
@@ -1216,6 +1281,8 @@ impl YaraPanel {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sort_mode = this.sort_mode.next();
                                 this.selected_row = None;
+                                this.invalidate_result_rows();
+                                this.set_results_scroll_offset(point(px(0.), px(0.)));
                                 cx.notify();
                             })),
                     ),
@@ -1229,8 +1296,9 @@ impl YaraPanel {
                 ),
             );
 
-        let rows = self.visible_result_rows(cx);
-        if rows.is_empty() {
+        self.ensure_result_rows(cx);
+        let row_count = self.cached_result_rows.len();
+        if row_count == 0 {
             return container
                 .child(
                     div()
@@ -1247,231 +1315,291 @@ impl YaraPanel {
                 .into_any_element();
         }
 
-        let mut list_el = v_flex().w_full().py_1();
-        for (row_idx, row) in rows.into_iter().enumerate() {
-            let is_selected = self.selected_row == Some(row_idx);
-            let bg = if is_selected { theme.list_active } else { gpui_kit::transparent_black() };
+        let list_el = uniform_list(
+            "yara-results-scroll",
+            row_count,
+            cx.processor(move |this, visible_range: Range<usize>, _window, cx| {
+                let Some(result) = this.result.clone() else {
+                    return Vec::new();
+                };
+                let theme = cx.theme().clone();
+                let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+                let doc_arc = this.editor.as_ref().map(|e| Arc::clone(&e.read(cx).document));
+                let doc_guard = doc_arc.as_ref().and_then(|d| d.read().ok());
 
-            let row_el = match row {
-                ResultRowItem::Rule { rule_idx } => {
-                    let rule = &result.rules[rule_idx];
-                    let is_expanded = self.expanded_rules.contains(&rule_idx);
-                    let rule_name = rule.identifier.clone();
-                    let rule_name_copy = rule_name.clone();
-                    let match_count = rule.total_matches();
-                    let badge_text = if rule.patterns.is_empty() {
-                        t!("panel.yara.condition_only").into_owned()
-                    } else {
-                        match_count.to_string()
+                let mut items = Vec::with_capacity(visible_range.len());
+                for row_idx in visible_range {
+                    let Some(row) = this.cached_result_rows.get(row_idx).copied() else {
+                        continue;
                     };
-                    let ns_label = rule
-                        .source_path
-                        .as_ref()
-                        .and_then(|p| p.file_name())
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| rule.namespace.clone());
-                    let tags = rule.tags.clone();
-
-                    h_flex()
-                        .id(SharedString::from(format!("yara-res-rule-{row_idx}")))
-                        .w_full()
-                        .min_w_0()
-                        .px_2()
-                        .py_1()
-                        .bg(bg)
-                        .cursor_pointer()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected_row = Some(row_idx);
-                            this.activate_row(ResultRowItem::Rule { rule_idx }, false, cx);
-                        }))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Icon::new(if is_expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                                        .size_3p5()
-                                        .flex_shrink_0()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(div().text_xs().font_semibold().text_color(theme.foreground).truncate().child(rule_name))
-                                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(ns_label))
-                                .children(tags.into_iter().take(2).map(|tag| {
-                                    div()
-                                        .px_1()
-                                        .rounded_sm()
-                                        .bg(theme.accent.opacity(0.18))
-                                        .text_xs()
-                                        .flex_shrink_0()
-                                        .text_color(theme.accent_foreground)
-                                        .child(format!("#{tag}"))
-                                })),
-                        )
-                        .child(
-                            div()
-                                .px_1p5()
-                                .rounded_sm()
-                                .bg(theme.muted)
-                                .text_xs()
-                                .flex_shrink_0()
-                                .text_color(theme.muted_foreground)
-                                .child(badge_text),
-                        )
-                        .context_menu(move |menu, _, _| {
-                            let name = rule_name_copy.clone();
-                            menu.item(PopupMenuItem::new(t!("panel.yara.copy_rule_name").into_owned()).on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
-                                window.push_notification(Notification::info(t!("panel.yara.copied_rule_name").into_owned()), cx);
-                            }))
-                        })
-                        .into_any_element()
+                    items.push(this.render_result_row(row_idx, row, &result, doc_guard.as_deref(), hex_case, &theme, cx));
                 }
-                ResultRowItem::Meta { rule_idx } => {
-                    let rule = &result.rules[rule_idx];
-                    let mut meta_col = v_flex().w_full().pl(px(26.0)).pr_2().py_1().gap_0p5().bg(theme.background.opacity(0.5));
-                    for (k, v) in &rule.metadata {
-                        meta_col = meta_col.child(
-                            h_flex()
-                                .gap_1p5()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .flex_shrink_0()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("{k}:")),
-                                )
-                                .child(div().text_xs().truncate().text_color(theme.foreground).child(v.format_display())),
-                        );
-                    }
-                    meta_col.into_any_element()
-                }
-                ResultRowItem::Pattern { rule_idx, pattern_idx } => {
-                    let pattern = &result.rules[rule_idx].patterns[pattern_idx];
-                    let is_expanded = self.expanded_patterns.contains(&(rule_idx, pattern_idx));
-                    let count_text = if pattern.truncated {
-                        format!("{}+", pattern.matches.len())
-                    } else {
-                        pattern.matches.len().to_string()
-                    };
-                    h_flex()
-                        .id(SharedString::from(format!("yara-res-pat-{row_idx}")))
-                        .w_full()
-                        .min_w_0()
-                        .pl(px(20.0))
-                        .pr_2()
-                        .py_0p5()
-                        .bg(bg)
-                        .cursor_pointer()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .hover(|s| s.bg(theme.sidebar_accent.opacity(0.55)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected_row = Some(row_idx);
-                            this.activate_row(ResultRowItem::Pattern { rule_idx, pattern_idx }, false, cx);
-                        }))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Icon::new(if is_expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                                        .size_3p5()
-                                        .flex_shrink_0()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(theme.foreground)
-                                        .truncate()
-                                        .child(pattern.identifier.clone()),
-                                ),
-                        )
-                        .child(div().text_xs().flex_shrink_0().text_color(theme.muted_foreground).child(count_text))
-                        .into_any_element()
-                }
-                ResultRowItem::Match {
-                    rule_idx,
-                    pattern_idx,
-                    match_idx,
-                } => {
-                    let span = &result.rules[rule_idx].patterns[pattern_idx].matches[match_idx];
-                    let phys_addr = address_map.offset_to_address(span.offset);
-                    let addr_str = format_yara_address(phys_addr, hex_case);
-                    let addr_copy = addr_str.clone();
-                    let preview_copy = span.preview.clone();
-                    let len = span.len;
-
-                    h_flex()
-                        .id(SharedString::from(format!("yara-res-match-{row_idx}")))
-                        .w_full()
-                        .min_w_0()
-                        .pl(px(36.0))
-                        .pr_2()
-                        .py_0p5()
-                        .bg(bg)
-                        .cursor_pointer()
-                        .items_center()
-                        .gap_2()
-                        .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            this.selected_row = Some(row_idx);
-                            let focus = event.click_count() >= 2;
-                            this.activate_row(
-                                ResultRowItem::Match {
-                                    rule_idx,
-                                    pattern_idx,
-                                    match_idx,
-                                },
-                                focus,
-                                cx,
-                            );
-                            cx.notify();
-                        }))
-                        .child(div().text_xs().flex_shrink_0().text_color(theme.link).child(addr_str))
-                        .child(div().text_xs().flex_shrink_0().text_color(theme.muted_foreground).child(format!("({len} B)")))
-                        .child(
-                            div()
-                                .text_xs()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme.foreground)
-                                .child(span.preview.clone()),
-                        )
-                        .context_menu(move |menu, _, _| {
-                            let a = addr_copy.clone();
-                            let v = preview_copy.clone();
-                            menu.item(PopupMenuItem::new(t!("panel.yara.copy_address").into_owned()).on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(a.clone()));
-                                window.push_notification(Notification::info(t!("panel.common.copied_address", addr = &a).into_owned()), cx);
-                            }))
-                            .item(PopupMenuItem::new(t!("panel.yara.copy_value").into_owned()).on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(v.clone()));
-                                window.push_notification(Notification::info(t!("panel.yara.copied_value").into_owned()), cx);
-                            }))
-                        })
-                        .into_any_element()
-                }
-            };
-            list_el = list_el.child(row_el);
-        }
+                items
+            }),
+        )
+        .flex_grow_1()
+        .size_full()
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .track_scroll(&self.results_scroll_handle);
 
         container
-            .child(div().id("yara-results-scroll").w_full().flex_1().min_h_0().overflow_y_scroll().child(list_el))
+            .child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(list_el)
+                    .vertical_scrollbar(&self.results_scroll_handle),
+            )
             .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_result_row(
+        &self,
+        row_idx: usize,
+        row: ResultRowItem,
+        result: &YaraScanResult,
+        doc: Option<&crate::core::document::Document>,
+        hex_case: HexCase,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_selected = self.selected_row == Some(row_idx);
+        let bg = if is_selected { theme.list_active } else { gpui_kit::transparent_black() };
+
+        match row {
+            ResultRowItem::Rule { rule_idx } => {
+                let rule = &result.rules[rule_idx];
+                let is_expanded = self.expanded_rules.contains(&rule_idx);
+                let rule_name = rule.identifier.clone();
+                let rule_name_copy = rule_name.clone();
+                let match_count = rule.total_matches();
+                let badge_text = if rule.patterns.is_empty() {
+                    t!("panel.yara.condition_only").into_owned()
+                } else {
+                    match_count.to_string()
+                };
+                let ns_label = rule
+                    .source_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| rule.namespace.clone());
+                let tags = rule.tags.clone();
+
+                h_flex()
+                    .id(SharedString::from(format!("yara-res-rule-{row_idx}")))
+                    .w_full()
+                    .h(RESULT_ROW_HEIGHT)
+                    .min_w_0()
+                    .pl_2()
+                    .pr_3()
+                    .bg(bg)
+                    .cursor_pointer()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected_row = Some(row_idx);
+                        window.focus(&this.focus_handle, cx);
+                        this.activate_row(ResultRowItem::Rule { rule_idx }, false, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Icon::new(if is_expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                                    .size_3p5()
+                                    .flex_shrink_0()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(div().text_xs().font_semibold().text_color(theme.foreground).truncate().child(rule_name))
+                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(ns_label))
+                            .children(tags.into_iter().take(2).map(|tag| {
+                                div()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(theme.accent.opacity(0.18))
+                                    .text_xs()
+                                    .flex_shrink_0()
+                                    .text_color(theme.accent_foreground)
+                                    .child(format!("#{tag}"))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .rounded_sm()
+                            .bg(theme.muted)
+                            .text_xs()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .child(badge_text),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        let name = rule_name_copy.clone();
+                        menu.item(PopupMenuItem::new(t!("panel.yara.copy_rule_name").into_owned()).on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                            window.push_notification(Notification::info(t!("panel.yara.copied_rule_name").into_owned()), cx);
+                        }))
+                    })
+                    .into_any_element()
+            }
+            ResultRowItem::Meta { rule_idx, meta_idx } => {
+                let meta_bg = if is_selected { theme.list_active } else { theme.background.opacity(0.5) };
+                let Some((k, v)) = result.rules[rule_idx].metadata.get(meta_idx) else {
+                    return div().w_full().h(RESULT_ROW_HEIGHT).into_any_element();
+                };
+                h_flex()
+                    .id(SharedString::from(format!("yara-res-meta-{row_idx}")))
+                    .w_full()
+                    .h(RESULT_ROW_HEIGHT)
+                    .min_w_0()
+                    .pl(px(26.0))
+                    .pr_3()
+                    .items_center()
+                    .gap_1p5()
+                    .bg(meta_bg)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected_row = Some(row_idx);
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{k}:")),
+                    )
+                    .child(div().text_xs().truncate().text_color(theme.foreground).child(v.format_display()))
+                    .into_any_element()
+            }
+            ResultRowItem::Pattern { rule_idx, pattern_idx } => {
+                let pattern = &result.rules[rule_idx].patterns[pattern_idx];
+                let is_expanded = self.expanded_patterns.contains(&(rule_idx, pattern_idx));
+                let count_text = if pattern.truncated {
+                    format!("{}+", pattern.matches.len())
+                } else {
+                    pattern.matches.len().to_string()
+                };
+                h_flex()
+                    .id(SharedString::from(format!("yara-res-pat-{row_idx}")))
+                    .w_full()
+                    .h(RESULT_ROW_HEIGHT)
+                    .min_w_0()
+                    .pl(px(20.0))
+                    .pr_3()
+                    .bg(bg)
+                    .cursor_pointer()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .hover(|s| s.bg(theme.sidebar_accent.opacity(0.55)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected_row = Some(row_idx);
+                        window.focus(&this.focus_handle, cx);
+                        this.activate_row(ResultRowItem::Pattern { rule_idx, pattern_idx }, false, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Icon::new(if is_expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                                    .size_3p5()
+                                    .flex_shrink_0()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(theme.foreground)
+                                    .truncate()
+                                    .child(pattern.identifier.clone()),
+                            ),
+                    )
+                    .child(div().text_xs().flex_shrink_0().text_color(theme.muted_foreground).child(count_text))
+                    .into_any_element()
+            }
+            ResultRowItem::Match {
+                rule_idx,
+                pattern_idx,
+                match_idx,
+            } => {
+                let span = &result.rules[rule_idx].patterns[pattern_idx].matches[match_idx];
+                let phys_addr = doc.map(|d| d.address_map.offset_to_address(span.offset)).unwrap_or(span.offset);
+                let addr_str = format_yara_address(phys_addr, hex_case);
+                let addr_copy = addr_str.clone();
+                let preview_copy = span.preview.clone();
+                let len = span.len;
+
+                h_flex()
+                    .id(SharedString::from(format!("yara-res-match-{row_idx}")))
+                    .w_full()
+                    .h(RESULT_ROW_HEIGHT)
+                    .min_w_0()
+                    .pl(px(36.0))
+                    .pr_3()
+                    .bg(bg)
+                    .cursor_pointer()
+                    .items_center()
+                    .gap_2()
+                    .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.selected_row = Some(row_idx);
+                        let focus = event.click_count() >= 2;
+                        if !focus {
+                            window.focus(&this.focus_handle, cx);
+                        }
+                        this.activate_row(
+                            ResultRowItem::Match {
+                                rule_idx,
+                                pattern_idx,
+                                match_idx,
+                            },
+                            focus,
+                            cx,
+                        );
+                        cx.notify();
+                    }))
+                    .child(div().text_xs().flex_shrink_0().text_color(theme.link).child(addr_str))
+                    .child(div().text_xs().flex_shrink_0().text_color(theme.muted_foreground).child(format!("({len} B)")))
+                    .child(
+                        div()
+                            .text_xs()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.foreground)
+                            .child(span.preview.clone()),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        let a = addr_copy.clone();
+                        let v = preview_copy.clone();
+                        menu.item(PopupMenuItem::new(t!("panel.yara.copy_address").into_owned()).on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(a.clone()));
+                            window.push_notification(Notification::info(t!("panel.common.copied_address", addr = &a).into_owned()), cx);
+                        }))
+                        .item(PopupMenuItem::new(t!("panel.yara.copy_value").into_owned()).on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(v.clone()));
+                            window.push_notification(Notification::info(t!("panel.yara.copied_value").into_owned()), cx);
+                        }))
+                    })
+                    .into_any_element()
+            }
+        }
     }
 }
 
@@ -1618,7 +1746,7 @@ impl Render for YaraPanel {
                         } else {
                             t!("panel.yara.scan").into_owned()
                         })
-                        .icon(if self.is_scanning { IconName::Close } else { IconName::Yara })
+                        .icon(if self.is_scanning { IconName::Close } else { IconName::Search })
                         .primary()
                         .with_size(Size::Small)
                         .disabled(!self.is_scanning && !can_scan)
@@ -1678,6 +1806,10 @@ impl Render for YaraPanel {
             .on_action(cx.listener(Self::on_action_dismiss))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.on_action_move(false, cx)))
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.on_action_move(true, cx)))
+            .on_action(cx.listener(Self::on_action_move_top))
+            .on_action(cx.listener(Self::on_action_move_bottom))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.on_action_page_move(false, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.on_action_page_move(true, cx)))
             .on_action(cx.listener(Self::on_action_confirm))
             .on_action(cx.listener(Self::on_action_toggle_expand))
             .size_full()

@@ -1,5 +1,6 @@
 use super::model::{
-    CachedYaraState, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed, format_yara_address, step_selection,
+    CachedYaraState, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed, format_yara_address,
+    step_selection, step_selection_by,
 };
 use crate::core::format::HexCase;
 use crate::core::yara::model::{YaraMatchSpan, YaraMetaValue, YaraPatternMatch, YaraRuleMatch};
@@ -15,7 +16,10 @@ fn sample_result() -> YaraScanResult {
                 namespace: "ns".to_string(),
                 source_path: None,
                 tags: vec!["tag1".to_string()],
-                metadata: vec![("desc".to_string(), YaraMetaValue::String("sample".to_string()))],
+                metadata: vec![
+                    ("desc".to_string(), YaraMetaValue::String("sample".to_string())),
+                    ("author".to_string(), YaraMetaValue::String("tester".to_string())),
+                ],
                 patterns: vec![YaraPatternMatch {
                     identifier: "$a".to_string(),
                     matches: vec![
@@ -67,16 +71,17 @@ fn build_visible_result_rows_respects_expand_and_sort() {
         vec![
             ResultRowItem::Rule { rule_idx: 1 },
             ResultRowItem::Rule { rule_idx: 0 },
-            ResultRowItem::Meta { rule_idx: 0 },
+            ResultRowItem::Meta { rule_idx: 0, meta_idx: 0 },
+            ResultRowItem::Meta { rule_idx: 0, meta_idx: 1 },
             ResultRowItem::Pattern { rule_idx: 0, pattern_idx: 0 },
         ]
     );
 
     expanded_patterns.insert((0, 0));
     let full = build_visible_result_rows(&result, "", YaraResultSort::RuleName, &expanded_rules, &expanded_patterns);
-    assert_eq!(full.len(), 6);
+    assert_eq!(full.len(), 7);
     assert_eq!(
-        full[4],
+        full[5],
         ResultRowItem::Match {
             rule_idx: 0,
             pattern_idx: 0,
@@ -84,7 +89,7 @@ fn build_visible_result_rows_respects_expand_and_sort() {
         }
     );
     assert_eq!(
-        full[5],
+        full[6],
         ResultRowItem::Match {
             rule_idx: 0,
             pattern_idx: 0,
@@ -105,6 +110,26 @@ fn formatting_and_navigation_helpers() {
     assert_eq!(step_selection(None, 3, false), Some(2));
     assert_eq!(step_selection(Some(2), 3, true), Some(2));
     assert_eq!(step_selection(Some(0), 3, false), Some(0));
+}
+
+#[test]
+fn step_selection_by_handles_bounds_and_page_steps() {
+    let step = RESULT_PAGE_STEP as isize;
+    assert_eq!(step_selection_by(None, 0, step), None);
+    assert_eq!(step_selection_by(Some(0), 0, -step), None);
+
+    assert_eq!(step_selection_by(None, 25, step), Some(0));
+    assert_eq!(step_selection_by(None, 25, -step), Some(24));
+
+    assert_eq!(step_selection_by(Some(0), 25, step), Some(RESULT_PAGE_STEP));
+    assert_eq!(step_selection_by(Some(20), 25, step), Some(24));
+    assert_eq!(step_selection_by(Some(15), 25, -step), Some(15 - RESULT_PAGE_STEP));
+    assert_eq!(step_selection_by(Some(3), 25, -step), Some(0));
+
+    // Out-of-bounds current index is clamped to the last valid item before stepping.
+    assert_eq!(step_selection_by(Some(10), 5, 0), Some(4));
+    assert_eq!(step_selection_by(Some(10), 5, 1), Some(4));
+    assert_eq!(step_selection_by(Some(10), 5, -1), Some(3));
 }
 
 #[test]
@@ -130,9 +155,9 @@ fn scan_signature_detects_scope_and_content_changes() {
 
 #[test]
 fn yara_state_cache_evicts_oldest_entry() {
-    use gpui_kit::EntityId;
+    use gpui_kit::{EntityId, Point, point, px};
 
-    let make_state = |elapsed_ms: u64| {
+    let make_state = |elapsed_ms: u64, scroll_y: f32| {
         let mut res = sample_result();
         res.elapsed_ms = elapsed_ms;
         CachedYaraState {
@@ -142,18 +167,25 @@ fn yara_state_cache_evicts_oldest_entry() {
             expanded_rules: HashSet::new(),
             expanded_patterns: HashSet::new(),
             selected_row: None,
+            scroll_offset: point(px(0.), px(scroll_y)),
         }
     };
 
     let mut cache = YaraStateCache::new(2);
-    cache.insert(EntityId::from(1u64), make_state(1));
-    cache.insert(EntityId::from(2u64), make_state(2));
+    cache.insert(EntityId::from(1u64), make_state(1, -12.0));
+    cache.insert(EntityId::from(2u64), make_state(2, -48.0));
     assert_eq!(cache.len(), 2);
 
-    cache.insert(EntityId::from(3u64), make_state(3));
+    cache.insert(EntityId::from(3u64), make_state(3, 0.0));
     assert_eq!(cache.len(), 2);
     assert!(cache.take(EntityId::from(1u64)).is_none());
-    assert_eq!(cache.take(EntityId::from(2u64)).and_then(|s| s.result).map(|r| r.elapsed_ms), Some(2));
-    assert_eq!(cache.take(EntityId::from(3u64)).and_then(|s| s.result).map(|r| r.elapsed_ms), Some(3));
+
+    let state2 = cache.take(EntityId::from(2u64)).expect("entry 2 preserved");
+    assert_eq!(state2.result.map(|r| r.elapsed_ms), Some(2));
+    assert_eq!(state2.scroll_offset, point(px(0.), px(-48.0)));
+
+    let state3 = cache.take(EntityId::from(3u64)).expect("entry 3 preserved");
+    assert_eq!(state3.result.map(|r| r.elapsed_ms), Some(3));
+    assert_eq!(state3.scroll_offset, Point::default());
     assert_eq!(cache.len(), 0);
 }

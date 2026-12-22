@@ -1,12 +1,15 @@
 use crate::core::dealloc::discard_in_background;
 use crate::core::format::HexCase;
 use crate::core::yara::{YaraResultSort, YaraScanResult, YaraScanScope, filter_and_sort_rules};
-use gpui_kit::EntityId;
+use gpui_kit::{EntityId, Pixels, Point};
 use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Maximum number of per-editor YARA scan states retained in [`YaraStateCache`].
 pub(super) const MAX_CACHED_STATES: usize = 16;
+
+/// Number of rows stepped by `PageUp`/`PageDown` navigation in the results list.
+pub(super) const RESULT_PAGE_STEP: usize = 10;
 
 /// Document content fingerprint used to detect edits or scope changes that make displayed results stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +27,7 @@ pub(super) struct CachedYaraState {
     pub expanded_rules: HashSet<usize>,
     pub expanded_patterns: HashSet<(usize, usize)>,
     pub selected_row: Option<usize>,
+    pub scroll_offset: Point<Pixels>,
 }
 
 /// Bounded LRU cache of YARA scan results keyed by editor `EntityId`.
@@ -77,7 +81,7 @@ impl YaraStateCache {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ResultRowItem {
     Rule { rule_idx: usize },
-    Meta { rule_idx: usize },
+    Meta { rule_idx: usize, meta_idx: usize },
     Pattern { rule_idx: usize, pattern_idx: usize },
     Match { rule_idx: usize, pattern_idx: usize, match_idx: usize },
 }
@@ -98,8 +102,8 @@ pub(super) fn build_visible_result_rows(
         if !expanded_rules.contains(&rule_idx) {
             continue;
         }
-        if !rule.metadata.is_empty() {
-            rows.push(ResultRowItem::Meta { rule_idx });
+        for meta_idx in 0..rule.metadata.len() {
+            rows.push(ResultRowItem::Meta { rule_idx, meta_idx });
         }
         for (pattern_idx, pattern) in rule.patterns.iter().enumerate() {
             rows.push(ResultRowItem::Pattern { rule_idx, pattern_idx });
@@ -132,15 +136,31 @@ pub(super) fn format_elapsed(ms: u64) -> String {
     }
 }
 
-/// Computes the next row index for keyboard `up`/`down` navigation.
-pub(super) fn step_selection(current: Option<usize>, len: usize, down: bool) -> Option<usize> {
+/// Computes the next row index for keyboard navigation by a signed step delta.
+pub(super) fn step_selection_by(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
     if len == 0 {
         return None;
     }
-    match (current, down) {
-        (None, true) => Some(0),
-        (None, false) => Some(len - 1),
-        (Some(i), true) => Some((i + 1).min(len - 1)),
-        (Some(i), false) => Some(i.saturating_sub(1)),
+    match current {
+        None => {
+            if delta >= 0 {
+                Some(0)
+            } else {
+                Some(len - 1)
+            }
+        }
+        Some(i) => {
+            let clamped = i.min(len - 1);
+            if delta >= 0 {
+                Some(clamped.saturating_add(delta as usize).min(len - 1))
+            } else {
+                Some(clamped.saturating_sub(delta.unsigned_abs()))
+            }
+        }
     }
+}
+
+/// Computes the next row index for keyboard `up`/`down` navigation.
+pub(super) fn step_selection(current: Option<usize>, len: usize, down: bool) -> Option<usize> {
+    step_selection_by(current, len, if down { 1 } else { -1 })
 }
