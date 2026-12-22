@@ -66,16 +66,34 @@ impl CompiledYaraBundle {
     }
 }
 
-fn configure_compiler(options: &YaraCompileOptions) -> Compiler<'static> {
+fn configure_compiler(options: &YaraCompileOptions, include_dirs: &[PathBuf]) -> Compiler<'static> {
     let mut compiler = Compiler::new();
     compiler.relaxed_re_syntax(options.relaxed_re_syntax);
     compiler.enable_includes(options.allow_includes);
+    if options.allow_includes {
+        for dir in include_dirs {
+            compiler.add_include_dir(dir);
+        }
+    }
     if options.inject_file_ext_vars {
         let _ = compiler.define_global("filename", "");
         let _ = compiler.define_global("filepath", "");
         let _ = compiler.define_global("extension", "");
     }
     compiler
+}
+
+fn collect_include_dirs(sources: &[YaraSourceInput]) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs = Vec::new();
+    for src in sources {
+        if let Some(parent) = src.path.parent().filter(|p| !p.as_os_str().is_empty())
+            && seen.insert(parent.to_path_buf())
+        {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    dirs
 }
 
 fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
@@ -113,8 +131,10 @@ pub fn compile_sources(sources: &[YaraSourceInput], options: &YaraCompileOptions
         };
     }
 
+    let include_dirs = if options.allow_includes { collect_include_dirs(sources) } else { Vec::new() };
+
     // Fast path: compile every source in a single compiler invocation.
-    let mut batch = configure_compiler(options);
+    let mut batch = configure_compiler(options, &include_dirs);
     let mut batch_had_error = false;
     for src in sources {
         if is_cancelled(cancel) {
@@ -168,7 +188,16 @@ pub fn compile_sources(sources: &[YaraSourceInput], options: &YaraCompileOptions
                 skipped_file_count,
             };
         }
-        let mut single = configure_compiler(options);
+        let single_include_dirs = if options.allow_includes {
+            src.path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| vec![p.to_path_buf()])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut single = configure_compiler(options, &single_include_dirs);
         single.new_namespace(&src.namespace);
         let code = SourceCode::from(src.content.as_str()).with_origin(src.path.to_string_lossy().into_owned());
         match single.add_source(code) {
@@ -208,7 +237,7 @@ pub fn compile_sources(sources: &[YaraSourceInput], options: &YaraCompileOptions
         };
     }
 
-    let mut final_compiler = configure_compiler(options);
+    let mut final_compiler = configure_compiler(options, &include_dirs);
     let mut compiled_file_count = 0usize;
     for src in valid_sources {
         if is_cancelled(cancel) {

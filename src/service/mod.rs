@@ -6,6 +6,7 @@ pub mod pattern_service;
 pub mod scratch_service;
 pub mod search_service;
 pub mod structure_service;
+pub mod yara_service;
 
 pub use bookmark_service::BookmarkService;
 pub use compression_service::CompressionService;
@@ -15,6 +16,7 @@ pub use pattern_service::{PatternRegistry, PatternService};
 pub use scratch_service::ScratchService;
 pub use search_service::SearchService;
 pub use structure_service::StructureService;
+pub use yara_service::{YaraRegistry, YaraService};
 
 static DEALLOC_RUNTIME: std::sync::OnceLock<tokio::runtime::Handle> = std::sync::OnceLock::new();
 
