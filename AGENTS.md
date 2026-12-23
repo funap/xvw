@@ -1,47 +1,49 @@
-# xvw — Agent Instructions
+# xvw
 
-Canonical repository guidance for `xvw`, a binary-only Rust 2024 GUI hex editor built on `gpui_kit` and Tokio. Direct user requests take precedence over this file.
+Binary-only Rust 2024 GUI hex editor (`gpui_kit`, Tokio).
 
-## Workflow & Verification
+## Workflow
 
-- Preserve unrelated user changes; never run destructive git commands (`git reset`, `git checkout --`, etc.) to discard work.
-- Search first (`rg`) and read targeted line ranges on large files rather than loading them in full.
-- Do not commit or alter build, IDE, or agent metadata (`target/`, `.serena/`, `.vscode/`, `.idea/`, `.gemini/`, `.DS_Store`) or unrelated local fixtures.
-- Iterate with narrow checks (`cargo check --all-targets`, `cargo test <filter>`), then run the full gate before handoff:
+- Preserve unrelated changes; no destructive git commands; never touch gitignored metadata or unrelated fixtures.
+- Minimize tokens: `rg -l`/`rg -n`, targeted line reads, `git diff --stat`, `git log -n N --oneline`, and terse Cargo flags below.
 
 ```text
-cargo fmt --all -- --check   # format with `cargo fmt --all`; rustfmt.toml (max_width = 160) is authoritative
-cargo clippy --all-targets   # maintain zero warnings
-cargo test                   # full deterministic unit suite
+# Iterate narrowly:
+cargo check -q --all-targets --message-format=short
+cargo test -q <filter> --message-format=short
+
+# Full gate before handoff:
+cargo fmt --all
+cargo clippy -q --all-targets --no-deps --message-format=short -- -D warnings
+cargo test -q --message-format=short
 ```
 
-## Commit Messages
+Formatting follows `rustfmt.toml` (`max_width = 160`). Drop `--message-format=short` only when full error spans are needed; use `-- --nocapture` only on a single test.
 
-- Use Conventional Commits in English: `<type>[(<scope>)]: <subject>` (lowercase imperative mood, no trailing period).
-- Types: `feat`, `fix`, `refactor`, `docs`, `chore`, `test`, `perf`, `style`.
-- Scope is optional; prefer `kebab-case` (e.g. `hex-view`, `deps`).
-- Keep commits focused (one concern per commit) with a concise single-line subject; add a body only when non-obvious rationale is needed. Reserve `vX.Y.Z` for release commits.
+## Commits
 
-## Architecture & Layer Boundaries
+English Conventional Commits: `<type>[(kebab-scope)]: <lowercase imperative>` (no period). Types: `feat|fix|refactor|docs|chore|test|perf|style`. One concern/commit; body only for non-obvious rationale; `vX.Y.Z` for releases only.
 
-- **`src/core/` (pure engine)**: Deterministic domain logic (`Buffer`, `Document`, `History`, `Command`, `Editor`, `AddressMap`, format codecs, Kaitai `.ksy` parser). Keep GPUI/UI, Tokio, and filesystem I/O out of `core/` (background drop dispatch is registered from `service/`). Put `gpui_kit::Global` impls outside `core/` (`src/ui/`, `src/app_state.rs`, `src/settings.rs`).
-- **`src/service/` (orchestration & async)**: Async tasks, file I/O, and background parsing/scanning bridging `core/` with `gpui_kit` and Tokio.
-- **`src/ui/` (GPUI presentation)**: `gpui_kit` views, panels, dialogs, pane tree, menus, and `Workspace`. Use `gpui_kit` rather than raw `gpui::` directly (except low-level graphics/font/color types).
-- **Non-blocking UI & GPUI state**: Wire reactive updates with `cx.new` / `cx.observe` / `cx.subscribe` / `cx.notify()`. Offload file I/O, CPU-heavy work, and heavy `Arc` drops (`crate::core::dealloc::discard_in_background`) off the UI thread. Keep layout/formatting helpers pure and unit-testable without a GPUI window.
+## Architecture
 
-## Domain Invariants & Gotchas
+- `src/core/`: Pure deterministic engine — no GPUI, Tokio, fs I/O, or `Global` impls (drop dispatcher wired from `service/`).
+- `src/service/`: Async I/O & background tasks (`gpui_kit` + Tokio).
+- `src/ui/`: GPUI presentation via `gpui_kit` only (no direct `gpui` dep). Put `gpui_kit::Global` impls in `src/ui/mod.rs`, `src/service/`, `src/settings/`, or `src/app_state.rs`.
+- Non-blocking UI: Offload I/O, heavy CPU, and heavy `Arc` drops (`crate::core::dealloc::discard_in_background`) off the UI thread; keep layout/formatting helpers pure.
 
-- **`BufferOffset` vs `PhysicalAddress`**: Sparse formats (Intel HEX, Motorola S-Record) can have gaps and non-zero bases. Index contiguous buffer bytes with `BufferOffset` and map display/source addresses via `Document::address_map`; never conflate them.
-- **Document mutations & layout cache**: Route byte edits through `Command` / `Document::replace_bytes` (preserves undo `History`, `AddressMap`, `CustomLayoutRules`, `BookmarkStore`, `is_read_only()`). Route bookmark/custom-layout edits through `BookmarkSessionMut` / `CustomLayoutSessionMut` (or bump `DocumentMetadata::layout_version` and invalidate `LayoutEngine`).
-- **Line layout interactions**: Custom breaks/joins/empty lines, `AddressMap` segment breaks/gaps, bookmark folds, and inline structure headers/folds all feed `Editor::line_starts`. Preserve their interactions and tests.
-- **Cancellable structure parsing**: `StructureService` + `ParseUpdateMailbox` stream and coalesce incremental `.ksy` updates off the UI thread; preserve progress reporting and cancellation. Supported `.ksy` syntax is documented in `docs/structure-definition-spec.md`.
-- **UTF-8 char boundaries**: Never slice `&str` at arbitrary byte offsets on non-ASCII text, search inputs, or paths without checking char boundaries.
-- **Canonicalized paths**: Services and `Workspace` canonicalize file paths; tests touching the filesystem must account for canonicalization.
+## Domain Invariants
 
-## Testing Policy
+- `BufferOffset` vs `PhysicalAddress`: Sparse formats (Intel HEX, S-Record) have gaps/non-zero bases; index bytes with `BufferOffset`, map addresses via `Document::address_map`.
+- Mutations & layout cache: Edit bytes via `Command` / `Document::replace_bytes` (preserves `History`, `AddressMap`, `CustomLayoutRules`, `BookmarkStore`, `is_read_only()`). Edit bookmarks/custom layouts via `BookmarkSessionMut` / `CustomLayoutSessionMut` (or bump `DocumentMetadata::layout_version` + invalidate `LayoutEngine`).
+- Line layout: Custom breaks/joins/empty lines, `AddressMap` segment breaks/gaps, bookmark folds, and inline structure headers/folds all feed `Editor::line_starts`; preserve interactions.
+- Structure parsing: `StructureService` + `ParseUpdateMailbox` stream/coalesce `.ksy` updates off-thread; preserve progress/cancellation (`docs/structure-definition-spec.md`).
+- UTF-8 & paths: Check char boundaries before slicing `&str`. Services/`Workspace` canonicalize paths; fs tests must account for it.
+- i18n: Keep identical keys/placeholders across `locales/{en,ja,zh-CN,es,fr,pt-BR,it}.yml`.
 
-See `docs/testing.md` for full rules. Key constraints:
+## Testing
 
-- Keep `cargo test` deterministic, fast, and headless inside the binary target; never add wall-clock timing assertions.
-- Put unit tests inline (`#[cfg(test)] mod tests`) or in sibling files (`#[cfg(test)] mod ...;`) decoupled from GPUI runtime. Do not add `src/lib.rs` or `tests/*.rs` solely for testing.
-- Load fixtures from `testdata/` via `include_str!`/`include_bytes!`; never hardcode local paths or silently skip missing fixtures.
+See `docs/testing.md`:
+
+- Deterministic, fast, headless tests in the bin target; no wall-clock assertions.
+- Unit tests go inline or in sibling `#[cfg(test)]` files (no GPUI runtime); do not add `src/lib.rs` or `tests/*.rs` just for testing.
+- Load `testdata/` via `include_str!`/`include_bytes!` (no hardcoded paths or silent skips).
