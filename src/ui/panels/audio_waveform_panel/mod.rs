@@ -1115,6 +1115,7 @@ impl AudioWaveformPanel {
                         SafetyReason::ModerateClipping => t!("panel.audio.reason.moderate_clipping").into_owned(),
                         SafetyReason::HighDcOffset => t!("panel.audio.reason.high_dc").into_owned(),
                         SafetyReason::LowCorrelationNoise => t!("panel.audio.reason.low_corr").into_owned(),
+                        SafetyReason::ImpossibleZeroCrossing => t!("panel.audio.reason.impossible_zc").into_owned(),
                     };
                     h_flex()
                         .gap_2p5()

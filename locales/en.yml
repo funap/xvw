@@ -1397,6 +1397,7 @@ panel:
       moderate_clipping: "Moderate clipping"
       high_dc: "High DC offset"
       low_corr: "Low correlation"
+      impossible_zc: "Impossible zero-crossing"
   visual_map:
     header: "2D VISUAL MAP"
     tab_title: "Visual Map"

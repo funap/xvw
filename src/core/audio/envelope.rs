@@ -194,7 +194,7 @@ pub fn build_analysis_cancellable(data: &[u8], config: &AudioDecodeConfig, targe
         .map(|_| Vec::with_capacity(estimated_frames.div_ceil(frames_per_bucket).min(target + 16)))
         .collect();
 
-    let mut safety_acc = SafetyWindowAccumulator::new(ch, 0);
+    let mut safety_acc = SafetyWindowAccumulator::new(ch, cfg.sample_rate, 0);
     let mut safety_windows: Vec<SafetyWindow> = Vec::with_capacity(estimated_frames.div_ceil(window_frames));
 
     let mut decoder = StreamingDecoder::new(active, &cfg);

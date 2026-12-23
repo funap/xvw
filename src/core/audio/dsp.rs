@@ -300,6 +300,7 @@ mod tests {
             dc_offset: 0.0,
             lag1_corr: 0.9,
             clip_ratio: 0.0,
+            impossible_zc_ratio: 0.0,
         };
         let safety = Arc::new(AudioSafetyMap::from_windows(total.max(1), total, vec![win], &cfg));
         PlaybackSource {

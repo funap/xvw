@@ -1397,6 +1397,7 @@ panel:
       moderate_clipping: "轻度削波"
       high_dc: "高直流偏移"
       low_corr: "低相关性噪声"
+      impossible_zc: "异常过零间隔"
   visual_map:
     header: "2D 可视化图"
     tab_title: "可视化图"

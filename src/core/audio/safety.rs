@@ -26,6 +26,7 @@ pub enum SafetyReason {
     ModerateClipping,
     HighDcOffset,
     LowCorrelationNoise,
+    ImpossibleZeroCrossing,
 }
 
 impl SafetyReason {
@@ -42,6 +43,7 @@ impl SafetyReason {
             Self::ModerateClipping => "moderate_clipping",
             Self::HighDcOffset => "high_dc",
             Self::LowCorrelationNoise => "low_corr",
+            Self::ImpossibleZeroCrossing => "impossible_zc",
         }
     }
 }
@@ -58,6 +60,7 @@ pub struct SafetyWindow {
     pub dc_offset: f32,
     pub lag1_corr: f32,
     pub clip_ratio: f32,
+    pub impossible_zc_ratio: f32,
 }
 
 /// Contiguous frame/byte span considered safe to audition.
@@ -199,11 +202,23 @@ impl AudioSafetyMap {
     }
 }
 
-/// Streaming accumulator for computing a [`SafetyWindow`] across interleaved channel frames.
-pub struct SafetyWindowAccumulator {
-    channels: usize,
-    start_frame: usize,
-    frame_count: usize,
+/// Amplitude deadband (~-46 dBFS) for zero-crossing hysteresis so quantization dither near zero
+/// does not register as rapid sign flips.
+const ZC_HYSTERESIS: f64 = 0.005;
+
+#[derive(Clone, Copy, Debug)]
+struct ChannelMetrics {
+    level: SafetyLevel,
+    reason: SafetyReason,
+    rms: f32,
+    peak: f32,
+    dc_offset: f32,
+    lag1_corr: f32,
+    clip_ratio: f32,
+    impossible_zc_ratio: f32,
+}
+
+struct ChannelSafetyAccumulator {
     sample_count: usize,
     has_non_finite: bool,
     peak: f64,
@@ -212,7 +227,7 @@ pub struct SafetyWindowAccumulator {
     min_val: f64,
     max_val: f64,
     clip_count: usize,
-    prev_sample: [Option<f64>; 2],
+    prev_sample: Option<f64>,
     pair_count: usize,
     diff_sq_sum: f64,
     lag1_xy_sum: f64,
@@ -220,14 +235,17 @@ pub struct SafetyWindowAccumulator {
     lag1_y_sum: f64,
     lag1_x2_sum: f64,
     lag1_y2_sum: f64,
+    // Zero-crossing tracking with hysteresis.
+    last_zc_sign: i8,
+    last_zc_frame: Option<usize>,
+    zc_interval_count: usize,
+    zc_interval_sum: usize,
+    impossible_zc_count: usize,
 }
 
-impl SafetyWindowAccumulator {
-    pub fn new(channels: usize, start_frame: usize) -> Self {
+impl Default for ChannelSafetyAccumulator {
+    fn default() -> Self {
         Self {
-            channels: channels.clamp(1, 2),
-            start_frame,
-            frame_count: 0,
             sample_count: 0,
             has_non_finite: false,
             peak: 0.0,
@@ -236,7 +254,7 @@ impl SafetyWindowAccumulator {
             min_val: f64::INFINITY,
             max_val: f64::NEG_INFINITY,
             clip_count: 0,
-            prev_sample: [None; 2],
+            prev_sample: None,
             pair_count: 0,
             diff_sq_sum: 0.0,
             lag1_xy_sum: 0.0,
@@ -244,55 +262,77 @@ impl SafetyWindowAccumulator {
             lag1_y_sum: 0.0,
             lag1_x2_sum: 0.0,
             lag1_y2_sum: 0.0,
+            last_zc_sign: 0,
+            last_zc_frame: None,
+            zc_interval_count: 0,
+            zc_interval_sum: 0,
+            impossible_zc_count: 0,
+        }
+    }
+}
+
+impl ChannelSafetyAccumulator {
+    fn push(&mut self, raw: f32, frame_idx: usize, impossible_max_interval: usize) {
+        self.sample_count += 1;
+        if !raw.is_finite() {
+            self.has_non_finite = true;
+            self.prev_sample = None;
+            self.last_zc_sign = 0;
+            self.last_zc_frame = None;
+            return;
+        }
+        let v = raw as f64;
+        let abs_v = v.abs();
+        if abs_v > self.peak {
+            self.peak = abs_v;
+        }
+        if v < self.min_val {
+            self.min_val = v;
+        }
+        if v > self.max_val {
+            self.max_val = v;
+        }
+        self.sum += v;
+        self.sum_sq += v * v;
+        if abs_v >= 0.995 {
+            self.clip_count += 1;
+        }
+        if let Some(prev) = self.prev_sample {
+            let d = v - prev;
+            self.diff_sq_sum += d * d;
+            self.lag1_xy_sum += prev * v;
+            self.lag1_x_sum += prev;
+            self.lag1_y_sum += v;
+            self.lag1_x2_sum += prev * prev;
+            self.lag1_y2_sum += v * v;
+            self.pair_count += 1;
+        }
+        self.prev_sample = Some(v);
+
+        let sign: i8 = if v > ZC_HYSTERESIS {
+            1
+        } else if v < -ZC_HYSTERESIS {
+            -1
+        } else {
+            0
+        };
+        if sign != 0 {
+            if self.last_zc_sign != 0 && sign != self.last_zc_sign {
+                if let Some(prev_f) = self.last_zc_frame {
+                    let interval = frame_idx.saturating_sub(prev_f);
+                    self.zc_interval_count += 1;
+                    self.zc_interval_sum += interval;
+                    if interval <= impossible_max_interval {
+                        self.impossible_zc_count += 1;
+                    }
+                }
+                self.last_zc_frame = Some(frame_idx);
+            }
+            self.last_zc_sign = sign;
         }
     }
 
-    pub fn push_frame(&mut self, frame: &[f32]) {
-        self.frame_count += 1;
-        for (c, &raw) in frame.iter().enumerate().take(self.channels) {
-            self.sample_count += 1;
-            if !raw.is_finite() {
-                self.has_non_finite = true;
-                self.prev_sample[c] = None;
-                continue;
-            }
-            let v = raw as f64;
-            let abs_v = v.abs();
-            if abs_v > self.peak {
-                self.peak = abs_v;
-            }
-            if v < self.min_val {
-                self.min_val = v;
-            }
-            if v > self.max_val {
-                self.max_val = v;
-            }
-            self.sum += v;
-            self.sum_sq += v * v;
-            if abs_v >= 0.995 {
-                self.clip_count += 1;
-            }
-            if let Some(prev) = self.prev_sample[c] {
-                let d = v - prev;
-                self.diff_sq_sum += d * d;
-                self.lag1_xy_sum += prev * v;
-                self.lag1_x_sum += prev;
-                self.lag1_y_sum += v;
-                self.lag1_x2_sum += prev * prev;
-                self.lag1_y2_sum += v * v;
-                self.pair_count += 1;
-            }
-            self.prev_sample[c] = Some(v);
-        }
-    }
-
-    pub fn frame_count(&self) -> usize {
-        self.frame_count
-    }
-
-    pub fn finish(&mut self, next_start_frame: usize) -> SafetyWindow {
-        let start_frame = self.start_frame;
-        let end_frame = start_frame + self.frame_count;
+    fn finish(&self, impossible_max_interval: usize) -> ChannelMetrics {
         let n = self.sample_count.max(1) as f64;
         let dc_offset = (self.sum / n) as f32;
         let rms = (self.sum_sq / n).sqrt() as f32;
@@ -317,14 +357,33 @@ impl SafetyWindowAccumulator {
             (1.0, 0.0)
         };
 
-        let (level, reason) = classify_metrics(self.has_non_finite, rms, peak, p2p, dc_offset, lag1_corr, diff_rms, clip_ratio);
+        let impossible_zc_ratio = if self.zc_interval_count > 0 {
+            self.impossible_zc_count as f32 / self.zc_interval_count as f32
+        } else {
+            0.0
+        };
+        let mean_zc_interval = if self.zc_interval_count > 0 {
+            self.zc_interval_sum as f32 / self.zc_interval_count as f32
+        } else {
+            f32::INFINITY
+        };
 
-        // Reset for next window reuse
-        *self = Self::new(self.channels, next_start_frame);
+        let (level, reason) = classify_channel(
+            self.has_non_finite,
+            rms,
+            peak,
+            p2p,
+            dc_offset,
+            lag1_corr,
+            diff_rms,
+            clip_ratio,
+            self.zc_interval_count,
+            impossible_zc_ratio,
+            mean_zc_interval,
+            impossible_max_interval,
+        );
 
-        SafetyWindow {
-            start_frame,
-            end_frame,
+        ChannelMetrics {
             level,
             reason,
             rms,
@@ -332,12 +391,118 @@ impl SafetyWindowAccumulator {
             dc_offset,
             lag1_corr,
             clip_ratio,
+            impossible_zc_ratio,
+        }
+    }
+}
+
+/// Streaming accumulator for computing a [`SafetyWindow`] independently per channel.
+pub struct SafetyWindowAccumulator {
+    channels: usize,
+    sample_rate: u32,
+    start_frame: usize,
+    frame_count: usize,
+    impossible_max_interval: usize,
+    per_channel: [ChannelSafetyAccumulator; 2],
+}
+
+impl SafetyWindowAccumulator {
+    pub fn new(channels: usize, sample_rate: u32, start_frame: usize) -> Self {
+        let sr = sample_rate.max(1);
+        // Interval <= sample_rate / 40_000 (min 1) corresponds to >= max(20 kHz, Nyquist).
+        let impossible_max_interval = (sr as usize / 40_000).max(1);
+        Self {
+            channels: channels.clamp(1, 2),
+            sample_rate: sr,
+            start_frame,
+            frame_count: 0,
+            impossible_max_interval,
+            per_channel: [ChannelSafetyAccumulator::default(), ChannelSafetyAccumulator::default()],
+        }
+    }
+
+    pub fn push_frame(&mut self, frame: &[f32]) {
+        let frame_idx = self.frame_count;
+        self.frame_count += 1;
+        let max_interval = self.impossible_max_interval;
+        for (c, &raw) in frame.iter().enumerate().take(self.channels) {
+            self.per_channel[c].push(raw, frame_idx, max_interval);
+        }
+    }
+
+    pub fn frame_count(&self) -> usize {
+        self.frame_count
+    }
+
+    pub fn finish(&mut self, next_start_frame: usize) -> SafetyWindow {
+        let start_frame = self.start_frame;
+        let end_frame = start_frame + self.frame_count;
+        let max_interval = self.impossible_max_interval;
+
+        let mut best_level = SafetyLevel::Safe;
+        let mut best_reason = SafetyReason::Silent;
+        let mut max_rms = 0.0f32;
+        let mut max_peak = 0.0f32;
+        let mut worst_dc = 0.0f32;
+        let mut min_corr: Option<f32> = None;
+        let mut fallback_corr = 1.0f32;
+        let mut max_clip_ratio = 0.0f32;
+        let mut max_impossible_zc_ratio = 0.0f32;
+
+        for (c, ch_acc) in self.per_channel.iter().enumerate().take(self.channels) {
+            let m = ch_acc.finish(max_interval);
+            if c == 0 {
+                best_level = m.level;
+                best_reason = m.reason;
+                fallback_corr = m.lag1_corr;
+            } else if m.level > best_level
+                || (m.level == SafetyLevel::Safe && best_level == SafetyLevel::Safe && best_reason == SafetyReason::Silent && m.reason != SafetyReason::Silent)
+            {
+                best_level = m.level;
+                best_reason = m.reason;
+            }
+            if m.rms > max_rms {
+                max_rms = m.rms;
+            }
+            if m.peak > max_peak {
+                max_peak = m.peak;
+            }
+            if m.dc_offset.abs() > worst_dc.abs() {
+                worst_dc = m.dc_offset;
+            }
+            if m.reason != SafetyReason::Silent {
+                min_corr = Some(min_corr.map_or(m.lag1_corr, |prev| prev.min(m.lag1_corr)));
+            }
+            if m.clip_ratio > max_clip_ratio {
+                max_clip_ratio = m.clip_ratio;
+            }
+            if m.impossible_zc_ratio > max_impossible_zc_ratio {
+                max_impossible_zc_ratio = m.impossible_zc_ratio;
+            }
+        }
+
+        let lag1_corr = min_corr.unwrap_or(fallback_corr);
+
+        // Reset for next window reuse
+        *self = Self::new(self.channels, self.sample_rate, next_start_frame);
+
+        SafetyWindow {
+            start_frame,
+            end_frame,
+            level: best_level,
+            reason: best_reason,
+            rms: max_rms,
+            peak: max_peak,
+            dc_offset: worst_dc,
+            lag1_corr,
+            clip_ratio: max_clip_ratio,
+            impossible_zc_ratio: max_impossible_zc_ratio,
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn classify_metrics(
+fn classify_channel(
     has_non_finite: bool,
     rms: f32,
     peak: f32,
@@ -346,6 +511,10 @@ fn classify_metrics(
     lag1_corr: f32,
     diff_rms: f32,
     clip_ratio: f32,
+    zc_interval_count: usize,
+    impossible_zc_ratio: f32,
+    mean_zc_interval: f32,
+    impossible_max_interval: usize,
 ) -> (SafetyLevel, SafetyReason) {
     if has_non_finite {
         return (SafetyLevel::Unsafe, SafetyReason::NonFiniteFloat);
@@ -360,6 +529,14 @@ fn classify_metrics(
     if peak_to_peak < 0.02 && dc_offset.abs() > 0.5 {
         return (SafetyLevel::Caution, SafetyReason::HighDcOffset);
     }
+    let has_audible_energy = rms >= 0.03 || peak >= 0.06;
+    if has_audible_energy && zc_interval_count >= 4 {
+        let near_nyquist = mean_zc_interval < (impossible_max_interval as f32 * 1.25) && impossible_zc_ratio >= 0.35;
+        let harsh_rapid_flips = impossible_zc_ratio >= 0.30 && lag1_corr < 0.15 && rms >= 0.08;
+        if impossible_zc_ratio >= 0.55 || near_nyquist || harsh_rapid_flips {
+            return (SafetyLevel::Unsafe, SafetyReason::ImpossibleZeroCrossing);
+        }
+    }
     let step_ratio = if rms > 1e-5 { diff_rms / rms } else { 0.0 };
     if (rms > 0.25 && lag1_corr < 0.15) || (step_ratio > 1.35 && rms > 0.22) {
         return (SafetyLevel::Unsafe, SafetyReason::HarshNoiseOrMisaligned);
@@ -372,6 +549,9 @@ fn classify_metrics(
     }
     if dc_offset.abs() > 0.30 {
         return (SafetyLevel::Caution, SafetyReason::HighDcOffset);
+    }
+    if has_audible_energy && zc_interval_count >= 4 && impossible_zc_ratio >= 0.25 && lag1_corr < 0.35 {
+        return (SafetyLevel::Caution, SafetyReason::ImpossibleZeroCrossing);
     }
     if rms > 0.15 && lag1_corr < 0.25 {
         return (SafetyLevel::Caution, SafetyReason::LowCorrelationNoise);

@@ -350,6 +350,7 @@ fn config_helpers_and_safety_span_navigation() {
             dc_offset: 0.0,
             lag1_corr: 1.0,
             clip_ratio: 0.0,
+            impossible_zc_ratio: 0.0,
         },
         SafetyWindow {
             start_frame: 512,
@@ -361,6 +362,7 @@ fn config_helpers_and_safety_span_navigation() {
             dc_offset: 0.0,
             lag1_corr: 0.0,
             clip_ratio: 0.0,
+            impossible_zc_ratio: 0.0,
         },
         SafetyWindow {
             start_frame: 1024,
@@ -372,6 +374,7 @@ fn config_helpers_and_safety_span_navigation() {
             dc_offset: 0.0,
             lag1_corr: 0.95,
             clip_ratio: 0.0,
+            impossible_zc_ratio: 0.0,
         },
     ];
     let map = AudioSafetyMap::from_windows(512, 1536, windows, &cfg);
@@ -382,6 +385,7 @@ fn config_helpers_and_safety_span_navigation() {
     assert_eq!(map.level_at_frame(700), SafetyLevel::Unsafe);
     assert_eq!(map.window_at_frame(1200).unwrap().reason, SafetyReason::Clean);
     assert_eq!(SafetyReason::NonFiniteFloat.i18n_key(), "non_finite");
+    assert_eq!(SafetyReason::ImpossibleZeroCrossing.i18n_key(), "impossible_zc");
     assert_eq!(AudioContainer::Wav.label(), "WAV");
     assert_eq!(SampleFormat::ALL.len(), 20);
     assert!(!SampleFormat::S16Le.is_adpcm());
@@ -467,4 +471,129 @@ fn decode_ms_oki_and_psx_adpcm_and_detect_ms_wav_tag() {
     assert_eq!(psx_out[1], 0.0);
     assert_eq!(psx_cfg.estimate_total_frames(16), 28);
     assert_eq!(psx_cfg.frame_to_byte_offset(28), 16);
+}
+
+fn eval_mono_window(sample_rate: u32, samples: impl IntoIterator<Item = f32>) -> SafetyWindow {
+    let mut acc = safety::SafetyWindowAccumulator::new(1, sample_rate, 0);
+    for s in samples {
+        acc.push_frame(&[s]);
+    }
+    acc.finish(acc.frame_count())
+}
+
+fn eval_stereo_window(sample_rate: u32, frames: impl IntoIterator<Item = [f32; 2]>) -> SafetyWindow {
+    let mut acc = safety::SafetyWindowAccumulator::new(2, sample_rate, 0);
+    for f in frames {
+        acc.push_frame(&f);
+    }
+    acc.finish(acc.frame_count())
+}
+
+fn sine_sample(freq_hz: f32, sample_rate: u32, frame: usize, amp: f32, phase: f32) -> f32 {
+    (2.0 * PI * freq_hz * frame as f32 / sample_rate as f32 + phase).sin() * amp
+}
+
+#[test]
+fn safety_evaluates_stereo_channels_independently() {
+    let sr = 44_100;
+    let frames = 1024;
+
+    // 1. Clean L + clean R -> Safe(Clean)
+    let both_clean = eval_stereo_window(
+        sr,
+        (0..frames).map(|i| [sine_sample(440.0, sr, i, 0.3, 0.0), sine_sample(880.0, sr, i, 0.3, 0.0)]),
+    );
+    assert_eq!(both_clean.level, SafetyLevel::Safe);
+    assert_eq!(both_clean.reason, SafetyReason::Clean);
+
+    // 2. Clean L + silent R -> Safe(Clean) and merged SafeSpan has_signal == true
+    let one_silent = eval_stereo_window(sr, (0..frames).map(|i| [sine_sample(440.0, sr, i, 0.3, 0.0), 0.0]));
+    assert_eq!(one_silent.level, SafetyLevel::Safe);
+    assert_eq!(one_silent.reason, SafetyReason::Clean);
+    let cfg = AudioDecodeConfig {
+        channels: ChannelLayout::StereoInterleaved,
+        sample_rate: sr,
+        ..Default::default()
+    };
+    let map = AudioSafetyMap::from_windows(frames, frames, vec![one_silent], &cfg);
+    assert_eq!(map.safe_spans.len(), 1);
+    assert!(map.safe_spans[0].has_signal);
+
+    // 3. Clean L + white noise R -> Unsafe (no L/R dilution)
+    let mut rng = 0x1234_5678_9ABC_DEF0u64;
+    let one_noise = eval_stereo_window(
+        sr,
+        (0..frames).map(|i| {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let noise = ((rng >> 40) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0;
+            [sine_sample(440.0, sr, i, 0.2, 0.0), noise * 0.7]
+        }),
+    );
+    assert_eq!(one_noise.level, SafetyLevel::Unsafe);
+
+    // 4. Opposite DC (+0.7 L / -0.7 R) -> Caution(HighDcOffset) (no DC cancellation)
+    let opposite_dc = eval_stereo_window(sr, (0..frames).map(|_| [0.7, -0.7]));
+    assert_eq!(opposite_dc.level, SafetyLevel::Caution);
+    assert_eq!(opposite_dc.reason, SafetyReason::HighDcOffset);
+    assert!(opposite_dc.dc_offset.abs() > 0.69);
+
+    // 5. Clean L + Nyquist alternation R -> Unsafe(ImpossibleZeroCrossing)
+    let one_nyquist = eval_stereo_window(
+        sr,
+        (0..frames).map(|i| [sine_sample(440.0, sr, i, 0.3, 0.0), if i % 2 == 0 { 0.15 } else { -0.15 }]),
+    );
+    assert_eq!(one_nyquist.level, SafetyLevel::Unsafe);
+    assert_eq!(one_nyquist.reason, SafetyReason::ImpossibleZeroCrossing);
+}
+
+#[test]
+fn safety_detects_impossible_zero_crossing_intervals_per_sample_rate() {
+    let frames = 1024;
+
+    // 44.1 kHz Nyquist alternation (+0.15, -0.15) -> Unsafe(ImpossibleZeroCrossing)
+    let w_44k_nyq = eval_mono_window(44_100, (0..frames).map(|i| if i % 2 == 0 { 0.15 } else { -0.15 }));
+    assert_eq!(w_44k_nyq.level, SafetyLevel::Unsafe);
+    assert_eq!(w_44k_nyq.reason, SafetyReason::ImpossibleZeroCrossing);
+    assert!(w_44k_nyq.impossible_zc_ratio > 0.99);
+
+    // 96 kHz 24 kHz ultrasonic tone (Δn = 2 <= 96000 / 40000) -> Unsafe(ImpossibleZeroCrossing)
+    let w_96k_ultra = eval_mono_window(96_000, (0..frames).map(|i| sine_sample(24_000.0, 96_000, i, 0.25, 0.3)));
+    assert_eq!(w_96k_ultra.level, SafetyLevel::Unsafe);
+    assert_eq!(w_96k_ultra.reason, SafetyReason::ImpossibleZeroCrossing);
+
+    // 96 kHz 10 kHz audible sine -> Safe(Clean)
+    let w_96k_10k = eval_mono_window(96_000, (0..frames).map(|i| sine_sample(10_000.0, 96_000, i, 0.25, 0.0)));
+    assert_eq!(w_96k_10k.level, SafetyLevel::Safe);
+    assert_eq!(w_96k_10k.reason, SafetyReason::Clean);
+
+    // 8 kHz 4 kHz Nyquist alternation (Δn = 1) -> Unsafe(ImpossibleZeroCrossing)
+    let w_8k_nyq = eval_mono_window(8_000, (0..frames).map(|i| if i % 2 == 0 { 0.15 } else { -0.15 }));
+    assert_eq!(w_8k_nyq.level, SafetyLevel::Unsafe);
+    assert_eq!(w_8k_nyq.reason, SafetyReason::ImpossibleZeroCrossing);
+
+    // 8 kHz 2 kHz audible sine -> Safe(Clean)
+    let w_8k_2k = eval_mono_window(8_000, (0..frames).map(|i| sine_sample(2_000.0, 8_000, i, 0.2, 0.3)));
+    assert_eq!(w_8k_2k.level, SafetyLevel::Safe);
+    assert_eq!(w_8k_2k.reason, SafetyReason::Clean);
+
+    // 44.1 kHz 8 kHz and 12 kHz audible sines -> Safe(Clean)
+    let w_44k_8k = eval_mono_window(44_100, (0..frames).map(|i| sine_sample(8_000.0, 44_100, i, 0.2, 0.0)));
+    assert_eq!(w_44k_8k.level, SafetyLevel::Safe);
+    assert_eq!(w_44k_8k.reason, SafetyReason::Clean);
+
+    let w_44k_12k = eval_mono_window(44_100, (0..frames).map(|i| sine_sample(12_000.0, 44_100, i, 0.2, 0.0)));
+    assert_eq!(w_44k_12k.level, SafetyLevel::Safe);
+    assert_eq!(w_44k_12k.reason, SafetyReason::Clean);
+
+    // Low-level quantization dither (±0.0005, p2p = 0.001 < 0.002) -> Safe(Silent)
+    let w_dither = eval_mono_window(44_100, (0..frames).map(|i| if i % 2 == 0 { 0.0005 } else { -0.0005 }));
+    assert_eq!(w_dither.level, SafetyLevel::Safe);
+    assert_eq!(w_dither.reason, SafetyReason::Silent);
+    assert_eq!(w_dither.impossible_zc_ratio, 0.0);
+
+    // Sub-hysteresis alternation (±0.003 < ZC_HYSTERESIS 0.005) -> Safe(Clean), zero crossings ignored
+    let w_sub_hyst = eval_mono_window(44_100, (0..frames).map(|i| if i % 2 == 0 { 0.003 } else { -0.003 }));
+    assert_eq!(w_sub_hyst.level, SafetyLevel::Safe);
+    assert_eq!(w_sub_hyst.reason, SafetyReason::Clean);
+    assert_eq!(w_sub_hyst.impossible_zc_ratio, 0.0);
 }

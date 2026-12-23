@@ -1397,6 +1397,7 @@ panel:
       moderate_clipping: "Écrêtage modéré"
       high_dc: "Décalage DC élevé"
       low_corr: "Faible corrélation"
+      impossible_zc: "Passages par zéro anormaux"
   visual_map:
     header: "CARTE VISUELLE 2D"
     tab_title: "Carte visuelle"

@@ -1397,6 +1397,7 @@ panel:
       moderate_clipping: "軽度のクリッピング"
       high_dc: "大きなDCオフセット"
       low_corr: "相関が低いノイズ"
+      impossible_zc: "異常なゼロクロス間隔"
   visual_map:
     header: "2D ビジュアルマップ"
     tab_title: "ビジュアルマップ"
