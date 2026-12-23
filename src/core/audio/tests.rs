@@ -597,3 +597,33 @@ fn safety_detects_impossible_zero_crossing_intervals_per_sample_rate() {
     assert_eq!(w_sub_hyst.reason, SafetyReason::Clean);
     assert_eq!(w_sub_hyst.impossible_zc_ratio, 0.0);
 }
+
+#[test]
+fn sample_format_groups_cover_all_base_formats_without_duplicates() {
+    let mut grouped = Vec::new();
+    grouped.extend_from_slice(SampleFormat::LINEAR_PCM_BASE);
+    grouped.extend_from_slice(SampleFormat::G711_FORMATS);
+    grouped.extend_from_slice(SampleFormat::ADPCM_FORMATS);
+
+    // No duplicates and every entry is already normalized to base_format()
+    let unique: std::collections::HashSet<SampleFormat> = grouped.iter().copied().collect();
+    assert_eq!(unique.len(), grouped.len());
+    for &fmt in &grouped {
+        assert_eq!(fmt.base_format(), fmt);
+        assert_eq!(fmt.with_endian(false), fmt);
+        if fmt.is_endian_sensitive() {
+            let be = fmt.with_endian(true);
+            assert!(be.is_big_endian());
+            assert_eq!(be.base_format(), fmt);
+            assert_eq!(be.base_label(), fmt.base_label());
+            assert_eq!(be.with_endian(false), fmt);
+            assert!(!fmt.base_label().contains("LE") && !fmt.base_label().contains("BE"));
+        } else {
+            assert_eq!(fmt.base_label(), fmt.short_label());
+        }
+    }
+
+    // Covers every base_format() present in SampleFormat::ALL
+    let all_bases: std::collections::HashSet<SampleFormat> = SampleFormat::ALL.iter().map(|f| f.base_format()).collect();
+    assert_eq!(unique, all_bases);
+}

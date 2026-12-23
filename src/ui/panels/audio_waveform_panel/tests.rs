@@ -43,3 +43,20 @@ fn cache_key_changes_with_zoom_and_config() {
     assert_ne!(k1, k3);
     assert_eq!(AudioWaveformPanelEvent::RequestClose, AudioWaveformPanelEvent::RequestClose);
 }
+
+#[test]
+fn panel_keybindings_parse_cleanly() {
+    use super::{Dismiss, NextSafeSpan, PrevSafeSpan, TogglePlayback, ZoomFit, ZoomIn, ZoomOut};
+    use gpui_kit::KeyBinding;
+
+    let bindings = [
+        KeyBinding::new("escape", Dismiss, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("space", TogglePlayback, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("[", PrevSafeSpan, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("]", NextSafeSpan, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("0", ZoomFit, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("=", ZoomIn, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("-", ZoomOut, Some("AudioWaveformPanel && !Input")),
+    ];
+    assert_eq!(bindings.len(), 7);
+}

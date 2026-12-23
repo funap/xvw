@@ -67,6 +67,7 @@ pub enum SampleFormat {
 
 impl SampleFormat {
     /// All formats shown in UI selectors in display order.
+    #[cfg(test)]
     pub const ALL: &'static [SampleFormat] = &[
         Self::U8,
         Self::S8,
@@ -89,6 +90,39 @@ impl SampleFormat {
         Self::OkiAdpcm,
         Self::PsxSpuAdpcm,
     ];
+
+    /// Linear PCM base formats (endian-normalized to LE for grouped UI menus).
+    pub const LINEAR_PCM_BASE: &'static [SampleFormat] = &[Self::U8, Self::S8, Self::S16Le, Self::U16Le, Self::S24Le, Self::S32Le, Self::F32Le];
+    /// G.711 logarithmic PCM formats.
+    pub const G711_FORMATS: &'static [SampleFormat] = &[Self::MuLaw, Self::ALaw];
+    /// Stateful ADPCM formats.
+    pub const ADPCM_FORMATS: &'static [SampleFormat] = &[
+        Self::ImaAdpcmRawLsn,
+        Self::ImaAdpcmRawMsn,
+        Self::ImaAdpcmWavBlock,
+        Self::MsAdpcmWavBlock,
+        Self::OkiAdpcm,
+        Self::PsxSpuAdpcm,
+    ];
+
+    /// Normalizes endian-sensitive formats to their little-endian representative.
+    pub const fn base_format(self) -> Self {
+        self.with_endian(false)
+    }
+
+    /// Compact endian-independent label for grouped UI menus and toolbar chips.
+    pub const fn base_label(self) -> &'static str {
+        match self {
+            Self::U8 => "U8",
+            Self::S8 => "S8",
+            Self::S16Le | Self::S16Be => "S16",
+            Self::U16Le | Self::U16Be => "U16",
+            Self::S24Le | Self::S24Be => "S24",
+            Self::S32Le | Self::S32Be => "S32",
+            Self::F32Le | Self::F32Be => "F32",
+            _ => self.short_label(),
+        }
+    }
 
     /// Compact ASCII label suitable for toolbars and dropdowns.
     pub const fn short_label(self) -> &'static str {

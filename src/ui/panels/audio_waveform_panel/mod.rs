@@ -37,12 +37,20 @@ const MIN_FRAMES_PER_PIXEL: f64 = 1.0 / 32.0;
 const MAX_PLAYBACK_DURATION_SECS: usize = 5 * 60;
 const PLAYBACK_POLL_INTERVAL_MS: u64 = 33;
 
-actions!(audio_waveform_panel, [Dismiss, TogglePlayback]);
+actions!(
+    audio_waveform_panel,
+    [Dismiss, TogglePlayback, PrevSafeSpan, NextSafeSpan, ZoomFit, ZoomIn, ZoomOut]
+);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some("AudioWaveformPanel && !Input")),
         KeyBinding::new("space", TogglePlayback, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("[", PrevSafeSpan, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("]", NextSafeSpan, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("0", ZoomFit, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("=", ZoomIn, Some("AudioWaveformPanel && !Input")),
+        KeyBinding::new("-", ZoomOut, Some("AudioWaveformPanel && !Input")),
     ]);
 }
 
@@ -448,6 +456,16 @@ impl AudioWaveformPanel {
         self.schedule_analysis(false, cx);
     }
 
+    pub(crate) fn reset_offset_adjust(&mut self, cx: &mut Context<Self>) {
+        if self.offset_adjust == 0 {
+            return;
+        }
+        self.offset_adjust = 0;
+        self.config.start_offset = self.base_scope_start;
+        self.config.byte_len = self.base_scope_len;
+        self.schedule_analysis(false, cx);
+    }
+
     pub(crate) fn apply_detected_header(&mut self, cx: &mut Context<Self>) {
         let Some(header) = self.analysis.as_ref().and_then(|a| a.detected_header) else {
             return;
@@ -639,10 +657,16 @@ impl AudioWaveformPanel {
         }
 
         if let Some(frame) = frame_from_x(x_rel, self.view_start_frame, self.frames_per_pixel, analysis.total_frames) {
+            let total_frames = analysis.total_frames;
             let byte = self.config.frame_to_byte_offset(frame).min(analysis.byte_range.end.saturating_sub(1));
             self.is_dragging_selection = true;
             self.drag_anchor_byte = Some(byte);
             cx.emit(AudioWaveformPanelEvent::NavigateTo { offset: byte });
+            if self.playback_state == AudioPlaybackState::Playing {
+                self.start_playback_range(frame, total_frames, cx);
+            } else if self.playback_state == AudioPlaybackState::Paused {
+                self.stop_playback_silent();
+            }
             cx.notify();
         }
     }
@@ -962,12 +986,10 @@ impl AudioWaveformPanel {
         cx.notify();
     }
 
-    pub(crate) fn step_volume(&mut self, delta: f32, cx: &mut Context<Self>) {
-        let next = (self.volume + delta).clamp(0.0, 1.0);
-        self.volume = (next * 20.0).round() / 20.0;
-        if self.volume > 0.0 {
-            self.is_muted = false;
-        }
+    pub(crate) fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        let clamped = volume.clamp(0.0, 1.0);
+        self.volume = clamped;
+        self.is_muted = clamped <= 0.001;
         if let Some(service) = &self.audio_service {
             service.set_volume(self.effective_volume());
         }
@@ -1145,9 +1167,21 @@ impl AudioWaveformPanel {
                 h_flex()
                     .gap_2()
                     .flex_shrink_0()
-                    .child(div().text_color(summary_color(0.20, 0.78, 0.48)).child(format!("Safe {safe_pct}%")))
-                    .child(div().text_color(summary_color(0.94, 0.70, 0.24)).child(format!("Caution {caution_pct}%")))
-                    .child(div().text_color(summary_color(0.92, 0.34, 0.34)).child(format!("Unsafe {unsafe_pct}%"))),
+                    .child(
+                        div()
+                            .text_color(summary_color(0.20, 0.78, 0.48))
+                            .child(format!("{} {safe_pct}%", t!("panel.audio.safety_safe"))),
+                    )
+                    .child(
+                        div()
+                            .text_color(summary_color(0.94, 0.70, 0.24))
+                            .child(format!("{} {caution_pct}%", t!("panel.audio.safety_caution"))),
+                    )
+                    .child(
+                        div()
+                            .text_color(summary_color(0.92, 0.34, 0.34))
+                            .child(format!("{} {unsafe_pct}%", t!("panel.audio.safety_unsafe"))),
+                    ),
             )
             .into_any_element()
     }
@@ -1272,6 +1306,21 @@ impl Render for AudioWaveformPanel {
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| {
                 this.toggle_play_pause(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevSafeSpan, _, cx| {
+                this.jump_to_prev_safe_span(cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextSafeSpan, _, cx| {
+                this.jump_to_next_safe_span(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomFit, _, cx| {
+                this.zoom_to_fit(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                this.zoom_by(0.5, None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.zoom_by(2.0, None, cx);
             }))
             .flex()
             .flex_col()
