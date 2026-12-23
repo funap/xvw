@@ -35,6 +35,13 @@ rust-i18n = "4.2.4"
 sys-locale = "0.3"
 yara-x = { version = "1.25.0", features = ["native-code-serialization"] }
 
+[profile.dev.package."*"]
+# Keep dev binary __eh_frame below macOS ld's 16 MiB compact unwind limit,
+# speed up dev runtime (GPUI / yara-x), and share dependency build artifacts
+# with [profile.test] while keeping xvw itself unoptimized with full debuginfo.
+opt-level = 1
+debug = 0
+
 [profile.test]
 # Keep test builds fast enough for IDE test-runner timeouts. The tests cover
 # deterministic core/layout logic and do not need optimized code or debug info.
