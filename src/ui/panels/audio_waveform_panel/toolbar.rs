@@ -40,6 +40,33 @@ fn add_scope_items(menu: PopupMenu, entity: &Entity<AudioWaveformPanel>, current
     )
 }
 
+fn add_safety_mode_items(menu: PopupMenu, entity: &Entity<AudioWaveformPanel>, current_mode: SafetyPlaybackMode) -> PopupMenu {
+    let e1 = entity.clone();
+    let e2 = entity.clone();
+    let e3 = entity.clone();
+    menu.item(
+        PopupMenuItem::new(t!("panel.audio.mode_mute_unsafe").into_owned())
+            .checked(current_mode == SafetyPlaybackMode::MuteUnsafe)
+            .on_click(move |_, _, cx| {
+                e1.update(cx, |this, cx| this.set_safety_mode(SafetyPlaybackMode::MuteUnsafe, cx));
+            }),
+    )
+    .item(
+        PopupMenuItem::new(t!("panel.audio.mode_stop_unsafe").into_owned())
+            .checked(current_mode == SafetyPlaybackMode::StopAtUnsafe)
+            .on_click(move |_, _, cx| {
+                e2.update(cx, |this, cx| this.set_safety_mode(SafetyPlaybackMode::StopAtUnsafe, cx));
+            }),
+    )
+    .item(
+        PopupMenuItem::new(t!("panel.audio.mode_limiter_only").into_owned())
+            .checked(current_mode == SafetyPlaybackMode::AllowAllWithLimiter)
+            .on_click(move |_, _, cx| {
+                e3.update(cx, |this, cx| this.set_safety_mode(SafetyPlaybackMode::AllowAllWithLimiter, cx));
+            }),
+    )
+}
+
 impl AudioWaveformPanel {
     pub(crate) fn render_toolbar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity().clone();
@@ -340,6 +367,19 @@ impl AudioWaveformPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.reset_offset_adjust(cx))),
                 )
             })
+            .when(current_mode == SafetyPlaybackMode::AllowAllWithLimiter, |el| {
+                let ent = entity.clone();
+                el.child(
+                    Button::new("audio-unsafe-mode-chip")
+                        .outline()
+                        .with_size(Size::XSmall)
+                        .dropdown_caret(true)
+                        .icon(IconName::TriangleAlert)
+                        .label(t!("panel.audio.unsafe_playback_chip").into_owned())
+                        .tooltip(t!("panel.audio.unsafe_playback_tooltip").into_owned())
+                        .dropdown_menu(move |menu, _, _| add_safety_mode_items(menu, &ent, current_mode)),
+                )
+            })
             // Spacer + status spinner
             .child(div().flex_1().min_w(px(4.0)))
             .when(is_analyzing || is_preparing, |el| {
@@ -384,9 +424,6 @@ impl AudioWaveformPanel {
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                         let e_safe = ent.clone();
                         let e_loop = ent.clone();
-                        let e_m1 = ent.clone();
-                        let e_m2 = ent.clone();
-                        let e_m3 = ent.clone();
                         let e_inc = ent.clone();
                         let e_dec = ent.clone();
                         let e_rst = ent.clone();
@@ -409,28 +446,8 @@ impl AudioWaveformPanel {
                                     }),
                             )
                             .separator()
-                            .label(t!("panel.audio.menu_safety_mode").into_owned())
-                            .item(
-                                PopupMenuItem::new(t!("panel.audio.mode_mute_unsafe").into_owned())
-                                    .checked(current_mode == SafetyPlaybackMode::MuteUnsafe)
-                                    .on_click(move |_, _, cx| {
-                                        e_m1.update(cx, |this, cx| this.set_safety_mode(SafetyPlaybackMode::MuteUnsafe, cx));
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(t!("panel.audio.mode_stop_unsafe").into_owned())
-                                    .checked(current_mode == SafetyPlaybackMode::StopAtUnsafe)
-                                    .on_click(move |_, _, cx| {
-                                        e_m2.update(cx, |this, cx| this.set_safety_mode(SafetyPlaybackMode::StopAtUnsafe, cx));
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(t!("panel.audio.mode_limiter_only").into_owned())
-                                    .checked(current_mode == SafetyPlaybackMode::AllowAllWithLimiter)
-                                    .on_click(move |_, _, cx| {
-                                        e_m3.update(cx, |this, cx| this.set_safety_mode(SafetyPlaybackMode::AllowAllWithLimiter, cx));
-                                    }),
-                            )
+                            .label(t!("panel.audio.menu_safety_mode").into_owned());
+                        let menu = add_safety_mode_items(menu, &ent, current_mode)
                             .separator()
                             .label(t!("panel.audio.menu_scope").into_owned());
                         let menu = add_scope_items(menu, &ent, current_scope);
