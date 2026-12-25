@@ -1031,18 +1031,19 @@ impl Workspace {
     }
 
     pub(crate) fn on_action_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
-        let path = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(rust_i18n::t!("workspace.prompt_select_folder").into_owned().into()),
-        });
+        let path = crate::ui::file_dialog::pick_folder_for_kind(
+            crate::settings::DialogDirectoryKind::Folder,
+            rust_i18n::t!("workspace.prompt_select_folder").into_owned(),
+            window,
+            cx,
+        );
 
         let left_panel = self.left_panel.clone();
         cx.spawn_in(window, async move |_, window| {
-            if let Some(path) = path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut p| p.pop()) {
+            if let Some(path) = path.await {
                 window
                     .update(|_, cx| {
+                        crate::settings::DialogDirectories::record_selected_directory(crate::settings::DialogDirectoryKind::Folder, &path, cx);
                         left_panel.update(cx, |p, cx| {
                             p.file_tree.update(cx, |ft, cx| {
                                 ft.set_root_path(path, cx);

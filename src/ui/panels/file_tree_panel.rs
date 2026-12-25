@@ -18,8 +18,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Action, App, AppContext, AsyncApp, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, PathPromptOptions, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, relative,
+    KeyBinding, MouseButton, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    actions, div, prelude::FluentBuilder as _, px, relative,
 };
 use rust_i18n::t;
 use schemars::JsonSchema;
@@ -583,18 +583,19 @@ impl FileTreePanel {
     }
 
     pub fn prompt_open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(t!("panel.file_tree.select_folder_prompt").into_owned().into()),
-        });
+        let path = crate::ui::file_dialog::pick_folder_for_kind(
+            crate::settings::DialogDirectoryKind::Folder,
+            t!("panel.file_tree.select_folder_prompt").into_owned(),
+            window,
+            cx,
+        );
 
         let view = cx.entity().clone();
         cx.spawn_in(window, async move |_, window| {
-            if let Some(path) = path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut p| p.pop()) {
+            if let Some(path) = path.await {
                 window
                     .update(|_, cx| {
+                        crate::settings::DialogDirectories::record_selected_directory(crate::settings::DialogDirectoryKind::Folder, &path, cx);
                         view.update(cx, |this, cx| {
                             this.set_root_path(path, cx);
                         });
