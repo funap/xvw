@@ -13,18 +13,19 @@ use gpui_kit::component::WindowExt;
 
 impl Workspace {
     pub(crate) fn on_action_open_file_dialog(&mut self, _: &OpenFileDialog, window: &mut Window, cx: &mut Context<Self>) {
-        let path = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(rust_i18n::t!("workspace.prompt_select_file").into_owned().into()),
-        });
+        let path = crate::ui::file_dialog::pick_file_for_kind(
+            crate::settings::DialogDirectoryKind::Binary,
+            rust_i18n::t!("workspace.prompt_select_file").into_owned(),
+            window,
+            cx,
+        );
 
         let view = cx.entity();
         cx.spawn_in(window, async move |_, window| {
-            if let Some(path) = path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut v| v.pop()) {
+            if let Some(path) = path.await {
                 window
                     .update(|window, cx| {
+                        crate::settings::DialogDirectories::record_selected_file(crate::settings::DialogDirectoryKind::Binary, &path, cx);
                         view.update(cx, |this, cx| {
                             let action = crate::actions::OpenFile::new(path.to_string_lossy().to_string());
                             this.on_action_open_file(&action, window, cx);
@@ -264,18 +265,19 @@ impl Workspace {
             );
         } else if open_paths.len() == 1 {
             let left_path = open_paths[0].clone();
-            let prompt_path = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some(rust_i18n::t!("workspace.prompt_select_second_compare").into_owned().into()),
-            });
+            let prompt_path = crate::ui::file_dialog::pick_file_for_kind(
+                crate::settings::DialogDirectoryKind::Binary,
+                rust_i18n::t!("workspace.prompt_select_second_compare").into_owned(),
+                window,
+                cx,
+            );
 
             let view = cx.entity();
             cx.spawn_in(window, async move |_, window| {
-                if let Some(right_path) = prompt_path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut v| v.pop()) {
+                if let Some(right_path) = prompt_path.await {
                     window
                         .update(|window, cx| {
+                            crate::settings::DialogDirectories::record_selected_file(crate::settings::DialogDirectoryKind::Binary, &right_path, cx);
                             view.update(cx, |this, cx| {
                                 this.on_action_open_diff(
                                     &OpenDiff {
@@ -564,18 +566,19 @@ impl Workspace {
     }
 
     pub(crate) fn on_action_import_hex_or_mot(&mut self, _: &crate::actions::ImportHexOrMot, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt_path = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(rust_i18n::t!("workspace.prompt_select_hex_mot").into_owned().into()),
-        });
+        let prompt_path = crate::ui::file_dialog::pick_file_for_kind(
+            crate::settings::DialogDirectoryKind::Binary,
+            rust_i18n::t!("workspace.prompt_select_hex_mot").into_owned(),
+            window,
+            cx,
+        );
 
         let view = cx.entity().clone();
         cx.spawn_in(window, async move |_, window| {
-            if let Some(path) = prompt_path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut v| v.pop()) {
+            if let Some(path) = prompt_path.await {
                 window
                     .update(|window, cx| {
+                        crate::settings::DialogDirectories::record_selected_file(crate::settings::DialogDirectoryKind::Binary, &path, cx);
                         view.update(cx, |this, cx| {
                             this.import_file_from_path(path, Some(crate::core::format::FileFormat::HexOrMot), true, window, cx);
                         });
@@ -587,18 +590,19 @@ impl Workspace {
     }
 
     pub(crate) fn on_action_import_base64(&mut self, _: &crate::actions::ImportBase64, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt_path = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(rust_i18n::t!("workspace.prompt_select_base64").into_owned().into()),
-        });
+        let prompt_path = crate::ui::file_dialog::pick_file_for_kind(
+            crate::settings::DialogDirectoryKind::Binary,
+            rust_i18n::t!("workspace.prompt_select_base64").into_owned(),
+            window,
+            cx,
+        );
 
         let view = cx.entity().clone();
         cx.spawn_in(window, async move |_, window| {
-            if let Some(path) = prompt_path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut v| v.pop()) {
+            if let Some(path) = prompt_path.await {
                 window
                     .update(|window, cx| {
+                        crate::settings::DialogDirectories::record_selected_file(crate::settings::DialogDirectoryKind::Binary, &path, cx);
                         view.update(cx, |this, cx| {
                             this.import_file_from_path(path, Some(crate::core::format::FileFormat::Base64), true, window, cx);
                         });
@@ -817,19 +821,20 @@ impl Workspace {
             return;
         }
 
-        let path = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(rust_i18n::t!("workspace.prompt_select_ksy").into_owned().into()),
-        });
+        let path = crate::ui::file_dialog::pick_file_for_kind(
+            crate::settings::DialogDirectoryKind::Ksy,
+            rust_i18n::t!("workspace.prompt_select_ksy").into_owned(),
+            window,
+            cx,
+        );
 
         let view = cx.entity().clone();
 
         cx.spawn_in(window, async move |_, window| {
-            if let Some(path) = path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut p| p.pop()) {
+            if let Some(path) = path.await {
                 window
                     .update(|window, cx| {
+                        crate::settings::DialogDirectories::record_selected_file(crate::settings::DialogDirectoryKind::Ksy, &path, cx);
                         view.update(cx, |this, cx| {
                             this.load_structure_definition_from_path(path, window, cx);
                         });
@@ -948,21 +953,22 @@ impl Workspace {
             return;
         };
 
-        let path = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(rust_i18n::t!("workspace.prompt_select_proto").into_owned().into()),
-        });
+        let path = crate::ui::file_dialog::pick_file_for_kind(
+            crate::settings::DialogDirectoryKind::Proto,
+            rust_i18n::t!("workspace.prompt_select_proto").into_owned(),
+            window,
+            cx,
+        );
 
         let view = cx.entity().clone();
         cx.spawn_in(window, async move |_, window| {
-            let Some(path) = path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut p| p.pop()) else {
+            let Some(path) = path.await else {
                 return;
             };
 
             let load_task = window
                 .update(|_, cx| {
+                    crate::settings::DialogDirectories::record_selected_file(crate::settings::DialogDirectoryKind::Proto, &path, cx);
                     cx.background_executor().spawn(async move {
                         let canonical_path = path.canonicalize().unwrap_or(path);
                         crate::service::structure_service::load_proto_for_ui(&canonical_path).map(|schema| (canonical_path, schema))

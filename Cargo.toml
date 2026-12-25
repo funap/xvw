@@ -12,6 +12,7 @@ categories = ["development-tools", "gui"]
 [dependencies]
 dirs = "7.0.0"
 gpui-kit = { version = "1.0.0", features = ["tree-sitter-markdown"] }
+rfd = "0.18.0"
 rust-embed = "8.14.0"
 anyhow = "1.0.105"
 tokio = { version = "1.54.2", features = ["full"] }

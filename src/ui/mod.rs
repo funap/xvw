@@ -1,6 +1,7 @@
 pub mod color;
 pub mod components;
 pub mod dialogs;
+pub mod file_dialog;
 pub mod i18n;
 pub mod icon;
 pub mod menus;
