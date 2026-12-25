@@ -109,6 +109,7 @@ impl AppState {
         cx.set_global(settings.scratchpad.clone());
         cx.set_global(settings.diff_html_export.clone());
         cx.set_global(settings.yara.clone());
+        cx.set_global(settings.dialog_directories.clone());
     }
 
     pub fn global(cx: &App) -> &Self {

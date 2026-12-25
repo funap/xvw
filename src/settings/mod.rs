@@ -235,6 +235,8 @@ pub struct Settings {
     pub diff_html_export: DiffHtmlExportSettings,
     #[serde(default, deserialize_with = "deserialize_yara_settings")]
     pub yara: YaraSettings,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub dialog_directories: DialogDirectories,
 }
 
 pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
@@ -370,6 +372,159 @@ impl RecentHistoryState {
     }
 }
 
+/// Categories of open-file and folder dialogs that maintain independent last-used directories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DialogDirectoryKind {
+    Binary,
+    Ksy,
+    Proto,
+    Folder,
+}
+
+/// Persisted last-used directory per open-file/folder dialog category.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DialogDirectories {
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub binary: Option<PathBuf>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub ksy: Option<PathBuf>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub proto: Option<PathBuf>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub folder: Option<PathBuf>,
+}
+
+impl gpui_kit::Global for DialogDirectories {}
+
+fn normalize_directory(dir: Option<PathBuf>) -> Option<PathBuf> {
+    dir.filter(|path| !path.as_os_str().is_empty())
+}
+
+fn resolve_existing_directory(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    if path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if !ancestor.as_os_str().is_empty() && ancestor.parent().is_some() && ancestor.is_dir() {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+impl DialogDirectories {
+    /// Returns the stored last-used directory for `kind`, if any.
+    pub fn get(&self, kind: DialogDirectoryKind) -> Option<&Path> {
+        match kind {
+            DialogDirectoryKind::Binary => self.binary.as_deref(),
+            DialogDirectoryKind::Ksy => self.ksy.as_deref(),
+            DialogDirectoryKind::Proto => self.proto.as_deref(),
+            DialogDirectoryKind::Folder => self.folder.as_deref(),
+        }
+    }
+
+    /// Sets the stored last-used directory for `kind`, normalizing empty paths to `None`.
+    pub fn set(&mut self, kind: DialogDirectoryKind, dir: Option<PathBuf>) {
+        let normalized = normalize_directory(dir);
+        match kind {
+            DialogDirectoryKind::Binary => self.binary = normalized,
+            DialogDirectoryKind::Ksy => self.ksy = normalized,
+            DialogDirectoryKind::Proto => self.proto = normalized,
+            DialogDirectoryKind::Folder => self.folder = normalized,
+        }
+    }
+
+    /// Records the parent directory of a selected file for `kind` without filesystem I/O.
+    ///
+    /// Returns `true` only if the stored directory changed.
+    pub fn record_file_path(&mut self, kind: DialogDirectoryKind, file_path: &Path) -> bool {
+        let Some(parent) = file_path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf) else {
+            return false;
+        };
+        if self.get(kind) == Some(parent.as_path()) {
+            return false;
+        }
+        self.set(kind, Some(parent));
+        true
+    }
+
+    /// Records a selected directory path directly for `kind` without filesystem I/O.
+    ///
+    /// Returns `true` only if the stored directory changed.
+    pub fn record_directory_path(&mut self, kind: DialogDirectoryKind, dir_path: &Path) -> bool {
+        if dir_path.as_os_str().is_empty() || self.get(kind) == Some(dir_path) {
+            return false;
+        }
+        self.set(kind, Some(dir_path.to_path_buf()));
+        true
+    }
+
+    /// Clears any empty paths stored in this struct.
+    pub fn sanitized(mut self) -> Self {
+        self.binary = normalize_directory(self.binary);
+        self.ksy = normalize_directory(self.ksy);
+        self.proto = normalize_directory(self.proto);
+        self.folder = normalize_directory(self.folder);
+        self
+    }
+
+    /// Resolves the best existing starting directory for `kind`, falling back to `recent_history`.
+    pub fn resolve_starting_directory(&self, kind: DialogDirectoryKind, recent_history: Option<&RecentHistoryState>) -> Option<PathBuf> {
+        if let Some(saved) = self.get(kind).and_then(resolve_existing_directory) {
+            return Some(saved);
+        }
+
+        let history = recent_history?;
+        let fallback_file = match kind {
+            DialogDirectoryKind::Binary => history.files.entries().first().map(|entry| entry.path.as_path()),
+            DialogDirectoryKind::Ksy => history.definitions.paths().first().map(PathBuf::as_path),
+            DialogDirectoryKind::Proto | DialogDirectoryKind::Folder => None,
+        }?;
+        let parent = fallback_file.parent().filter(|p| !p.as_os_str().is_empty())?;
+        resolve_existing_directory(parent)
+    }
+
+    /// Reads global state to resolve the initial directory for a dialog of `kind`.
+    pub fn starting_directory_for(kind: DialogDirectoryKind, cx: &App) -> Option<PathBuf> {
+        let recent_history = cx.try_global::<RecentHistoryState>();
+        if let Some(dirs) = cx.try_global::<Self>() {
+            dirs.resolve_starting_directory(kind, recent_history)
+        } else {
+            Self::default().resolve_starting_directory(kind, recent_history)
+        }
+    }
+
+    /// Records a selected file's parent directory in the global state and persists settings if changed.
+    pub fn record_selected_file(kind: DialogDirectoryKind, file_path: &Path, cx: &mut App) {
+        if cx.has_global::<Self>() {
+            let mut changed = false;
+            cx.update_global::<Self, _>(|dirs, _| {
+                changed = dirs.record_file_path(kind, file_path);
+            });
+            if changed {
+                save_current(cx);
+            }
+        }
+    }
+
+    /// Records a selected directory path directly in the global state and persists settings if changed.
+    pub fn record_selected_directory(kind: DialogDirectoryKind, dir_path: &Path, cx: &mut App) {
+        if cx.has_global::<Self>() {
+            let mut changed = false;
+            cx.update_global::<Self, _>(|dirs, _| {
+                changed = dirs.record_directory_path(kind, dir_path);
+            });
+            if changed {
+                save_current(cx);
+            }
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -396,6 +551,7 @@ impl Default for Settings {
             scratchpad: ScratchpadSettings::default(),
             diff_html_export: DiffHtmlExportSettings::default(),
             yara: YaraSettings::default(),
+            dialog_directories: DialogDirectories::default(),
         }
     }
 }
@@ -471,6 +627,7 @@ impl Settings {
             scratchpad: cx.try_global::<ScratchpadSettings>().cloned().unwrap_or_default(),
             diff_html_export: cx.try_global::<DiffHtmlExportSettings>().cloned().unwrap_or_default(),
             yara: cx.try_global::<YaraSettings>().cloned().unwrap_or_default(),
+            dialog_directories: cx.try_global::<DialogDirectories>().cloned().unwrap_or_default(),
         }
     }
 
@@ -559,6 +716,7 @@ impl Settings {
         }
         self.diff_html_export.sanitize();
         self.yara = self.yara.sanitized();
+        self.dialog_directories = self.dialog_directories.sanitized();
         self
     }
 }
@@ -734,6 +892,12 @@ mod tests {
                 relaxed_re_syntax: false,
                 inject_file_ext_vars: false,
                 disk_cache_max_mb: 512,
+            },
+            dialog_directories: DialogDirectories {
+                binary: Some(PathBuf::from("/tmp/bins")),
+                ksy: Some(PathBuf::from("/tmp/schemas/ksy")),
+                proto: Some(PathBuf::from("/tmp/schemas/proto")),
+                folder: Some(PathBuf::from("/tmp/projects")),
             },
         };
 
@@ -1326,5 +1490,211 @@ disk_cache_max_mb = 99999
         assert!(loaded_invalid.yara.relaxed_re_syntax);
         assert!(loaded_invalid.yara.inject_file_ext_vars);
         assert_eq!(loaded_invalid.yara.disk_cache_max_mb, crate::core::yara::MAX_YARA_DISK_CACHE_MAX_MB);
+    }
+
+    struct TestTempDir {
+        path: PathBuf,
+    }
+
+    impl TestTempDir {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock must be after the Unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("xvw-dialog-dir-{label}-{}-{nonce}", std::process::id()));
+            fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn dialog_directories_record_independently() {
+        let mut dirs = DialogDirectories::default();
+
+        assert!(dirs.record_file_path(DialogDirectoryKind::Binary, Path::new("/a/bin/firmware.bin")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Binary), Some(Path::new("/a/bin")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Ksy), None);
+        assert_eq!(dirs.get(DialogDirectoryKind::Proto), None);
+        assert_eq!(dirs.get(DialogDirectoryKind::Folder), None);
+
+        assert!(dirs.record_file_path(DialogDirectoryKind::Ksy, Path::new("/b/ksy/elf.ksy")));
+        assert!(dirs.record_file_path(DialogDirectoryKind::Proto, Path::new("/c/proto/msg.proto")));
+        assert!(dirs.record_directory_path(DialogDirectoryKind::Folder, Path::new("/d/projects/sample")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Binary), Some(Path::new("/a/bin")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Ksy), Some(Path::new("/b/ksy")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Proto), Some(Path::new("/c/proto")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Folder), Some(Path::new("/d/projects/sample")));
+
+        // Same directory reports unchanged.
+        assert!(!dirs.record_file_path(DialogDirectoryKind::Binary, Path::new("/a/bin/other.bin")));
+        assert!(!dirs.record_file_path(DialogDirectoryKind::Ksy, Path::new("/b/ksy/other.yaml")));
+        assert!(!dirs.record_file_path(DialogDirectoryKind::Proto, Path::new("/c/proto/other.proto")));
+        assert!(!dirs.record_directory_path(DialogDirectoryKind::Folder, Path::new("/d/projects/sample")));
+
+        // Empty or filename-only paths have no usable parent (or directory).
+        assert!(!dirs.record_file_path(DialogDirectoryKind::Binary, Path::new("")));
+        assert!(!dirs.record_file_path(DialogDirectoryKind::Ksy, Path::new("relative_only.ksy")));
+        assert!(!dirs.record_file_path(DialogDirectoryKind::Proto, Path::new("relative_only.proto")));
+        assert!(!dirs.record_directory_path(DialogDirectoryKind::Folder, Path::new("")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Binary), Some(Path::new("/a/bin")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Ksy), Some(Path::new("/b/ksy")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Proto), Some(Path::new("/c/proto")));
+        assert_eq!(dirs.get(DialogDirectoryKind::Folder), Some(Path::new("/d/projects/sample")));
+    }
+
+    #[test]
+    fn dialog_directories_toml_round_trip_sanitize_and_fallback() {
+        let file = TestSettingsFile::new("dialog-dirs-roundtrip");
+        let settings = Settings {
+            dialog_directories: DialogDirectories {
+                binary: Some(PathBuf::from("/data/bins")),
+                ksy: Some(PathBuf::from("/data/ksy")),
+                proto: Some(PathBuf::from("/data/proto")),
+                folder: Some(PathBuf::from("/data/projects")),
+            },
+            ..Settings::default()
+        };
+        settings.save_to(&file.path).expect("save dialog directories");
+        let loaded = Settings::load_from(&file.path).expect("load dialog directories");
+        assert_eq!(loaded.dialog_directories, settings.dialog_directories);
+
+        // Empty paths are normalized to None on sanitize / set / load.
+        let mut dirs = DialogDirectories {
+            binary: Some(PathBuf::new()),
+            ksy: Some(PathBuf::from("/kept/ksy")),
+            proto: Some(PathBuf::new()),
+            folder: Some(PathBuf::new()),
+        };
+        dirs = dirs.sanitized();
+        assert_eq!(dirs.binary, None);
+        assert_eq!(dirs.ksy, Some(PathBuf::from("/kept/ksy")));
+        assert_eq!(dirs.proto, None);
+        assert_eq!(dirs.folder, None);
+        dirs.set(DialogDirectoryKind::Ksy, Some(PathBuf::new()));
+        assert_eq!(dirs.ksy, None);
+
+        // Invalid field types fall back individually without losing valid entries.
+        let invalid_fields = TestSettingsFile::new("dialog-dirs-invalid-fields");
+        fs::write(
+            &invalid_fields.path,
+            r#"
+[dialog_directories]
+binary = 12345
+ksy = "/valid/ksy"
+proto = ["not", "a", "path"]
+folder = false
+"#,
+        )
+        .expect("write invalid field types");
+        let loaded_fields = Settings::load_from(&invalid_fields.path).expect("load invalid fields");
+        assert_eq!(loaded_fields.dialog_directories.binary, None);
+        assert_eq!(loaded_fields.dialog_directories.ksy, Some(PathBuf::from("/valid/ksy")));
+        assert_eq!(loaded_fields.dialog_directories.proto, None);
+        assert_eq!(loaded_fields.dialog_directories.folder, None);
+
+        // Corrupted section value falls back to default without breaking other settings.
+        let corrupted = TestSettingsFile::new("dialog-dirs-corrupted");
+        fs::write(
+            &corrupted.path,
+            r#"
+light_theme = "Nord Light"
+dialog_directories = "not-a-table"
+"#,
+        )
+        .expect("write corrupted dialog_directories");
+        let loaded_corrupted = Settings::load_from(&corrupted.path).expect("load corrupted dialog_directories");
+        assert_eq!(loaded_corrupted.light_theme, "Nord Light");
+        assert_eq!(loaded_corrupted.dialog_directories, DialogDirectories::default());
+    }
+
+    #[test]
+    fn dialog_directories_resolve_existing_ancestor_and_history_fallback() {
+        let root = TestTempDir::new("resolve");
+        let saved_bin = root.path.join("saved_bin");
+        let saved_ksy = root.path.join("saved_ksy");
+        let saved_proto = root.path.join("saved_proto");
+        let saved_folder = root.path.join("saved_folder");
+        let history_bin_dir = root.path.join("history_bin");
+        let history_ksy_dir = root.path.join("history_ksy");
+        let nested_removed = root.path.join("existing_parent").join("removed_a").join("removed_b");
+        let existing_parent = root.path.join("existing_parent");
+
+        fs::create_dir_all(&saved_bin).expect("create saved_bin");
+        fs::create_dir_all(&saved_ksy).expect("create saved_ksy");
+        fs::create_dir_all(&saved_proto).expect("create saved_proto");
+        fs::create_dir_all(&saved_folder).expect("create saved_folder");
+        fs::create_dir_all(&history_bin_dir).expect("create history_bin_dir");
+        fs::create_dir_all(&history_ksy_dir).expect("create history_ksy_dir");
+        fs::create_dir_all(&existing_parent).expect("create existing_parent");
+
+        let history = RecentHistoryState {
+            files: FileHistory::from_paths(vec![history_bin_dir.join("recent.bin")]),
+            definitions: DefinitionHistory::from_paths(vec![history_ksy_dir.join("recent.ksy")]),
+        };
+
+        // Fallback to recent history when saved directories are unset (Proto and Folder have no history).
+        let empty = DialogDirectories::default();
+        assert_eq!(
+            empty.resolve_starting_directory(DialogDirectoryKind::Binary, Some(&history)),
+            Some(history_bin_dir.clone())
+        );
+        assert_eq!(
+            empty.resolve_starting_directory(DialogDirectoryKind::Ksy, Some(&history)),
+            Some(history_ksy_dir.clone())
+        );
+        assert_eq!(empty.resolve_starting_directory(DialogDirectoryKind::Proto, Some(&history)), None);
+        assert_eq!(empty.resolve_starting_directory(DialogDirectoryKind::Folder, Some(&history)), None);
+
+        // Saved directories take precedence over recent history.
+        let saved = DialogDirectories {
+            binary: Some(saved_bin.clone()),
+            ksy: Some(saved_ksy.clone()),
+            proto: Some(saved_proto.clone()),
+            folder: Some(saved_folder.clone()),
+        };
+        assert_eq!(saved.resolve_starting_directory(DialogDirectoryKind::Binary, Some(&history)), Some(saved_bin));
+        assert_eq!(saved.resolve_starting_directory(DialogDirectoryKind::Ksy, Some(&history)), Some(saved_ksy));
+        assert_eq!(saved.resolve_starting_directory(DialogDirectoryKind::Proto, Some(&history)), Some(saved_proto));
+        assert_eq!(
+            saved.resolve_starting_directory(DialogDirectoryKind::Folder, Some(&history)),
+            Some(saved_folder)
+        );
+
+        // Walk up to nearest existing non-root ancestor when a saved subdir was removed.
+        let missing_subdir = DialogDirectories {
+            binary: Some(nested_removed.clone()),
+            ksy: None,
+            proto: None,
+            folder: Some(nested_removed),
+        };
+        assert_eq!(
+            missing_subdir.resolve_starting_directory(DialogDirectoryKind::Binary, Some(&history)),
+            Some(existing_parent.clone())
+        );
+        assert_eq!(
+            missing_subdir.resolve_starting_directory(DialogDirectoryKind::Folder, Some(&history)),
+            Some(existing_parent)
+        );
+
+        // Do not fall back all the way to filesystem root when the whole path tree is missing.
+        let completely_missing = DialogDirectories {
+            binary: Some(PathBuf::from("/definitely-missing-xvw-dir-123456/nested")),
+            ksy: None,
+            proto: None,
+            folder: Some(PathBuf::from("/definitely-missing-xvw-dir-123456/nested")),
+        };
+        assert_eq!(
+            completely_missing.resolve_starting_directory(DialogDirectoryKind::Binary, Some(&history)),
+            Some(history_bin_dir)
+        );
+        assert_eq!(completely_missing.resolve_starting_directory(DialogDirectoryKind::Binary, None), None);
+        assert_eq!(completely_missing.resolve_starting_directory(DialogDirectoryKind::Folder, Some(&history)), None);
     }
 }
