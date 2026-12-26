@@ -1067,7 +1067,6 @@ panel:
     mode_hex: "Hex"
     mode_text: "Text"
     mode_regex: "Regex"
-    case_insensitive_tooltip: "Case-insensitive matching"
     encoding_auto: "Auto"
     encoding_tooltip: "Cycle text encoding (Auto follows editor)"
     line_break_none: "None"

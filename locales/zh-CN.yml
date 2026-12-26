@@ -1067,7 +1067,6 @@ panel:
     mode_hex: "十六进制"
     mode_text: "文本"
     mode_regex: "正则"
-    case_insensitive_tooltip: "忽略大小写"
     encoding_auto: "自动"
     encoding_tooltip: "切换文本编码（自动跟随编辑器）"
     line_break_none: "无"

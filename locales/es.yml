@@ -1067,7 +1067,6 @@ panel:
     mode_hex: "Hex"
     mode_text: "Texto"
     mode_regex: "Regex"
-    case_insensitive_tooltip: "Sin distinción de mayúsculas/minúsculas"
     encoding_auto: "Auto"
     encoding_tooltip: "Cambiar codificación de texto (Auto sigue al editor)"
     line_break_none: "Ninguno"

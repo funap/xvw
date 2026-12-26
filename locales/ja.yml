@@ -1067,7 +1067,6 @@ panel:
     mode_hex: "バイナリ"
     mode_text: "文字列"
     mode_regex: "正規表現"
-    case_insensitive_tooltip: "大文字・小文字を区別しない"
     encoding_auto: "自動"
     encoding_tooltip: "文字エンコーディングを切り替え（自動はエディタ追従）"
     line_break_none: "なし"
