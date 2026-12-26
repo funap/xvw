@@ -85,7 +85,8 @@ pub fn display_radix_label(radix: DisplayRadix) -> String {
 pub fn display_radix_label_for_locale(radix: DisplayRadix, locale: &str) -> String {
     match radix {
         DisplayRadix::Hexadecimal => t!("labels.radix.hex", locale = locale).into_owned(),
-        DisplayRadix::Decimal => t!("labels.radix.dec", locale = locale).into_owned(),
+        DisplayRadix::SignedDecimal => t!("labels.radix.dec_signed", locale = locale).into_owned(),
+        DisplayRadix::Decimal => t!("labels.radix.dec_unsigned", locale = locale).into_owned(),
         DisplayRadix::Octal => t!("labels.radix.oct", locale = locale).into_owned(),
         DisplayRadix::Binary => t!("labels.radix.bin", locale = locale).into_owned(),
     }

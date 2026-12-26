@@ -411,6 +411,14 @@ fn test_radix_grouping_endianness_hex_case_and_bytes_per_row() {
     let html_be_dec = render_diff_html_to_string(&side("l.bin", &left_data, &map), &side("r.bin", &right_data, &map), &diff, &cfg);
     // 0x12AB = 4779
     assert!(html_be_dec.contains(" 4779</span>"));
+
+    cfg.display.is_big_endian = false;
+    cfg.display.radix = DisplayRadix::SignedDecimal;
+    cfg.display.group_size = ByteGroupSize::One;
+    let html_sdec = render_diff_html_to_string(&side("l.bin", &left_data, &map), &side("r.bin", &right_data, &map), &diff, &cfg);
+    // 0xAB as i8 = -85, 0xCD as i8 = -51
+    assert!(html_sdec.contains(" -85</span>"));
+    assert!(html_sdec.contains(" -51</span>"));
 }
 
 #[test]

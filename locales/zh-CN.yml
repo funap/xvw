@@ -303,6 +303,8 @@ labels:
   radix:
     hex: "十六进制 (16)"
     dec: "十进制 (10)"
+    dec_signed: "十进制（有符号）"
+    dec_unsigned: "十进制（无符号）"
     oct: "八进制 (8)"
     bin: "二进制 (2)"
   grouping:

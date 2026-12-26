@@ -1092,6 +1092,24 @@ mode = "diagram"
     }
 
     #[test]
+    fn signed_decimal_and_legacy_decimal_radix_settings() {
+        let file = TestSettingsFile::new("signed-decimal-radix");
+
+        let legacy_toml = "default_radix = \"Decimal\"\n";
+        fs::write(&file.path, legacy_toml).expect("write legacy settings");
+        let legacy = Settings::load_from(&file.path).expect("load legacy decimal settings");
+        assert_eq!(legacy.default_radix, DisplayRadix::Decimal);
+
+        let signed = Settings {
+            default_radix: DisplayRadix::SignedDecimal,
+            ..Settings::default()
+        };
+        signed.save_to(&file.path).expect("save signed decimal settings");
+        let reloaded = Settings::load_from(&file.path).expect("reload signed decimal settings");
+        assert_eq!(reloaded.default_radix, DisplayRadix::SignedDecimal);
+    }
+
+    #[test]
     fn category_colors_unknown_values_fallback() {
         use crate::core::radix::CategoryColor;
 

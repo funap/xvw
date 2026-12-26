@@ -599,6 +599,7 @@ impl Render for HexView {
                 this.select_all(&SelectAll, window, cx);
             }))
             .on_action(cx.listener(Self::set_radix_hex))
+            .on_action(cx.listener(Self::set_radix_signed_dec))
             .on_action(cx.listener(Self::set_radix_dec))
             .on_action(cx.listener(Self::set_radix_oct))
             .on_action(cx.listener(Self::set_radix_bin))

@@ -739,6 +739,10 @@ impl Workspace {
         self.apply_radix(crate::core::radix::DisplayRadix::Hexadecimal, window, cx);
     }
 
+    pub(crate) fn on_action_set_radix_signed_dec(&mut self, _: &SetRadixSignedDec, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_radix(crate::core::radix::DisplayRadix::SignedDecimal, window, cx);
+    }
+
     pub(crate) fn on_action_set_radix_dec(&mut self, _: &SetRadixDec, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_radix(crate::core::radix::DisplayRadix::Decimal, window, cx);
     }

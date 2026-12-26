@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum DisplayRadix {
     #[default]
     Hexadecimal,
+    SignedDecimal,
     Decimal,
     Octal,
     Binary,
@@ -12,12 +13,19 @@ pub enum DisplayRadix {
 
 #[allow(dead_code)]
 impl DisplayRadix {
-    pub const ALL: [DisplayRadix; 4] = [DisplayRadix::Hexadecimal, DisplayRadix::Decimal, DisplayRadix::Octal, DisplayRadix::Binary];
+    pub const ALL: [DisplayRadix; 5] = [
+        DisplayRadix::Hexadecimal,
+        DisplayRadix::SignedDecimal,
+        DisplayRadix::Decimal,
+        DisplayRadix::Octal,
+        DisplayRadix::Binary,
+    ];
 
     pub fn short_label(&self) -> &'static str {
         match self {
             DisplayRadix::Hexadecimal => "HEX",
-            DisplayRadix::Decimal => "DEC",
+            DisplayRadix::SignedDecimal => "SDEC",
+            DisplayRadix::Decimal => "UDEC",
             DisplayRadix::Octal => "OCT",
             DisplayRadix::Binary => "BIN",
         }
@@ -304,21 +312,25 @@ pub fn group_category(bytes: &[u8]) -> Option<HexByteCategory> {
 pub fn digit_count(radix: DisplayRadix, group_size: ByteGroupSize) -> usize {
     match (group_size, radix) {
         (ByteGroupSize::One, DisplayRadix::Hexadecimal) => 2,
+        (ByteGroupSize::One, DisplayRadix::SignedDecimal) => 4,
         (ByteGroupSize::One, DisplayRadix::Decimal) => 3,
         (ByteGroupSize::One, DisplayRadix::Octal) => 3,
         (ByteGroupSize::One, DisplayRadix::Binary) => 8,
 
         (ByteGroupSize::Two, DisplayRadix::Hexadecimal) => 4,
+        (ByteGroupSize::Two, DisplayRadix::SignedDecimal) => 6,
         (ByteGroupSize::Two, DisplayRadix::Decimal) => 5,
         (ByteGroupSize::Two, DisplayRadix::Octal) => 6,
         (ByteGroupSize::Two, DisplayRadix::Binary) => 16,
 
         (ByteGroupSize::Four, DisplayRadix::Hexadecimal) => 8,
+        (ByteGroupSize::Four, DisplayRadix::SignedDecimal) => 11,
         (ByteGroupSize::Four, DisplayRadix::Decimal) => 10,
         (ByteGroupSize::Four, DisplayRadix::Octal) => 11,
         (ByteGroupSize::Four, DisplayRadix::Binary) => 32,
 
         (ByteGroupSize::Eight, DisplayRadix::Hexadecimal) => 16,
+        (ByteGroupSize::Eight, DisplayRadix::SignedDecimal) => 20,
         (ByteGroupSize::Eight, DisplayRadix::Decimal) => 20,
         (ByteGroupSize::Eight, DisplayRadix::Octal) => 22,
         (ByteGroupSize::Eight, DisplayRadix::Binary) => 64,
@@ -357,6 +369,34 @@ pub fn format_group_into(
     if bytes.is_empty() {
         for _ in 0..total_digits {
             buf.push('.');
+        }
+        return;
+    }
+
+    if radix == DisplayRadix::SignedDecimal {
+        let copy_len = bytes.len().min(expected.saturating_sub(start_slot));
+        match group_size {
+            ByteGroupSize::One => {
+                let _ = write!(buf, "{:4}", bytes[0] as i8);
+            }
+            ByteGroupSize::Two => {
+                let mut arr = [0u8; 2];
+                arr[start_slot..start_slot + copy_len].copy_from_slice(&bytes[..copy_len]);
+                let val = if is_big_endian { i16::from_be_bytes(arr) } else { i16::from_le_bytes(arr) };
+                let _ = write!(buf, "{:6}", val);
+            }
+            ByteGroupSize::Four => {
+                let mut arr = [0u8; 4];
+                arr[start_slot..start_slot + copy_len].copy_from_slice(&bytes[..copy_len]);
+                let val = if is_big_endian { i32::from_be_bytes(arr) } else { i32::from_le_bytes(arr) };
+                let _ = write!(buf, "{:11}", val);
+            }
+            ByteGroupSize::Eight => {
+                let mut arr = [0u8; 8];
+                arr[start_slot..start_slot + copy_len].copy_from_slice(&bytes[..copy_len]);
+                let val = if is_big_endian { i64::from_be_bytes(arr) } else { i64::from_le_bytes(arr) };
+                let _ = write!(buf, "{:20}", val);
+            }
         }
         return;
     }
@@ -593,7 +633,7 @@ pub fn format_display_content(
             is_big_endian,
             hex_case,
         );
-        if radix == DisplayRadix::Decimal {
+        if matches!(radix, DisplayRadix::Decimal | DisplayRadix::SignedDecimal) {
             result.push_str(group_str.trim());
         } else {
             result.push_str(&group_str);
@@ -662,24 +702,147 @@ mod tests {
     #[test]
     fn test_digit_count() {
         assert_eq!(digit_count(DisplayRadix::Hexadecimal, ByteGroupSize::One), 2);
+        assert_eq!(digit_count(DisplayRadix::SignedDecimal, ByteGroupSize::One), 4);
         assert_eq!(digit_count(DisplayRadix::Decimal, ByteGroupSize::One), 3);
         assert_eq!(digit_count(DisplayRadix::Octal, ByteGroupSize::One), 3);
         assert_eq!(digit_count(DisplayRadix::Binary, ByteGroupSize::One), 8);
 
         assert_eq!(digit_count(DisplayRadix::Hexadecimal, ByteGroupSize::Two), 4);
+        assert_eq!(digit_count(DisplayRadix::SignedDecimal, ByteGroupSize::Two), 6);
         assert_eq!(digit_count(DisplayRadix::Decimal, ByteGroupSize::Two), 5);
         assert_eq!(digit_count(DisplayRadix::Octal, ByteGroupSize::Two), 6);
         assert_eq!(digit_count(DisplayRadix::Binary, ByteGroupSize::Two), 16);
 
         assert_eq!(digit_count(DisplayRadix::Hexadecimal, ByteGroupSize::Four), 8);
+        assert_eq!(digit_count(DisplayRadix::SignedDecimal, ByteGroupSize::Four), 11);
         assert_eq!(digit_count(DisplayRadix::Decimal, ByteGroupSize::Four), 10);
         assert_eq!(digit_count(DisplayRadix::Octal, ByteGroupSize::Four), 11);
         assert_eq!(digit_count(DisplayRadix::Binary, ByteGroupSize::Four), 32);
 
         assert_eq!(digit_count(DisplayRadix::Hexadecimal, ByteGroupSize::Eight), 16);
+        assert_eq!(digit_count(DisplayRadix::SignedDecimal, ByteGroupSize::Eight), 20);
         assert_eq!(digit_count(DisplayRadix::Decimal, ByteGroupSize::Eight), 20);
         assert_eq!(digit_count(DisplayRadix::Octal, ByteGroupSize::Eight), 22);
         assert_eq!(digit_count(DisplayRadix::Binary, ByteGroupSize::Eight), 64);
+    }
+
+    #[test]
+    fn test_short_label() {
+        assert_eq!(DisplayRadix::Hexadecimal.short_label(), "HEX");
+        assert_eq!(DisplayRadix::SignedDecimal.short_label(), "SDEC");
+        assert_eq!(DisplayRadix::Decimal.short_label(), "UDEC");
+        assert_eq!(DisplayRadix::Octal.short_label(), "OCT");
+        assert_eq!(DisplayRadix::Binary.short_label(), "BIN");
+    }
+
+    #[test]
+    fn test_format_group_signed_decimal() {
+        // 1-byte: positive, negative, min (-128), max (127)
+        assert_eq!(
+            format_group(&[0x2a], 0, DisplayRadix::SignedDecimal, ByteGroupSize::One, false, HexCase::Lower),
+            "  42"
+        );
+        assert_eq!(
+            format_group(&[0xFF], 0, DisplayRadix::SignedDecimal, ByteGroupSize::One, false, HexCase::Lower),
+            "  -1"
+        );
+        assert_eq!(
+            format_group(&[0x80], 0, DisplayRadix::SignedDecimal, ByteGroupSize::One, false, HexCase::Lower),
+            "-128"
+        );
+        assert_eq!(
+            format_group(&[0x7F], 0, DisplayRadix::SignedDecimal, ByteGroupSize::One, false, HexCase::Lower),
+            " 127"
+        );
+
+        // 2-byte: LE and BE, min/max
+        assert_eq!(
+            format_group(&[0xFE, 0xFF], 0, DisplayRadix::SignedDecimal, ByteGroupSize::Two, false, HexCase::Lower),
+            "    -2"
+        );
+        assert_eq!(
+            format_group(&[0xFF, 0xFE], 0, DisplayRadix::SignedDecimal, ByteGroupSize::Two, true, HexCase::Lower),
+            "    -2"
+        );
+        assert_eq!(
+            format_group(&[0x00, 0x80], 0, DisplayRadix::SignedDecimal, ByteGroupSize::Two, false, HexCase::Lower),
+            "-32768"
+        );
+        assert_eq!(
+            format_group(&[0x7F, 0xFF], 0, DisplayRadix::SignedDecimal, ByteGroupSize::Two, true, HexCase::Lower),
+            " 32767"
+        );
+
+        // 4-byte: LE and BE, min
+        assert_eq!(
+            format_group(
+                &[0x00, 0x00, 0x00, 0x80],
+                0,
+                DisplayRadix::SignedDecimal,
+                ByteGroupSize::Four,
+                false,
+                HexCase::Lower
+            ),
+            "-2147483648"
+        );
+        assert_eq!(
+            format_group(
+                &[0xFF, 0xFF, 0xFF, 0xFF],
+                0,
+                DisplayRadix::SignedDecimal,
+                ByteGroupSize::Four,
+                true,
+                HexCase::Lower
+            ),
+            "         -1"
+        );
+
+        // 8-byte: LE min and BE -1
+        let min_i64 = i64::MIN.to_le_bytes();
+        assert_eq!(
+            format_group(&min_i64, 0, DisplayRadix::SignedDecimal, ByteGroupSize::Eight, false, HexCase::Lower),
+            "-9223372036854775808"
+        );
+        let neg_one = (-1i64).to_be_bytes();
+        assert_eq!(
+            format_group(&neg_one, 0, DisplayRadix::SignedDecimal, ByteGroupSize::Eight, true, HexCase::Lower),
+            "                  -1"
+        );
+
+        // Partial group (slot 1 in 2-byte LE -> [0x00, 0xFF] = -256)
+        assert_eq!(
+            format_group(&[0xFF], 1, DisplayRadix::SignedDecimal, ByteGroupSize::Two, false, HexCase::Lower),
+            "  -256"
+        );
+        // Empty group -> dots matching digit_count
+        assert_eq!(
+            format_group(&[], 0, DisplayRadix::SignedDecimal, ByteGroupSize::One, false, HexCase::Lower),
+            "...."
+        );
+
+        // format_display_content trims alignment spaces
+        assert_eq!(
+            format_display_content(
+                &[0xFF, 0x00, 0x80, 0x7F],
+                0,
+                DisplayRadix::SignedDecimal,
+                ByteGroupSize::One,
+                false,
+                HexCase::Lower
+            ),
+            "-1 0 -128 127"
+        );
+        assert_eq!(
+            format_display_content(
+                &[0xFE, 0xFF, 0x01, 0x00],
+                0,
+                DisplayRadix::SignedDecimal,
+                ByteGroupSize::Two,
+                false,
+                HexCase::Lower
+            ),
+            "-2 1"
+        );
     }
 
     #[test]

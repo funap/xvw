@@ -4,7 +4,7 @@ use crate::core::radix::{ByteGroupSize, DisplayRadix, HexCase, digit_count, form
 use gpui_kit::*;
 use std::ops::Range;
 
-const HEX_METRIC_CHARS: &str = "0123456789abcdef.";
+const HEX_METRIC_CHARS: &str = "0123456789abcdef.-";
 
 pub fn ascii_byte_index_from_world_x(world_x: f32, column: ColumnLayout, scroll_x: f32, ascii_cell_width: f32) -> usize {
     let content_x = (world_x - column.start + scroll_x).max(0.0);

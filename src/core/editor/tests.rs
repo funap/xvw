@@ -1552,6 +1552,9 @@ fn test_editor_radix_group_size_and_endian() {
     assert_eq!(editor.options.group_size, ByteGroupSize::One);
     assert!(!editor.options.is_big_endian);
 
+    editor.set_radix(DisplayRadix::SignedDecimal);
+    assert_eq!(editor.options.radix, DisplayRadix::SignedDecimal);
+
     editor.set_radix(DisplayRadix::Decimal);
     assert_eq!(editor.options.radix, DisplayRadix::Decimal);
 

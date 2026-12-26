@@ -289,6 +289,9 @@ pub struct SetEncodingUtf16Be;
 pub struct SetRadixHex;
 
 #[derive(Clone, PartialEq, Action)]
+pub struct SetRadixSignedDec;
+
+#[derive(Clone, PartialEq, Action)]
 pub struct SetRadixDec;
 
 #[derive(Clone, PartialEq, Action)]

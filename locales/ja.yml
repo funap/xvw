@@ -303,6 +303,8 @@ labels:
   radix:
     hex: "16進数 (16)"
     dec: "10進数 (10)"
+    dec_signed: "10進数（符号付き）"
+    dec_unsigned: "10進数（符号なし）"
     oct: "8進数 (8)"
     bin: "2進数 (2)"
   grouping:

@@ -825,6 +825,28 @@ fn test_compute_hex_row_change_markers_endian_radix_and_deletions() {
     let full_w = hex_grid_x(src_dec.groups[0].text_end - src_dec.groups[0].text_start, cell_w);
     assert_eq!(markers_dec.underlines, vec![(origin, full_w, ChangeKind::Modified)]);
 
+    // 3b. 1-byte SignedDecimal: negative values preserve 4-char width and group underlines
+    let buf_sdec = vec![0xFF, 0x80];
+    let src_sdec = build_hex_text_source(&buf_sdec, 0, DisplayRadix::SignedDecimal, ByteGroupSize::One, false, HexCase::Upper);
+    assert_eq!(src_sdec.text.as_ref(), "  -1 -128");
+    let markers_sdec = compute_hex_row_change_markers(
+        &ch_dec,
+        &src_sdec.groups,
+        0,
+        2,
+        true,
+        DisplayRadix::SignedDecimal,
+        ByteGroupSize::One,
+        false,
+        origin,
+        cell_w,
+    );
+    let sdec_w = hex_grid_x(src_sdec.groups[1].text_end - src_sdec.groups[1].text_start, cell_w);
+    assert_eq!(
+        markers_sdec.underlines,
+        vec![(origin + hex_grid_x(src_sdec.groups[1].text_start, cell_w), sdec_w, ChangeKind::Modified)]
+    );
+
     // 4. Empty file after deleting all bytes still renders deletion tick at `origin`
     let mut ch_empty = UnsavedChanges::new();
     ch_empty.apply_edit(b"AB", 0, 2, b"");
