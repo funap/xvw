@@ -1731,7 +1731,6 @@ impl Render for HexView {
                             can_copy: view_ref.copy_range(cx).is_some(),
                             has_structure: ed.ksy_definition().is_some() || ed.parse_result().is_some(),
                             inline_structure_view: ed.structure.show_inline_structure_view,
-                            can_switch_column: view_ref.can_switch_edit_column(cx),
                             has_bookmarks,
                             has_bookmark_filter,
                             hide_unbookmarked,
@@ -1743,7 +1742,10 @@ impl Render for HexView {
                     use crate::ui::i18n::labels::bookmark_color_name;
                     use rust_i18n::t;
 
+                    let max_height = hex_context_menu_max_height(window.viewport_size().height, window.client_inset());
+
                     menu.action_context(focus_handle.clone())
+                        .max_h(max_height)
                         .menu_with_disabled(t!("menu.edit.undo").into_owned(), Box::new(Undo), state.undo_disabled())
                         .menu_with_disabled(t!("menu.edit.redo").into_owned(), Box::new(Redo), state.redo_disabled())
                         .menu_with_disabled(t!("menu.edit.cut").into_owned(), Box::new(Cut), state.cut_disabled())
@@ -1944,11 +1946,6 @@ impl Render for HexView {
                         .separator()
                         .menu(t!("view.hex.menu_find_replace").into_owned(), Box::new(ToggleSearch))
                         .menu(t!("menu.go.go_to_address").into_owned(), Box::new(crate::actions::ToggleGoToAddress))
-                        .menu_with_disabled(
-                            t!("menu.go.switch_hex_ascii").into_owned(),
-                            Box::new(crate::actions::ToggleEditColumn),
-                            state.switch_column_disabled(),
-                        )
                         .menu_with_disabled(t!("menu.edit.select_all").into_owned(), Box::new(SelectAll), state.select_all_disabled())
                         .separator()
                         .menu_with_disabled(
@@ -1972,6 +1969,14 @@ impl Render for HexView {
     }
 }
 
+const CONTEXT_MENU_WINDOW_MARGIN_PX: f32 = 8.0;
+const CONTEXT_MENU_MIN_MAX_HEIGHT_PX: f32 = 120.0;
+
+fn hex_context_menu_max_height(viewport_height: Pixels, client_inset: Option<Pixels>) -> Pixels {
+    let edge_inset = client_inset.unwrap_or(px(0.0)) + px(CONTEXT_MENU_WINDOW_MARGIN_PX);
+    (viewport_height - edge_inset * 2.0).max(px(CONTEXT_MENU_MIN_MAX_HEIGHT_PX))
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct HexContextMenuState {
     is_diff_pane: bool,
@@ -1983,7 +1988,6 @@ struct HexContextMenuState {
     can_copy: bool,
     has_structure: bool,
     inline_structure_view: bool,
-    can_switch_column: bool,
     has_bookmarks: bool,
     has_bookmark_filter: bool,
     hide_unbookmarked: bool,
@@ -2080,10 +2084,6 @@ impl HexContextMenuState {
         !self.is_diff_pane && self.inline_structure_view
     }
 
-    const fn switch_column_disabled(&self) -> bool {
-        !self.can_switch_column
-    }
-
     const fn select_all_disabled(&self) -> bool {
         !self.has_non_empty_doc
     }
@@ -2103,7 +2103,8 @@ impl HexContextMenuState {
 
 #[cfg(test)]
 mod context_menu_tests {
-    use super::HexContextMenuState;
+    use super::{HexContextMenuState, hex_context_menu_max_height};
+    use gpui_kit::px;
 
     #[test]
     fn test_diff_pane_disables_single_editor_workspace_actions() {
@@ -2117,7 +2118,6 @@ mod context_menu_tests {
             can_copy: true,
             has_structure: true,
             inline_structure_view: true,
-            can_switch_column: true,
             has_bookmarks: true,
             has_bookmark_filter: true,
             hide_unbookmarked: false,
@@ -2133,7 +2133,6 @@ mod context_menu_tests {
         assert!(!diff_state.paste_disabled());
         assert!(!diff_state.add_bookmark_disabled());
         assert!(!diff_state.clear_bookmark_disabled());
-        assert!(!diff_state.switch_column_disabled());
         assert!(!diff_state.decompress_selection_disabled());
 
         // Workspace single-editor-only actions are disabled in DiffView
@@ -2146,6 +2145,14 @@ mod context_menu_tests {
         assert!(diff_state.clear_structure_disabled());
         assert!(diff_state.add_selection_to_patterns_disabled());
         assert!(!diff_state.inline_structure_checked());
+    }
+
+    #[test]
+    fn test_hex_context_menu_max_height() {
+        assert_eq!(hex_context_menu_max_height(px(900.0), None), px(884.0));
+        assert_eq!(hex_context_menu_max_height(px(900.0), Some(px(12.0))), px(860.0));
+        assert_eq!(hex_context_menu_max_height(px(100.0), None), px(120.0));
+        assert_eq!(hex_context_menu_max_height(px(100.0), Some(px(12.0))), px(120.0));
     }
 
     #[test]
