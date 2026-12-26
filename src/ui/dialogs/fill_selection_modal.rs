@@ -1066,7 +1066,7 @@ impl FillSelectionModal {
                     "dialog.fill_selection.note_sequential",
                     width = crate::ui::i18n::labels::sequential_width_label(*width),
                     start = start,
-                    step = format!("{step:+}"),
+                    step = format_sequential_step(*step),
                     order = order_str
                 )
                 .into_owned()
@@ -1144,6 +1144,7 @@ impl Render for FillSelectionModal {
         let theme = cx.theme().clone();
 
         v_flex()
+            .track_focus(&self.focus_handle)
             .gap_3()
             .child(self.render_tab_buttons(&theme, cx))
             .child(div().h(px(148.0)).child(match self.active_tab {
@@ -1154,6 +1155,11 @@ impl Render for FillSelectionModal {
             }))
             .child(self.render_preview(&theme, cx))
     }
+}
+
+/// Formats a sequential fill step (stored as two's-complement `u64`) as a signed string (e.g. `+1`, `-1`).
+pub(crate) fn format_sequential_step(step: u64) -> String {
+    format!("{:+}", step as i64)
 }
 
 /// Formats a byte range and length for display in the Fill Selection dialog.
@@ -1292,7 +1298,8 @@ pub fn open_fill_selection_dialog(range: Range<usize>, window: &mut Window, cx: 
 
 #[cfg(test)]
 mod tests {
-    use super::format_range_summary;
+    use super::{format_range_summary, format_sequential_step};
+    use crate::core::fill::parse_step_val;
     use crate::core::format::HexCase;
 
     #[test]
@@ -1306,5 +1313,13 @@ mod tests {
         let range_ab = 0xab..0xcd;
         assert_eq!(format_range_summary(&range_ab, HexCase::Lower), "0x000000ab .. 0x000000cd (34 bytes / 0x22)");
         assert_eq!(format_range_summary(&range_ab, HexCase::Upper), "0x000000AB .. 0x000000CD (34 bytes / 0x22)");
+    }
+
+    #[test]
+    fn test_format_sequential_step() {
+        assert_eq!(format_sequential_step(0), "+0");
+        assert_eq!(format_sequential_step(1), "+1");
+        assert_eq!(format_sequential_step(parse_step_val("-1").unwrap()), "-1");
+        assert_eq!(format_sequential_step(parse_step_val("-16").unwrap()), "-16");
     }
 }
