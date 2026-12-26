@@ -106,14 +106,14 @@ impl FieldValue {
     fn format_unsigned(value: u64, radix: DisplayRadix, hex_case: crate::core::format::hex_case::HexCase) -> String {
         match radix {
             DisplayRadix::Hexadecimal => hex_case.format_prefixed_u64(value),
-            DisplayRadix::Decimal => value.to_string(),
+            DisplayRadix::Decimal | DisplayRadix::SignedDecimal => value.to_string(),
             DisplayRadix::Octal => format!("0o{value:o}"),
             DisplayRadix::Binary => format!("0b{value:b}"),
         }
     }
 
     fn format_signed(value: i64, radix: DisplayRadix, hex_case: crate::core::format::hex_case::HexCase) -> String {
-        if radix == DisplayRadix::Decimal {
+        if matches!(radix, DisplayRadix::Decimal | DisplayRadix::SignedDecimal) {
             return value.to_string();
         }
 
@@ -123,7 +123,7 @@ impl FieldValue {
             DisplayRadix::Hexadecimal => format!("{sign}{}", hex_case.format_prefixed_u64(magnitude)),
             DisplayRadix::Octal => format!("{sign}0o{magnitude:o}"),
             DisplayRadix::Binary => format!("{sign}0b{magnitude:b}"),
-            DisplayRadix::Decimal => unreachable!("decimal values return before radix formatting"),
+            DisplayRadix::Decimal | DisplayRadix::SignedDecimal => unreachable!("decimal values return before radix formatting"),
         }
     }
 }
@@ -824,7 +824,9 @@ mod tests {
         assert_eq!(FieldValue::U16(0x2A).format_with_radix(DisplayRadix::Binary), "0b101010");
         assert_eq!(FieldValue::U16(0x2A).format_with_radix(DisplayRadix::Octal), "0o52");
         assert_eq!(FieldValue::U16(0x2A).format_with_radix(DisplayRadix::Decimal), "42");
+        assert_eq!(FieldValue::U16(0x2A).format_with_radix(DisplayRadix::SignedDecimal), "42");
         assert_eq!(FieldValue::U16(0x2A).format_with_radix(DisplayRadix::Hexadecimal), "0x2a");
+        assert_eq!(FieldValue::I8(-10).format_with_radix(DisplayRadix::SignedDecimal), "-10");
         assert_eq!(FieldValue::I8(-10).format_with_radix(DisplayRadix::Hexadecimal), "-0xa");
     }
 

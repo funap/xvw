@@ -183,7 +183,9 @@ pub(super) fn hex_insert_cursor_geometry(group: HexGroupInfo, cursor_in_row: usi
         // Decimal and octal groups do not have a fixed two-character byte
         // cell, but their fixed-width group still provides a stable insertion
         // column.
-        DisplayRadix::Decimal | DisplayRadix::Octal => (group.text_end.saturating_sub(group.text_start) as f32 / expected_len.max(1) as f32).max(1.0),
+        DisplayRadix::Decimal | DisplayRadix::SignedDecimal | DisplayRadix::Octal => {
+            (group.text_end.saturating_sub(group.text_start) as f32 / expected_len.max(1) as f32).max(1.0)
+        }
     };
     let nibble_offset = if params.radix == DisplayRadix::Hexadecimal && params.has_pending_nibble {
         1.0

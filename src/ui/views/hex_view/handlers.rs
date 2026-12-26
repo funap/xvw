@@ -8,8 +8,8 @@ use crate::actions::{
     ClearAllCustomBreaks, ClearBookmark, Copy, CopyAsBase64, CopyAsBinary, CopyAsCppArray, CopyAsEscapedString, CopyAsHexDump, CopyAsHexSpaces,
     CopyAsHexStream, CopyAsJsonArray, CopyAsPrintableText, CopyAsRustArray, Cut, HideAllBookmarks, JoinLine, Paste, Redo, RemoveCustomBreakBackward,
     RemoveCustomBreakForward, RemoveCustomBreaksInRange, SearchNext, SearchPrev, SetByteOrderBigEndian, SetByteOrderLittleEndian, SetGroupSize1, SetGroupSize2,
-    SetGroupSize4, SetGroupSize8, SetRadixBin, SetRadixDec, SetRadixHex, SetRadixOct, ShowAllBookmarks, ToggleByteOrder, ToggleHideUnbookmarked, ToggleSearch,
-    Undo, UnfoldBookmarkAtCursor,
+    SetGroupSize4, SetGroupSize8, SetRadixBin, SetRadixDec, SetRadixHex, SetRadixOct, SetRadixSignedDec, ShowAllBookmarks, ToggleByteOrder,
+    ToggleHideUnbookmarked, ToggleSearch, Undo, UnfoldBookmarkAtCursor,
 };
 use crate::app_state::InsertModeState;
 use crate::core::bookmark::BookmarkColor;
@@ -1181,6 +1181,13 @@ impl HexView {
     pub(super) fn set_radix_hex(&mut self, _: &SetRadixHex, _window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |ed, cx| {
             ed.set_radix(DisplayRadix::Hexadecimal);
+            cx.notify();
+        });
+    }
+
+    pub(super) fn set_radix_signed_dec(&mut self, _: &SetRadixSignedDec, _window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |ed, cx| {
+            ed.set_radix(DisplayRadix::SignedDecimal);
             cx.notify();
         });
     }

@@ -330,6 +330,24 @@ mod tests {
     }
 
     #[test]
+    fn test_effective_copy_range_overwrite_hex_column_signed_decimal_radix() {
+        let data = b"Hello, World!";
+        let range = effective_copy_range(
+            None,
+            false,
+            5,
+            data.len(),
+            EditColumn::Hex,
+            DisplayRadix::SignedDecimal,
+            ByteGroupSize::Two,
+            Encoding::Ascii,
+            data,
+        );
+        // In signed decimal mode with Group2Bytes, group 4..6 is copied
+        assert_eq!(range, Some(4..6));
+    }
+
+    #[test]
     fn test_effective_copy_range_overwrite_ascii_column() {
         let data = "こんにちは".as_bytes(); // Each character is 3 bytes in UTF-8
         let range = effective_copy_range(

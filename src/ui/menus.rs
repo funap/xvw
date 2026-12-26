@@ -1165,6 +1165,12 @@ fn build_view_menu(locale: &str) -> MenuDef {
                         |s| s.radix == Some(DisplayRadix::Hexadecimal),
                     ),
                     MenuItemDef::action_with_condition_and_check(
+                        display_radix_label_for_locale(DisplayRadix::SignedDecimal, locale),
+                        crate::actions::SetRadixSignedDec,
+                        |s| s.has_document(),
+                        |s| s.radix == Some(DisplayRadix::SignedDecimal),
+                    ),
+                    MenuItemDef::action_with_condition_and_check(
                         display_radix_label_for_locale(DisplayRadix::Decimal, locale),
                         crate::actions::SetRadixDec,
                         |s| s.has_document(),
@@ -2266,6 +2272,8 @@ mod tests {
             "Edit: Find Next",
             "Edit: Find Previous",
             "View: Radix > Hexadecimal (16)",
+            "View: Radix > Decimal (Signed)",
+            "View: Radix > Decimal (Unsigned)",
             "View: Grouping > 1 Byte (8-bit)",
             "View: Byte Order > Little Endian",
             "View: Byte Order > Toggle Byte Order",
@@ -2630,8 +2638,30 @@ mod tests {
         }
 
         let radix_items = submenu_items(&view_menu.items, "Radix");
+        let radix_labels: Vec<&str> = radix_items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            radix_labels,
+            vec!["Hexadecimal (16)", "Decimal (Signed)", "Decimal (Unsigned)", "Octal (8)", "Binary (2)"]
+        );
         assert_eq!(find_action(radix_items, "Hexadecimal (16)"), (false, false, None));
-        assert_eq!(find_action(radix_items, "Decimal (10)"), (false, true, None));
+        assert_eq!(find_action(radix_items, "Decimal (Signed)"), (false, false, None));
+        assert_eq!(find_action(radix_items, "Decimal (Unsigned)"), (false, true, None));
+
+        let signed_state = MenuEditorState {
+            radix: Some(DisplayRadix::SignedDecimal),
+            ..state
+        };
+        let signed_menus = super::build_native_menus(&signed_state, false);
+        let signed_view_menu = signed_menus.iter().find(|m| m.name.as_ref() == "View").expect("View menu");
+        let signed_radix_items = submenu_items(&signed_view_menu.items, "Radix");
+        assert_eq!(find_action(signed_radix_items, "Decimal (Signed)"), (false, true, None));
+        assert_eq!(find_action(signed_radix_items, "Decimal (Unsigned)"), (false, false, None));
 
         let group_items = submenu_items(&view_menu.items, "Grouping");
         assert_eq!(find_action(group_items, "4 Bytes (32-bit)"), (false, true, None));

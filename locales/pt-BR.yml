@@ -303,6 +303,8 @@ labels:
   radix:
     hex: "Hexadecimal (16)"
     dec: "Decimal (10)"
+    dec_signed: "Decimal (com sinal)"
+    dec_unsigned: "Decimal (sem sinal)"
     oct: "Octal (8)"
     bin: "Binário (2)"
   grouping:

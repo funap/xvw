@@ -219,7 +219,7 @@ impl TableDelegate for StructTreeTableDelegate {
                         Box::new(crate::actions::SetRadixHex),
                     )
                     .menu_with_check(
-                        display_radix_label(DisplayRadix::Decimal),
+                        t!("labels.radix.dec").into_owned(),
                         value_radix == DisplayRadix::Decimal,
                         Box::new(crate::actions::SetRadixDec),
                     )
@@ -260,7 +260,7 @@ impl TableDelegate for StructTreeTableDelegate {
                 Box::new(crate::actions::SetRadixHex),
             )
             .menu_with_check(
-                display_radix_label(DisplayRadix::Decimal),
+                t!("labels.radix.dec").into_owned(),
                 value_radix == DisplayRadix::Decimal,
                 Box::new(crate::actions::SetRadixDec),
             )

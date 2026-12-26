@@ -589,6 +589,11 @@ impl Render for StatusBar {
                                 Box::new(SetRadixHex),
                             )
                             .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::SignedDecimal),
+                                current_radix == Some(DisplayRadix::SignedDecimal),
+                                Box::new(SetRadixSignedDec),
+                            )
+                            .menu_with_check(
                                 crate::ui::i18n::labels::display_radix_label(DisplayRadix::Decimal),
                                 current_radix == Some(DisplayRadix::Decimal),
                                 Box::new(SetRadixDec),
@@ -689,6 +694,11 @@ impl Render for StatusBar {
                                 crate::ui::i18n::labels::display_radix_label(DisplayRadix::Hexadecimal),
                                 current_radix == Some(DisplayRadix::Hexadecimal),
                                 Box::new(SetRadixHex),
+                            )
+                            .menu_with_check(
+                                crate::ui::i18n::labels::display_radix_label(DisplayRadix::SignedDecimal),
+                                current_radix == Some(DisplayRadix::SignedDecimal),
+                                Box::new(SetRadixSignedDec),
                             )
                             .menu_with_check(
                                 crate::ui::i18n::labels::display_radix_label(DisplayRadix::Decimal),

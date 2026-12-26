@@ -101,6 +101,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_action_set_encoding_utf16le))
             .on_action(cx.listener(Self::on_action_set_encoding_utf16be))
             .on_action(cx.listener(Self::on_action_set_radix_hex))
+            .on_action(cx.listener(Self::on_action_set_radix_signed_dec))
             .on_action(cx.listener(Self::on_action_set_radix_dec))
             .on_action(cx.listener(Self::on_action_set_radix_oct))
             .on_action(cx.listener(Self::on_action_set_radix_bin))
