@@ -38,21 +38,23 @@ Conçu pour être réactif, intuitif et polyvalent pour la rétro-ingénierie, l
 ## ✨ Aperçu des fonctionnalités
 
 - ⚡ **Chargement instantané de fichiers de plusieurs Go**  
-  Les E/S mappées en mémoire (`memmap2`) permettent d'ouvrir immédiatement des fichiers de plusieurs gigaoctets et des images disque avec une empreinte RAM négligeable et zéro latence.
+  Ouvrez immédiatement des fichiers de plusieurs gigaoctets et des images disque avec une empreinte mémoire minimale et un défilement fluide sans latence.
 - 🧬 **Analyse interactive Kaitai Struct**  
-  Chargez des définitions de formats `.ksy` à la volée pour disséquer des formats binaires complexes (ZIP, ELF, Mach-O, PNG, etc.) avec navigation arborescente structurée, coloration en ligne et affichage des valeurs analysées.
+  Chargez des définitions de formats `.ksy` pour explorer des formats binaires complexes (ZIP, ELF, Mach-O, PNG, etc.) grâce à une vue arborescente structurée, une coloration adaptée et des valeurs décodées.
 - 📡 **Analyse de structures Protocol Buffers (Protobuf)**  
-  Passez en mode **Protobuf** dans le panneau **Structure** pour décoder des flux wire bruts depuis n'importe quel décalage de départ (ou depuis la position du curseur / la sélection) avec sélection interactive du type par champ (`int`/`sint`/`uint`/`bool`/`fixed`/`float`/`string`/`bytes`/`message`/`packed`). Chargez des schémas `.proto` (avec prise en charge des `import` transitifs et des Well-Known Types intégrés) pour remplir automatiquement les noms de champs, types, messages racines et libellés d'énumérations.
+  Décodez des données Protocol Buffers depuis n'importe quel décalage ou sélection — même sans schéma — en choisissant comment interpréter chaque champ. Chargez des fichiers `.proto` pour afficher automatiquement les noms de champs, les types, les messages imbriqués et les libellés d'énumérations.
+- 🛡️ **Analyse par règles YARA**  
+  Analysez un fichier entier ou une plage sélectionnée avec des fichiers et dossiers de règles `.yar` / `.yara` pour détecter des signatures et motifs personnalisés. Activez ou désactivez les règles, filtrez et triez les résultats, consultez les balises et métadonnées et sautez directement à chaque correspondance dans l'éditeur.
 - ✂️ **Sauts de ligne logiques personnalisés**  
-  Appuyez sur `Entrée` n'importe où pour couper les lignes aux frontières naturelles des paquets ou des enregistrements au lieu d'être figé dans une grille de 16 octets. Appuyez de nouveau sur `Entrée` en début de ligne pour annuler le saut, ou sur `Shift+Entrée` pour supprimer tous les sauts personnalisés dans la plage sélectionnée. Appuyez sur `Cmd+J` / `Ctrl+J` pour joindre des lignes.
+  Coupez les lignes librement aux frontières naturelles des paquets ou enregistrements au lieu d'être figé dans une grille fixe de 16 octets, et joignez ou réinitialisez facilement vos sauts personnalisés à tout moment.
 - 🔍 **Inspecteur de données en temps réel**  
-  Inspectez n'importe quel octet ou sélection décodé simultanément en `i8`–`i64`, `u8`–`u64` (petit/grand boutiste), `f32`/`f64`, horodatages Unix, bits binaires et représentations de caractères.
+  Consultez instantanément les octets sélectionnés décodés en entiers (petit/grand boutiste), nombres à virgule flottante, horodatages Unix, bits binaires et caractères texte.
 - 📊 **Carte visuelle 2D et vue d'entropie**  
-  Affichez les valeurs d'octets sous forme de bitmap 2D avec des modes niveaux de gris, catégories d'octets et arc-en-ciel afin d'identifier visuellement les segments de code, les sections compressées et les charges chiffrées.
-- 📦 **Recherche de flux compressés et extraction de sélection (Zlib, Gzip, Raw Deflate, Zstd et Base64)**  
-  Sélectionnez **Zlib**, **Gzip** ou **Zstd** dans le panneau **Compression** pour rechercher des flux compressés intégrés dans les binaires (avec vérification de somme de contrôle Adler-32 / CRC-32 & ISIZE / XXH64), trier les résultats par adresse, taille ou aperçu, sauter directement vers chaque flux et ouvrir les données décompressées dans un nouvel onglet modifiable ; ou faites un clic droit sur une plage d'octets sélectionnée (ou ouvrez le menu **Analyse**) et choisissez **Décompresser la sélection** (**Zlib**, **Gzip**, **Raw Deflate**, **Zstd** ou **Base64**) pour l'extraire directement dans un nouvel onglet de tampon.
+  Visualisez un fichier entier sous forme de carte 2D avec des modes niveaux de gris, catégories d'octets et arc-en-ciel pour repérer en un coup d'œil segments de code, sections compressées et données chiffrées.
+- 📦 **Recherche de flux compressés et extraction de sélection**  
+  Trouvez automatiquement les flux Zlib, Gzip et Zstd intégrés, sautez directement vers chacun d'eux et ouvrez le contenu décompressé dans un nouvel onglet modifiable — ou décompressez toute plage sélectionnée (Zlib, Gzip, Raw Deflate, Zstd ou Base64) directement dans un nouvel onglet.
 - ⚖️ **Diff binaire côte à côte synchronisé et export de rapport HTML**  
-  Comparez deux fichiers binaires côte à côte avec défilement synchronisé, compteurs de différences et mise en évidence claire des écarts, et exportez les comparaisons en rapports HTML5 autonomes via une fenêtre d'options (avec valeurs par défaut persistantes dans **Paramètres → EXPORT HTML DES DIFFÉRENCES**), prenant en charge les dispositions Côte à côte/Unifié, le thème de l'application ou n'importe quel thème intégré de `xvw`, des fonctions JS interactives intégrées activables/désactivables (navigation, sélecteur de disposition, inspecteur d'octets), les sommes de contrôle SHA-256/CRC32 et des feuilles de style d'impression.
+  Comparez deux fichiers binaires côte à côte avec défilement synchronisé, compteurs de différences et mise en évidence claire, et exportez des rapports HTML autonomes faciles à partager avec mises en page, thèmes, sommes de contrôle et contrôles interactifs personnalisables.
 - 📝 **Bloc-notes intégré**  
   Notez vos idées, consignez vos découvertes et prenez des notes directement à côté des données binaires sans quitter votre espace d'analyse.
 - 🌐 **Plus de 40 encodages de texte**  
@@ -62,7 +64,7 @@ Conçu pour être réactif, intuitif et polyvalent pour la rétro-ingénierie, l
 - 🎯 **Aller à l'adresse et sélection de plage**  
   Sautez à n'importe quel décalage (hexadécimal, décimal, relatif ou pourcentage) ou sélectionnez des plages d'adresses (par ex. `0x20..0x1ff`).
 - ⌨️ **Raccourcis inspirés de Vim**  
-  Naviguez sans effort avec `h`/`j`/`k`/`l`, étendez les sélections avec `Shift` et recherchez avec `/` des motifs hexadécimaux, du texte et des expressions régulières.
+  Naviguez sans effort avec `h`/`j`/`k`/`l`, étendez les sélections avec `Shift` et recherchez des motifs hexadécimaux, du texte et des expressions régulières avec `/`.
 
 ---
 
@@ -171,7 +173,7 @@ xvw --diff a.bin b.bin --export-html report.html \
   --diff-layout unified --diff-theme "Tokyo Night" --diff-no-interactive
 
 # Ouvrir un fichier directement avec un panneau latéral précis
-# (Options : files, strings, compression (ou zlib/gzip/zstd), structure, inspector, map, checksum, bookmarks)
+# (Options : files, strings, compression (ou zlib/gzip/zstd), structure, inspector, map, checksum, bookmarks, yara)
 xvw binary.bin --panel map
 
 # Afficher toutes les options CLI et les drapeaux d'export Diff HTML en mode headless

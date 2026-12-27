@@ -38,21 +38,23 @@ Progettato per essere reattivo, intuitivo e versatile per il reverse engineering
 ## ✨ Funzionalità in sintesi
 
 - ⚡ **Caricamento istantaneo di file da molti GB**  
-  L'I/O mappato in memoria (`memmap2`) consente di aprire istantaneamente file da diversi gigabyte e dump di dischi con un consumo di RAM trascurabile e zero ritardi.
+  Apri immediatamente file da diversi gigabyte e immagini disco con un consumo minimo di memoria e uno scorrimento fluido e senza rallentamenti.
 - 🧬 **Analisi interattiva con Kaitai Struct**  
-  Carica definizioni di formato `.ksy` a runtime per dissezionare formati binari complessi (ZIP, ELF, Mach-O, PNG, ecc.) con navigazione ad albero strutturato, evidenziazioni colorate inline e valori analizzati.
+  Carica definizioni di formato `.ksy` per esplorare formati binari complessi (ZIP, ELF, Mach-O, PNG e altri) con vista ad albero strutturata, evidenziazioni colorate e valori decodificati.
 - 📡 **Analisi di strutture Protocol Buffers (Protobuf)**  
-  Passa alla modalità **Protobuf** nel pannello **Struttura** per decodificare flussi wire grezzi da qualsiasi offset iniziale (o dalla posizione del cursore/intervallo selezionato) con selezione interattiva del tipo per campo (`int`/`sint`/`uint`/`bool`/`fixed`/`float`/`string`/`bytes`/`message`/`packed`). Carica schemi `.proto` (con supporto a `import` transitivi e Well-Known Types integrati) per compilare automaticamente nomi dei campi, tipi, messaggi radice ed etichette degli enum.
+  Decodifica dati Protocol Buffers da qualsiasi offset o selezione — anche senza schema — scegliendo come interpretare ogni campo. Carica file `.proto` per visualizzare automaticamente nomi dei campi, tipi, messaggi annidati ed etichette degli enum.
+- 🛡️ **Scansione con regole YARA**  
+  Scansiona un intero file o un intervallo selezionato con file e cartelle di regole `.yar` / `.yara` per rilevare firme e pattern personalizzati. Attiva o disattiva le regole, filtra e ordina i risultati, ispeziona tag e metadati e salta direttamente a ogni corrispondenza nell'editor.
 - ✂️ **Interruzioni di riga logiche personalizzate**  
-  Premi `Invio` in qualsiasi punto per andare a capo sui confini naturali di pacchetti o record invece di restare vincolato a una griglia rigida da 16 byte. Premi di nuovo `Invio` all'inizio di una riga per annullare l'interruzione, oppure `Shift+Invio` per rimuovere tutte le interruzioni personalizzate nell'intervallo selezionato. Premi `Cmd+J` / `Ctrl+J` per riunire le righe.
+  Vai a capo liberamente sui confini naturali di pacchetti o record invece di restare vincolato a una griglia fissa da 16 byte, e unisci le righe o ripristina le interruzioni personalizzate quando serve.
 - 🔍 **Ispettore dati in tempo reale**  
-  Ispeziona qualsiasi byte o selezione decodificati simultaneamente in `i8`–`i64`, `u8`–`u64` (Little/Big Endian), `f32`/`f64`, timestamp Unix, bit binari e rappresentazioni testuali.
+  Visualizza i byte selezionati decodificati in tempo reale come interi (Little/Big Endian), numeri in virgola mobile, timestamp Unix, bit binari e caratteri di testo tutti insieme.
 - 📊 **Mappa visiva 2D e vista entropia**  
-  Visualizza i valori dei byte come bitmap 2D con modalità scala di grigi, categoria di byte e arcobaleno per individuare a colpo d'occhio segmenti di codice, sezioni compresse e payload cifrati.
-- 📦 **Ricerca di flussi compressi ed estrazione della selezione (Zlib, Gzip, Raw Deflate, Zstd e Base64)**  
-  Seleziona **Zlib**, **Gzip** o **Zstd** nel pannello **Compressione** per scansionare i binari alla ricerca di flussi compressi incorporati (con verifica checksum Adler-32 / CRC-32 & ISIZE / XXH64), ordinare i risultati per indirizzo, dimensione o anteprima, saltare direttamente a ciascun flusso e aprire il payload decompresso in una nuova scheda modificabile; oppure fai clic destro su qualsiasi intervallo di byte selezionato (o apri il menu **Analisi**) e scegli **Decomprimi selezione** (**Zlib**, **Gzip**, **Raw Deflate**, **Zstd** o **Base64**) per estrarlo direttamente in una nuova scheda buffer.
+  Visualizza un intero file come mappa 2D con modalità scala di grigi, categoria di byte e arcobaleno per individuare a colpo d'occhio segmenti di codice, sezioni compresse e dati cifrati.
+- 📦 **Ricerca di flussi compressi ed estrazione della selezione**  
+  Trova automaticamente flussi Zlib, Gzip e Zstd incorporati, salta direttamente a ciascuno e apri il contenuto decompresso in una nuova scheda modificabile — oppure decomprimi qualsiasi intervallo selezionato (Zlib, Gzip, Raw Deflate, Zstd o Base64) direttamente in una nuova scheda.
 - ⚖️ **Diff affiancato sincronizzato ed esportazione di report HTML**  
-  Confronta due file binari fianco a fianco con scorrimento sincronizzato, contatori delle differenze ed evidenziazioni chiare dei delta, ed esporta i confronti come report HTML5 autonomi tramite una finestra di opzioni (con valori predefiniti persistenti in **Impostazioni → ESPORTAZIONE DIFF HTML**), con supporto per layout Affiancato/Unificato, Segui il tema dell'app o qualsiasi tema integrato di `xvw`, funzionalità JS interattive inline attivabili/disattivabili (navigazione, selettore layout, ispettore byte), checksum SHA-256/CRC32 e fogli di stile per la stampa.
+  Confronta due file binari fianco a fianco con scorrimento sincronizzato, contatori delle differenze ed evidenziazioni chiare, ed esporta report HTML autonomi facili da condividere con layout, temi, checksum e controlli interattivi di ispezione personalizzabili.
 - 📝 **Blocco note integrato**  
   Annota idee, registra scoperte e prendi appunti direttamente accanto ai dati binari senza lasciare il tuo spazio di analisi.
 - 🌐 **Oltre 40 codifiche di testo**  
@@ -62,7 +64,7 @@ Progettato per essere reattivo, intuitivo e versatile per il reverse engineering
 - 🎯 **Vai all'indirizzo e selezione di intervalli**  
   Salta a qualsiasi offset (esadecimale, decimale, relativo o percentuale) oppure seleziona intervalli di indirizzi (es. `0x20..0x1ff`).
 - ⌨️ **Scorciatoie ispirate a Vim**  
-  Naviga con agilità tramite `h`/`j`/`k`/`l`, estendi le selezioni con i modificatori `Shift` e cerca con `/` pattern esadecimali, testo ed espressioni regolari.
+  Naviga con agilità tramite `h`/`j`/`k`/`l`, estendi le selezioni con `Shift` e cerca pattern esadecimali, testo ed espressioni regolari con `/`.
 
 ---
 
@@ -171,7 +173,7 @@ xvw --diff a.bin b.bin --export-html report.html \
   --diff-layout unified --diff-theme "Tokyo Night" --diff-no-interactive
 
 # Apri un file direttamente con un pannello laterale specifico
-# (Opzioni: files, strings, compression (o zlib/gzip/zstd), structure, inspector, map, checksum, bookmarks)
+# (Opzioni: files, strings, compression (o zlib/gzip/zstd), structure, inspector, map, checksum, bookmarks, yara)
 xvw binary.bin --panel map
 
 # Mostra tutte le opzioni CLI e i flag di esportazione Diff HTML headless

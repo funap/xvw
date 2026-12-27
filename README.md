@@ -38,21 +38,23 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
 ## ✨ Features at a Glance
 
 - ⚡ **Instant Multi-GB File Loading**  
-  Memory-mapped I/O (`memmap2`) allows gigabyte-sized files and disk dumps to open immediately with negligible RAM usage and zero lag.
+  Open gigabyte-sized files and disk images immediately with minimal memory usage and smooth, lag-free scrolling.
 - 🧬 **Interactive Kaitai Struct Parsing**  
-  Load `.ksy` format definitions at runtime to dissect complex binary formats (ZIP, ELF, Mach-O, PNG, etc.) with structured tree navigation, inline color highlights, and parsed values.
+  Load `.ksy` format definitions to explore complex binary formats (ZIP, ELF, Mach-O, PNG, and more) with a structured tree view, color-coded highlights, and decoded field values.
 - 📡 **Protocol Buffers (Protobuf) Structure Analysis**  
-  Switch to **Protobuf** mode in the Structure panel to decode raw wire streams from any start offset (or cursor/selection range) with interactive per-field type selection (`int`/`sint`/`uint`/`bool`/`fixed`/`float`/`string`/`bytes`/`message`/`packed`). Load `.proto` schemas (with transitive `import` and built-in Well-Known Types) to automatically populate field names, types, root messages, and enum labels.
+  Decode Protocol Buffers data starting from any offset or selection—even without a schema—by choosing how each field should be interpreted. Load `.proto` schema files to automatically display field names, types, nested messages, and enum labels.
+- 🛡️ **YARA Rule Scanning**  
+  Scan an entire file or a selected range with `.yar` / `.yara` rule files and folders to detect signatures and custom patterns. Toggle rules on or off, filter and sort results, inspect tags and metadata, and jump directly to each match in the editor.
 - ✂️ **Custom Logical Line Breaks**  
-  Hit `Enter` anywhere to break lines at natural packet or record boundaries instead of being locked into a rigid 16-byte grid. Press `Enter` again at the start of a line to revert the break, or `Shift+Enter` to remove all custom breaks in the selected range. Press `Cmd+J` / `Ctrl+J` to join lines back.
+  Break lines freely at natural packet or record boundaries instead of being locked to a fixed 16-byte grid, and easily join or reset custom breaks whenever needed.
 - 🔍 **Real-Time Data Inspector**  
-  Inspect any byte or selection decoded simultaneously into `i8`–`i64`, `u8`–`u64` (Little/Big Endian), `f32`/`f64`, Unix timestamps, binary bits, and character representations.
+  View the selected bytes decoded in real time as integers (Little/Big Endian), floating-point numbers, Unix timestamps, binary bits, and text characters all at once.
 - 📊 **2D Visual Map & Entropy View**  
-  Render byte values as a 2D bitmap with grayscale, byte-category, and rainbow color modes to visually identify code segments, compressed sections, and encrypted payloads.
-- 📦 **Compressed Stream Search & Selection Extraction (Zlib, Gzip, Raw Deflate, Zstd & Base64)**  
-  Select **Zlib**, **Gzip**, or **Zstd** in the Compression panel to scan binaries for embedded compressed streams (with Adler-32 / CRC-32 & ISIZE / XXH64 checksum verification), sort results by address, size, or preview, jump straight to each stream, and open the decompressed payload in a new editable document tab — or right-click any selected byte range (or open the **Analysis** menu) and choose **Decompress Selection** (**Zlib**, **Gzip**, **Raw Deflate**, **Zstd**, or **Base64**) to extract it directly into a new buffer tab.
+  Visualize an entire file as a 2D map with grayscale, byte-category, and rainbow color modes to spot code segments, compressed sections, and encrypted data at a glance.
+- 📦 **Compressed Stream Search & Selection Extraction**  
+  Automatically find embedded Zlib, Gzip, and Zstd streams, jump straight to each one, and open the decompressed content in a new editable tab—or decompress any selected range (Zlib, Gzip, Raw Deflate, Zstd, or Base64) directly into a new tab.
 - ⚖️ **Synchronized Side-by-Side Diff & HTML Report Export**  
-  Compare two binary files side by side with synchronized scrolling, difference counters, and clear delta highlights, and export comparisons as self-contained HTML5 diff reports via an options modal (with persistent defaults in **Settings → DIFF HTML EXPORT**), supporting Side-by-Side/Unified layouts, Follow App or any embedded `xvw` theme, toggleable inline interactive JS features (navigation, layout switcher, byte inspector), SHA-256/CRC32 checksums, and print stylesheets.
+  Compare two binary files side by side with synchronized scrolling, difference counters, and clear highlights, and export shareable standalone HTML reports with customizable layouts, themes, checksums, and interactive inspection controls.
 - 📝 **Integrated Scratchpad**  
   Jot down thoughts, track findings, and take notes directly alongside binary data without leaving your analysis workspace.
 - 🌐 **40+ Text Encodings**  
@@ -62,7 +64,7 @@ Engineered to be snappy, intuitive, and versatile for reverse engineering, firmw
 - 🎯 **Go to Address & Range Selection**  
   Jump to any offset (hex, decimal, relative, or percentage) or select address ranges (e.g. `0x20..0x1ff`).
 - ⌨️ **Vim-Inspired Keybindings**  
-  Navigate effortlessly with `h`/`j`/`k`/`l`, expand selections with `Shift` modifiers, and search with `/` across hex patterns, text, and regex.
+  Navigate effortlessly with `h`/`j`/`k`/`l`, expand selections with `Shift`, and search hex patterns, text, and regular expressions with `/`.
 
 ---
 
@@ -171,7 +173,7 @@ xvw --diff a.bin b.bin --export-html report.html \
   --diff-layout unified --diff-theme "Tokyo Night" --diff-no-interactive
 
 # Open a file directly with a specific sidebar panel
-# (Options: files, strings, compression (or zlib/gzip/zstd), structure, inspector, map, checksum, bookmarks)
+# (Options: files, strings, compression (or zlib/gzip/zstd), structure, inspector, map, checksum, bookmarks, yara)
 xvw binary.bin --panel map
 
 # Show full CLI options and headless Diff HTML export flags
