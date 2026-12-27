@@ -833,7 +833,7 @@ settings:
   unit_rows: "lignes"
   reset_dialog:
     title: "Réinitialiser tous les paramètres"
-    message: "Restaurer les préférences de langue, thème, éditeur, coloration des octets, analyse de structure et export HTML de différences à leurs valeurs par défaut ?"
+    message: "Restaurer les préférences de langue, thème, éditeur, coloration des octets, analyse de structure, export HTML de différences et YARA à leurs valeurs par défaut ?"
   validation:
     font_family_empty: "La famille de police ne peut pas être vide"
     enter_number: "Saisissez un nombre (%{min}–%{max})"

@@ -637,6 +637,9 @@ impl SettingsView {
         let preview_state = theme_preview_state.clone();
         let all_themes_for_sub = all_themes.clone();
         let sub = cx.observe_keystrokes(move |_this, event, window, cx| {
+            if !preview_state.borrow().is_open() {
+                return;
+            }
             let is_list = event.context_stack.iter().any(|c| c.contains("List"));
             if is_list && !event.keystroke.modifiers.modified() {
                 let is_nav = event.keystroke.key == "down"

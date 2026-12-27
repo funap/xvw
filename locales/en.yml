@@ -833,7 +833,7 @@ settings:
   unit_rows: "rows"
   reset_dialog:
     title: "Reset All Settings"
-    message: "Restore Language, Theme, Editor, Byte Coloring, Structure Analysis, and Diff HTML Export preferences to their default values?"
+    message: "Restore Language, Theme, Editor, Byte Coloring, Structure Analysis, Diff HTML Export, and YARA preferences to their default values?"
   validation:
     font_family_empty: "Font family cannot be empty"
     enter_number: "Enter a number (%{min}–%{max})"

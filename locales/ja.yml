@@ -833,7 +833,7 @@ settings:
   unit_rows: "行"
   reset_dialog:
     title: "すべての設定をリセット"
-    message: "言語、テーマ、エディタ、バイト色分け、構造解析、および差分 HTML エクスポートの設定をデフォルト値に戻しますか？"
+    message: "言語、テーマ、エディタ、バイト色分け、構造解析、差分 HTML エクスポート、および YARA の設定をデフォルト値に戻しますか？"
   validation:
     font_family_empty: "フォントファミリーを入力してください"
     enter_number: "数値を入力してください (%{min}–%{max})"

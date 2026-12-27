@@ -833,7 +833,7 @@ settings:
   unit_rows: "filas"
   reset_dialog:
     title: "Restablecer todos los ajustes"
-    message: "¿Restaurar las preferencias de idioma, tema, editor, coloración de bytes, análisis de estructura y exportación HTML de diferencias a sus valores predeterminados?"
+    message: "¿Restaurar las preferencias de idioma, tema, editor, coloración de bytes, análisis de estructura, exportación HTML de diferencias y YARA a sus valores predeterminados?"
   validation:
     font_family_empty: "La familia de fuente no puede estar vacía"
     enter_number: "Introduce un número (%{min}–%{max})"

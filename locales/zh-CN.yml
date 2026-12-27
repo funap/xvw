@@ -833,7 +833,7 @@ settings:
   unit_rows: "行"
   reset_dialog:
     title: "重置所有设置"
-    message: "是否将语言、主题、编辑器、字节着色、结构分析和差异 HTML 导出偏好恢复为默认值？"
+    message: "是否将语言、主题、编辑器、字节着色、结构分析、差异 HTML 导出和 YARA 偏好恢复为默认值？"
   validation:
     font_family_empty: "字体系列不能为空"
     enter_number: "请输入数字 (%{min}–%{max})"
