@@ -529,7 +529,7 @@ impl YaraPanel {
             }
         });
         self.scan_task = Some(task);
-        let progress_for_poll = Arc::clone(&progress);
+        let progress_for_poll = Arc::clone(&self.scan_progress);
         let poll_task = cx.spawn(async move |this, cx| {
             let mut last_snapshot = progress_for_poll.snapshot();
             loop {

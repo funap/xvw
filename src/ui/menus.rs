@@ -514,8 +514,11 @@ pub fn collect_palette_commands_with_aliases(menus: &[MenuDef], alias_menus: &[M
 /// `OpenScratchpadFile`) remain separate entries.
 fn deduplicate_palette_commands(commands: Vec<PaletteCommand>) -> Vec<PaletteCommand> {
     let mut unique: Vec<PaletteCommand> = Vec::with_capacity(commands.len());
+    let mut seen: Vec<Box<dyn Action>> = Vec::with_capacity(commands.len());
     for cmd in commands {
-        if !unique.iter().any(|existing| existing.action.partial_eq(cmd.action.as_ref())) {
+        let action = (cmd.action)();
+        if !seen.iter().any(|existing| existing.partial_eq(action.as_ref())) {
+            seen.push(action);
             unique.push(cmd);
         }
     }
@@ -2959,10 +2962,11 @@ mod tests {
         use crate::settings::language::LOCALE_EN;
 
         let commands = super::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
+        let actions: Vec<Box<dyn gpui_kit::Action>> = commands.iter().map(|c| (c.action)()).collect();
         for i in 0..commands.len() {
             for j in (i + 1)..commands.len() {
                 assert!(
-                    !commands[i].action.partial_eq(commands[j].action.as_ref()),
+                    !actions[i].partial_eq(actions[j].as_ref()),
                     "duplicate palette action found: '{}' and '{}'",
                     commands[i].title,
                     commands[j].title
@@ -2970,7 +2974,7 @@ mod tests {
             }
         }
 
-        let count_action = |target: &dyn gpui_kit::Action| commands.iter().filter(|c| c.action.partial_eq(target)).count();
+        let count_action = |target: &dyn gpui_kit::Action| actions.iter().filter(|a| a.partial_eq(target)).count();
         assert_eq!(count_action(&crate::actions::QuickOpen), 1);
         assert_eq!(count_action(&crate::actions::NextDifference), 1);
         assert_eq!(count_action(&crate::actions::ToggleRightPanel), 1);

@@ -98,6 +98,8 @@ pub fn parse_shortcut_to_keystroke(s: &str) -> Option<Keystroke> {
 
     // Direct GPUI parse if formatted with hyphens like "cmd-s" or "ctrl-shift-p"
     if s.contains('-')
+        && !s.contains('+')
+        && !s.starts_with(['⌃', '⌥', '⇧', '⌘'])
         && let Ok(stroke) = Keystroke::parse_with_os(s, current_os())
     {
         return Some(stroke);
@@ -334,6 +336,14 @@ mod tests {
         let stroke = parse_shortcut_to_keystroke("⌘+").unwrap();
         assert!(stroke.modifiers.platform);
         assert_eq!(stroke.key, "+");
+
+        let stroke = parse_shortcut_to_keystroke("⌘-").unwrap();
+        assert!(stroke.modifiers.platform);
+        assert_eq!(stroke.key, "-");
+
+        let stroke = parse_shortcut_to_keystroke("ctrl-s").unwrap();
+        assert!(stroke.modifiers.control);
+        assert_eq!(stroke.key, "s");
 
         let stroke = parse_shortcut_to_keystroke("+").unwrap();
         assert!(!stroke.modifiers.control && !stroke.modifiers.platform && !stroke.modifiers.shift && !stroke.modifiers.alt);
