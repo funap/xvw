@@ -583,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "Mostra/nascondi pannello sinistro (%{shortcut})"
   toggle_scratchpad_tooltip: "Mostra/nascondi blocco note (%{shortcut})"
   settings_tooltip: "Impostazioni (%{shortcut})"
-  about_tooltip: "Informazioni su XVW"
+  about_tooltip: "Informazioni su xvw"
 
 activity_bar:
   files: "Esplora file"

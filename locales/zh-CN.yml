@@ -583,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "切换左侧面板 (%{shortcut})"
   toggle_scratchpad_tooltip: "切换草稿本 (%{shortcut})"
   settings_tooltip: "设置 (%{shortcut})"
-  about_tooltip: "关于 XVW"
+  about_tooltip: "关于 xvw"
 
 activity_bar:
   files: "文件资源管理器"

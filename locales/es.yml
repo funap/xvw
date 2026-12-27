@@ -583,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "Alternar panel izquierdo (%{shortcut})"
   toggle_scratchpad_tooltip: "Alternar bloc de notas (%{shortcut})"
   settings_tooltip: "Ajustes (%{shortcut})"
-  about_tooltip: "Acerca de XVW"
+  about_tooltip: "Acerca de xvw"
 
 activity_bar:
   files: "Explorador de archivos"

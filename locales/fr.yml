@@ -583,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "Basculer le panneau gauche (%{shortcut})"
   toggle_scratchpad_tooltip: "Basculer le bloc-notes (%{shortcut})"
   settings_tooltip: "Paramètres (%{shortcut})"
-  about_tooltip: "À propos de XVW"
+  about_tooltip: "À propos de xvw"
 
 activity_bar:
   files: "Explorateur de fichiers"
@@ -1589,7 +1589,7 @@ view:
     copied_table: "Tableau copié en Markdown"
     linked_binary_tooltip: "Binaire lié : %{path}"
     switch_tooltip: "Changer de bloc-notes (%{shortcut})"
-    switch_note_palette_shortcut: "Palette de notes... (%{shortcut})"
+    switch_note_palette_shortcut: "Changer de note... (%{shortcut})"
     no_saved_yet: "Aucun bloc-notes enregistré"
     mode_edit_tooltip: "Édition — Source Markdown (%{shortcut} pour basculer)"
     mode_split_tooltip: "Scindé — Éditeur et aperçu (%{shortcut} pour basculer)"

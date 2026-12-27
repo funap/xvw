@@ -583,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "Toggle Left Panel (%{shortcut})"
   toggle_scratchpad_tooltip: "Toggle Scratchpad (%{shortcut})"
   settings_tooltip: "Settings (%{shortcut})"
-  about_tooltip: "About XVW"
+  about_tooltip: "About xvw"
 
 activity_bar:
   files: "Files Explorer"
