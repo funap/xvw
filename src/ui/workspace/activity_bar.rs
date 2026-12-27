@@ -124,31 +124,24 @@ impl Render for ActivityBar {
                     .child(self.render_icon(Activity::Patterns, IconName::Highlighter, activity_tooltip(Activity::Patterns, is_macos), cx)),
             )
             .child(
-                div()
-                    .pt_2()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .border_t_1()
-                    .border_color(border_color.opacity(0.6))
-                    .child(
-                        div()
-                            .id("activity-settings")
-                            .cursor_pointer()
-                            .w(px(34.0))
-                            .h(px(34.0))
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(muted_color)
-                            .hover(move |style| style.text_color(foreground_color).bg(hover_bg))
-                            .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(settings_tip.clone())).into())
-                            .on_click(cx.listener(move |_, _, _window, cx| {
-                                cx.emit(ActivityBarEvent::OpenSettings);
-                            }))
-                            .child(Icon::new(IconName::Settings).size(px(20.0))),
-                    ),
+                div().pt_2().w_full().flex().justify_center().child(
+                    div()
+                        .id("activity-settings")
+                        .cursor_pointer()
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(muted_color)
+                        .hover(move |style| style.text_color(foreground_color).bg(hover_bg))
+                        .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(settings_tip.clone())).into())
+                        .on_click(cx.listener(move |_, _, _window, cx| {
+                            cx.emit(ActivityBarEvent::OpenSettings);
+                        }))
+                        .child(Icon::new(IconName::Settings).size(px(20.0))),
+                ),
             )
     }
 }
