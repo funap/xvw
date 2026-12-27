@@ -553,7 +553,6 @@ impl Render for DataInspectorPanel {
         let mut unix_time_32 = "--".to_string();
         let mut unix_time_64 = "--".to_string();
         let mut ascii_val = "--".to_string();
-        let mut utf8_val = "--".to_string();
         let mut utf16_val = "--".to_string();
 
         if !bytes_at_cursor.is_empty() {
@@ -610,54 +609,19 @@ impl Render for DataInspectorPanel {
             unix_time_64 = self.format_unix_time(i64_val_raw);
         }
 
-        if !bytes_at_cursor.is_empty() {
-            let first_byte = bytes_at_cursor[0];
-            let expected_len = if first_byte & 0x80 == 0 {
-                1
-            } else if first_byte & 0xE0 == 0xC0 {
-                2
-            } else if first_byte & 0xF0 == 0xE0 {
-                3
-            } else if first_byte & 0xF8 == 0xF0 {
-                4
-            } else {
-                0
-            };
+        let (utf8_val, utf8_byte_len) = decode_utf8_preview(&bytes_at_cursor);
 
-            let mut decoded = false;
-            if expected_len > 0
-                && expected_len <= bytes_at_cursor.len()
-                && let Ok(s) = std::str::from_utf8(&bytes_at_cursor[0..expected_len])
-                && let Some(c) = s.chars().next()
-            {
-                if !c.is_control() {
-                    utf8_val = format!("'{}'", c);
-                } else {
-                    utf8_val = ".".to_string();
-                }
-                decoded = true;
-            }
-            if !decoded {
-                utf8_val = ".".to_string();
-            }
-        }
-
-        let (current_encoding, current_enc_val) = if let Some(ed) = &self.editor {
+        let current_encoding_info = if let Some(ed) = &self.editor {
             let ed = ed.read(cx);
             let enc = ed.options.encoding;
             if !enc.is_primary() {
-                let mut val = ".".to_string();
-                if !bytes_at_cursor.is_empty()
-                    && let Some((c, _)) = enc.decode_char_at(&bytes_at_cursor, 0)
-                {
-                    val = format!("'{}'", c);
-                }
-                (Some(enc.label()), Some(val))
+                let (val, len) = decode_encoding_preview(&bytes_at_cursor, enc);
+                Some((enc.label(), val, len))
             } else {
-                (None, None)
+                None
             }
         } else {
-            (None, None)
+            None
         };
 
         let is_input_focused = self.edit_input.read(cx).focus_handle(cx).is_focused(window);
@@ -895,10 +859,10 @@ impl Render for DataInspectorPanel {
                 .child(self.render_row(None, 8, "UnixTime64", unix_time_64, &font_family, &view, window, theme, is_read_only))
                 .child(self.render_section_header(t!("panel.inspector.section_text").into_owned(), theme))
                 .child(self.render_row(None, 1, "ASCII", ascii_val, &font_family, &view, window, theme, is_read_only))
-                .child(self.render_row(None, 1, "UTF-8", utf8_val, &font_family, &view, window, theme, is_read_only))
+                .child(self.render_row(None, utf8_byte_len, "UTF-8", utf8_val, &font_family, &view, window, theme, is_read_only))
                 .child(self.render_row(None, 2, "UTF-16", utf16_val, &font_family, &view, window, theme, is_read_only))
-                .when_some(current_encoding.zip(current_enc_val), |parent, (enc_label, enc_val)| {
-                    parent.child(self.render_row(None, 1, enc_label, enc_val, &font_family, &view, window, theme, is_read_only))
+                .when_some(current_encoding_info, |parent, (enc_label, enc_val, enc_byte_len)| {
+                    parent.child(self.render_row(None, enc_byte_len, enc_label, enc_val, &font_family, &view, window, theme, is_read_only))
                 })
                 .into_any_element()
         };
@@ -927,9 +891,49 @@ impl Focusable for DataInspectorPanel {
     }
 }
 
+/// Decodes the leading UTF-8 character preview and its byte length (1..=4, or 1 on fallback).
+pub(crate) fn decode_utf8_preview(bytes: &[u8]) -> (String, usize) {
+    if bytes.is_empty() {
+        return ("--".to_string(), 1);
+    }
+    let first_byte = bytes[0];
+    let expected_len = if first_byte & 0x80 == 0 {
+        1
+    } else if first_byte & 0xE0 == 0xC0 {
+        2
+    } else if first_byte & 0xF0 == 0xE0 {
+        3
+    } else if first_byte & 0xF8 == 0xF0 {
+        4
+    } else {
+        0
+    };
+
+    if expected_len > 0
+        && expected_len <= bytes.len()
+        && let Ok(s) = std::str::from_utf8(&bytes[0..expected_len])
+        && let Some(c) = s.chars().next()
+    {
+        let display = if !c.is_control() { format!("'{}'", c) } else { ".".to_string() };
+        return (display, expected_len);
+    }
+    (".".to_string(), 1)
+}
+
+/// Decodes the leading character preview and its byte length using `encoding`.
+pub(crate) fn decode_encoding_preview(bytes: &[u8], encoding: crate::core::encoding::Encoding) -> (String, usize) {
+    if !bytes.is_empty()
+        && let Some((c, len)) = encoding.decode_char_at(bytes, 0)
+    {
+        return (format!("'{}'", c), len.max(1));
+    }
+    (".".to_string(), 1)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::InspectorField;
+    use super::{InspectorField, decode_encoding_preview, decode_utf8_preview};
+    use crate::core::encoding::Encoding;
 
     #[test]
     fn test_inspector_field_reexport() {
@@ -948,5 +952,24 @@ mod tests {
         let byte_len = 2;
         let end = (cursor_offset + byte_len).min(total);
         assert_eq!(end, 12);
+    }
+
+    #[test]
+    fn test_decode_utf8_preview_byte_lengths() {
+        assert_eq!(decode_utf8_preview(&[]), ("--".to_string(), 1));
+        assert_eq!(decode_utf8_preview(b"A"), ("'A'".to_string(), 1));
+        assert_eq!(decode_utf8_preview("é".as_bytes()), ("'é'".to_string(), 2));
+        assert_eq!(decode_utf8_preview("あ".as_bytes()), ("'あ'".to_string(), 3));
+        assert_eq!(decode_utf8_preview("😀".as_bytes()), ("'😀'".to_string(), 4));
+        assert_eq!(decode_utf8_preview(&[0x00]), (".".to_string(), 1));
+        assert_eq!(decode_utf8_preview(&[0xFF]), (".".to_string(), 1));
+        assert_eq!(decode_utf8_preview(&[0xE3, 0x81]), (".".to_string(), 1));
+    }
+
+    #[test]
+    fn test_decode_encoding_preview_multibyte() {
+        assert_eq!(decode_encoding_preview(&[0x82, 0xA0], Encoding::ShiftJis), ("'あ'".to_string(), 2));
+        assert_eq!(decode_encoding_preview(b"X", Encoding::ShiftJis), ("'X'".to_string(), 1));
+        assert_eq!(decode_encoding_preview(&[], Encoding::ShiftJis), (".".to_string(), 1));
     }
 }
