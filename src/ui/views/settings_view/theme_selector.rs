@@ -5,7 +5,7 @@ use gpui_kit::component::{
     select::SelectState,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement, SharedString, Task, WeakEntity, Window, div, px};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ pub struct ThemePreviewState {
     current_index: Option<usize>,
     confirmed: bool,
     open: bool,
+    visible_themes: Vec<SharedString>,
 }
 
 impl ThemePreviewState {
@@ -99,6 +100,16 @@ impl ThemePreviewState {
     pub fn current_index(&self) -> Option<usize> {
         self.current_index
     }
+
+    /// Updates the currently visible (filtered) theme list for keyboard preview synchronization.
+    pub fn set_visible_themes(&mut self, themes: Vec<SharedString>) {
+        self.visible_themes = themes;
+    }
+
+    /// Returns the visible theme name at `index`, if present.
+    pub fn visible_theme_at(&self, index: usize) -> Option<&SharedString> {
+        self.visible_themes.get(index)
+    }
 }
 
 /// Calculates the next index when stepping up or down across a list of items of length `total`,
@@ -116,15 +127,18 @@ pub fn cycle_theme_index(current_index: usize, step_down: bool, total: usize) ->
 
 #[derive(Clone)]
 pub struct ThemeListDelegate {
-    themes: Vec<SharedString>,
+    all_themes: Vec<SharedString>,
+    filtered_themes: Vec<SharedString>,
     preview_state: Rc<RefCell<ThemePreviewState>>,
     select_handle: Rc<RefCell<Option<WeakEntity<SelectState<Self>>>>>,
 }
 
 impl ThemeListDelegate {
     pub fn new(themes: Vec<SharedString>, preview_state: Rc<RefCell<ThemePreviewState>>) -> Self {
+        preview_state.borrow_mut().set_visible_themes(themes.clone());
         Self {
-            themes,
+            all_themes: themes.clone(),
+            filtered_themes: themes,
             preview_state,
             select_handle: Rc::new(RefCell::new(None)),
         }
@@ -133,6 +147,17 @@ impl ThemeListDelegate {
     pub fn with_select_handle(mut self, select_handle: Rc<RefCell<Option<WeakEntity<SelectState<Self>>>>>) -> Self {
         self.select_handle = select_handle;
         self
+    }
+
+    /// Filters visible themes by a case-insensitive substring query.
+    pub fn apply_filter(&mut self, query: &str) {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            self.filtered_themes = self.all_themes.clone();
+        } else {
+            self.filtered_themes = self.all_themes.iter().filter(|name| name.to_lowercase().contains(&q)).cloned().collect();
+        }
+        self.preview_state.borrow_mut().set_visible_themes(self.filtered_themes.clone());
     }
 
     /// Checks whether an item should display the checkmark.
@@ -150,11 +175,11 @@ impl SearchableListDelegate for ThemeListDelegate {
     type Item = SharedString;
 
     fn items_count(&self, _section: usize) -> usize {
-        self.themes.len()
+        self.filtered_themes.len()
     }
 
     fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
-        self.themes.get(ix.row)
+        self.filtered_themes.get(ix.row)
     }
 
     fn position<V>(&self, value: &V) -> Option<IndexPath>
@@ -162,7 +187,12 @@ impl SearchableListDelegate for ThemeListDelegate {
         Self::Item: SearchableListItem<Value = V>,
         V: PartialEq,
     {
-        self.themes.iter().position(|item| item.value() == value).map(IndexPath::new)
+        self.filtered_themes.iter().position(|item| item.value() == value).map(IndexPath::new)
+    }
+
+    fn perform_search(&mut self, query: &str, _window: &mut Window, _cx: &mut App) -> Task<()> {
+        self.apply_filter(query);
+        Task::ready(())
     }
 
     fn is_item_checked(&self, _ix: IndexPath, item: &Self::Item, current_selection: &[(IndexPath, Self::Item)], _cx: &App) -> bool {
