@@ -1421,11 +1421,11 @@ impl StructTreePanel {
                     .child(t!("panel.struct_tree.proto_offset_label").into_owned()),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(64.0))
-                    .when(controls_disabled, |el| el.opacity(0.6))
-                    .child(Input::new(&self.proto_offset_input).with_size(gpui_kit::component::Size::XSmall)),
+                div().flex_1().min_w(px(64.0)).child(
+                    Input::new(&self.proto_offset_input)
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .disabled(controls_disabled),
+                ),
             )
             .child(
                 div()
@@ -1435,10 +1435,11 @@ impl StructTreePanel {
                     .child(t!("panel.struct_tree.proto_len_label").into_owned()),
             )
             .child(
-                div()
-                    .w(px(60.0))
-                    .when(controls_disabled, |el| el.opacity(0.6))
-                    .child(Input::new(&self.proto_length_input).with_size(gpui_kit::component::Size::XSmall)),
+                div().w(px(60.0)).child(
+                    Input::new(&self.proto_length_input)
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .disabled(controls_disabled),
+                ),
             )
             .child(
                 Button::new("proto-fill-range-btn")

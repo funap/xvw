@@ -396,6 +396,8 @@ impl SearchPanel {
         }
         self.cancel_active_task();
         self.is_searching = false;
+        self.last_query.clear();
+        self.search_content_state = None;
         cx.notify();
     }
 
@@ -407,6 +409,7 @@ impl SearchPanel {
         self.is_truncated = false;
         self.selected_index = None;
         self.is_searching = false;
+        self.last_query.clear();
         self.error_message = None;
         self.search_content_state = None;
         self.needs_editor_sync = false;
@@ -1029,7 +1032,18 @@ impl Render for SearchPanel {
             } else {
                 t!("panel.search.no_results_not_found").into_owned()
             };
-            crate::ui::panels::panel_empty_state(IconName::Search, t!("panel.search.no_results_title").into_owned(), Some(message), None, theme)
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .children(stale_notice)
+                .child(div().flex_1().min_h_0().w_full().child(crate::ui::panels::panel_empty_state(
+                    IconName::Search,
+                    t!("panel.search.no_results_title").into_owned(),
+                    Some(message),
+                    None,
+                    theme,
+                )))
                 .into_any_element()
         } else {
             v_flex()
