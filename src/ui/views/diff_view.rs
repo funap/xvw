@@ -2429,7 +2429,7 @@ impl Render for DiffView {
                     )
                     .child(
                         Button::new("refresh-diff")
-                            .icon(IconName::Redo)
+                            .icon(IconName::RefreshCw)
                             .ghost()
                             .small()
                             .label(t!("view.diff.refresh_btn").into_owned())

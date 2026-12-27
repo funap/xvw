@@ -1718,7 +1718,7 @@ impl Render for YaraPanel {
                             .gap_0p5()
                             .child(
                                 Button::new("yara-reload")
-                                    .icon(IconName::Redo)
+                                    .icon(IconName::RefreshCw)
                                     .ghost()
                                     .with_size(Size::XSmall)
                                     .tooltip(t!("panel.yara.reload_tooltip").into_owned())

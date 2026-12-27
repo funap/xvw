@@ -799,7 +799,7 @@ impl Render for FileTreePanel {
                     .child(
                         Button::new("refresh-folder")
                             .ghost()
-                            .icon(IconName::Redo)
+                            .icon(IconName::RefreshCw)
                             .with_size(Size::XSmall)
                             .tooltip(t!("panel.file_tree.refresh_folder").into_owned())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1132,7 +1132,7 @@ impl Render for FileTreePanel {
                                                     )
                                                     .menu_with_icon(
                                                         t!("panel.file_tree.refresh_folder").into_owned(),
-                                                        IconName::Redo,
+                                                        IconName::RefreshCw,
                                                         Box::new(RefreshTreeFolder { path: item_path_str.clone() }),
                                                     );
                                             } else {

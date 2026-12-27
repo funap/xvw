@@ -816,7 +816,7 @@ impl Render for EditorGroup {
                                                         .items_center()
                                                         .justify_center()
                                                         .group_hover(close_group.clone(), |style| style.invisible())
-                                                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.primary)),
+                                                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.warning)),
                                                 )
                                             })
                                             .child(

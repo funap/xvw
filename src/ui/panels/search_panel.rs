@@ -1010,7 +1010,7 @@ impl Render for SearchPanel {
                     this.cancel_search(cx);
                 }));
             crate::ui::panels::panel_empty_state(
-                IconName::Loader,
+                IconName::LoaderCircle,
                 t!("panel.search.searching_title").into_owned(),
                 Some(t!("panel.search.searching_desc").into_owned()),
                 Some(cancel_btn.into_any_element()),

@@ -834,7 +834,7 @@ impl Render for QuickOpenModal {
                                         .items_center()
                                         .gap_1()
                                         .text_color(footer_theme.primary)
-                                        .child(Icon::new(IconName::Loader).size(px(12.0)))
+                                        .child(Icon::new(IconName::LoaderCircle).size(px(12.0)))
                                         .child(rust_i18n::t!("dialog.quick_open.scanning").into_owned()),
                                 )
                             }))
