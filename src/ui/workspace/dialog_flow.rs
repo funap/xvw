@@ -354,7 +354,7 @@ impl Workspace {
                                 match crate::service::BookmarkService::export_to_file(&path, &items, doc_path.as_deref()) {
                                     Ok(()) => {
                                         window.push_notification(
-                                            notification::info(rust_i18n::t!("workspace.notify_exported_bookmarks", count = items.len()).into_owned()),
+                                            notification::success(rust_i18n::t!("workspace.notify_exported_bookmarks", count = items.len()).into_owned()),
                                             cx,
                                         );
                                     }
@@ -400,7 +400,7 @@ impl Workspace {
                                             cx.notify();
                                         });
                                         window.push_notification(
-                                            notification::info(rust_i18n::t!("workspace.notify_imported_bookmarks", count = count).into_owned()),
+                                            notification::success(rust_i18n::t!("workspace.notify_imported_bookmarks", count = count).into_owned()),
                                             cx,
                                         );
                                     }
@@ -454,7 +454,7 @@ impl Workspace {
                         match crate::service::PatternService::export_to_file(&path, &collection) {
                             Ok(()) => {
                                 window.push_notification(
-                                    notification::info(rust_i18n::t!("workspace.notify_exported_patterns", count = count).into_owned()),
+                                    notification::success(rust_i18n::t!("workspace.notify_exported_patterns", count = count).into_owned()),
                                     cx,
                                 );
                             }
@@ -489,7 +489,7 @@ impl Workspace {
                         Ok(imported) => {
                             let count = crate::service::PatternRegistry::mutate(cx, |col| col.merge_imported(imported));
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_imported_patterns", count = count).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_imported_patterns", count = count).into_owned()),
                                 cx,
                             );
                         }
@@ -544,7 +544,7 @@ impl Workspace {
                                 } else {
                                     rust_i18n::t!("workspace.notify_imported_format", format = format_label).into_owned()
                                 };
-                                window.push_notification(notification::info(message), cx);
+                                window.push_notification(notification::success(message), cx);
                             });
                         })
                         .ok();
@@ -670,7 +670,7 @@ impl Workspace {
                     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&file_fallback);
                     let message = rust_i18n::t!("workspace.notify_exported_format", format = format_label, file = file_name).into_owned();
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::info(message), cx);
+                        window.push_notification(notification::success(message), cx);
                     });
                 }
                 Err(e) => {
@@ -793,7 +793,7 @@ impl Workspace {
                             }
 
                             let _ = window.update(|window, cx| {
-                                window.push_notification(notification::info(msg), cx);
+                                window.push_notification(notification::success(msg), cx);
                             });
                         }
                         Err(e) => {
@@ -1104,7 +1104,7 @@ impl Workspace {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| rust_i18n::t!("common.document").into_owned());
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
                                 cx,
                             );
                             editor.update(cx, |_, cx| cx.notify());
@@ -1295,7 +1295,7 @@ impl Workspace {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| rust_i18n::t!("common.document").into_owned());
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
                                 cx,
                             );
                             for group in this.pane_tree.read(cx).all_groups() {
@@ -1474,7 +1474,7 @@ impl Workspace {
                     window
                         .update(|window, cx| {
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_exported_scratchpad", path = dest_path.display()).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_exported_scratchpad", path = dest_path.display()).into_owned()),
                                 cx,
                             );
                         })

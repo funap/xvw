@@ -8,7 +8,7 @@ use crate::core::radix::{ByteGroupSize, DisplayRadix};
 use crate::settings::appearance::Appearance;
 use crate::ui::i18n::errors::format_text_repr;
 use crate::ui::icon::IconName;
-use crate::ui::views::diff_view::DiffView;
+use crate::ui::views::diff_view::{DiffSide, DiffView};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_kit::component::notification::Notification;
@@ -200,6 +200,7 @@ impl Render for StatusBar {
             .or_else(|| self.active_editor.as_ref().and_then(|e| e.upgrade()));
         let has_editor = active_editor.is_some();
         let is_diff_primary = active_diff_view.is_some();
+        let active_diff_side = active_diff_view.as_ref().map(|d| d.read(cx).active_side());
 
         let (total_size, cursor_addr) = if let Some(editor) = &active_editor {
             let editor = editor.read(cx);
@@ -349,6 +350,25 @@ impl Render for StatusBar {
             .min_w_0()
             .gap_2()
             .text_xs()
+            .when_some(active_diff_side, |el, side| {
+                let side_label = match side {
+                    DiffSide::Left => rust_i18n::t!("status_bar.diff_side_left").into_owned(),
+                    DiffSide::Right => rust_i18n::t!("status_bar.diff_side_right").into_owned(),
+                };
+                el.child(
+                    div()
+                        .id("status-diff-side")
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py(px(1.0))
+                        .rounded_sm()
+                        .bg(theme.primary.opacity(0.14))
+                        .text_color(theme.primary)
+                        .font_medium()
+                        .whitespace_nowrap()
+                        .child(side_label),
+                )
+            })
             .when_some(position_info, |el, (position_text, position_copy_val)| {
                 let focus_for_menu = status_focus_handle.clone();
                 let copy_str_click = position_copy_val.clone();
@@ -367,7 +387,7 @@ impl Render for StatusBar {
                             cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(rust_i18n::t!("status_bar.tooltip_position").into_owned()))
                                 .into()
                         })
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        .on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_str_click.clone()));
                             window.push_notification(
                                 Notification::info(rust_i18n::t!("status_bar.copied_address", addr = copy_str_click).into_owned()),
@@ -443,7 +463,7 @@ impl Render for StatusBar {
                             cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(rust_i18n::t!("status_bar.tooltip_value").into_owned()))
                                 .into()
                         })
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        .on_click(move |_, window, cx| {
                             if !raw_copy.is_empty() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(raw_copy.clone()));
                                 window.push_notification(Notification::info(rust_i18n::t!("status_bar.copied_value", val = raw_copy).into_owned()), cx);
@@ -491,7 +511,7 @@ impl Render for StatusBar {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.muted))
                     .tooltip(move |_window, cx| cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())).into())
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(NextUnsavedChange), cx);
                     })
                     .context_menu(move |menu, _window, cx| {
@@ -535,7 +555,7 @@ impl Render for StatusBar {
                             cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(rust_i18n::t!("status_bar.tooltip_size").into_owned()))
                                 .into()
                         })
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        .on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(size.to_string()));
                             window.push_notification(Notification::info(rust_i18n::t!("status_bar.copied_size", size = size).into_owned()), cx);
                         })

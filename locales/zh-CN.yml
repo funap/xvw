@@ -21,6 +21,8 @@ status_bar:
   invalid_encoding: "（无效 %{encoding}）"
   ready: "就绪"
   diff_view: "差异视图"
+  diff_side_left: "差异: 左侧"
+  diff_side_right: "差异: 右侧"
   val_display: "值: %{hex} (%{uint}, %{text}, %{bin})"
   size_label: "大小: %{size}"
   byte_one: "字节"

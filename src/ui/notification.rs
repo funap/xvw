@@ -86,7 +86,6 @@ pub fn info(message: impl Into<SharedString>) -> Notification {
 }
 
 /// Creates a success notification with a copy button that copies the message to the clipboard.
-#[allow(dead_code)]
 pub fn success(message: impl Into<SharedString>) -> Notification {
     notification_with_copy(Notification::success, message, true)
 }

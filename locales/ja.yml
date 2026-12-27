@@ -21,6 +21,8 @@ status_bar:
   invalid_encoding: "（無効な %{encoding}）"
   ready: "準備完了"
   diff_view: "差分ビュー"
+  diff_side_left: "差分: 左"
+  diff_side_right: "差分: 右"
   val_display: "値: %{hex} (%{uint}, %{text}, %{bin})"
   size_label: "サイズ: %{size}"
   byte_one: "バイト"

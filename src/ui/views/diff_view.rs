@@ -779,6 +779,11 @@ impl DiffView {
         self.right_view.entity_id() != self.last_focused_view_id
     }
 
+    /// Returns which diff pane was most recently focused.
+    pub(crate) fn active_side(&self) -> DiffSide {
+        if self.is_left_focused() { DiffSide::Left } else { DiffSide::Right }
+    }
+
     /// Returns the `Editor` entity of whichever diff pane was most recently focused.
     pub fn active_side_editor(&self) -> Entity<Editor> {
         if self.is_left_focused() {

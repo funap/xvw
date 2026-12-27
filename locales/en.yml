@@ -21,6 +21,8 @@ status_bar:
   invalid_encoding: "(Invalid %{encoding})"
   ready: "Ready"
   diff_view: "Diff View"
+  diff_side_left: "Diff: Left"
+  diff_side_right: "Diff: Right"
   val_display: "Val: %{hex} (%{uint}, %{text}, %{bin})"
   size_label: "Size: %{size}"
   byte_one: "byte"
