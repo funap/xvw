@@ -402,12 +402,12 @@ impl BookmarkPanel {
         };
         let clear_label = t!("panel.bookmark.clear_all_btn");
         let cancel_label = t!("common.cancel");
-        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[clear_label.as_ref(), cancel_label.as_ref()], cx);
+        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[cancel_label.as_ref(), clear_label.as_ref()], cx);
 
         let editor_entity = editor_entity.clone();
         let doc_path = editor_entity.read(cx).document.read().ok().map(|d| d.path().to_path_buf());
         cx.spawn_in(window, async move |this, window| {
-            if let Ok(0) = prompt.await {
+            if let Ok(1) = prompt.await {
                 window
                     .update(|_, cx| {
                         editor_entity.update(cx, |editor, cx| {

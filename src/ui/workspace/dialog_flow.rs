@@ -1490,8 +1490,10 @@ impl Workspace {
             return;
         };
 
-        let file_path = scratchpad.read(cx).file_path().to_path_buf();
-        let title = scratchpad.read(cx).title_str().to_string();
+        let target_scratchpad = scratchpad.clone();
+        let is_right_panel = target_scratchpad == self.scratchpad_panel;
+        let file_path = target_scratchpad.read(cx).file_path().to_path_buf();
+        let title = target_scratchpad.read(cx).title_str().to_string();
 
         let prompt_title = rust_i18n::t!("workspace.prompt_delete_scratchpad_title").into_owned();
         let prompt_detail = rust_i18n::t!("workspace.prompt_delete_scratchpad_detail", title = title).into_owned();
@@ -1501,7 +1503,7 @@ impl Workspace {
             PromptLevel::Warning,
             &prompt_title,
             Some(&prompt_detail),
-            &[delete_btn.as_str(), cancel_btn.as_str()],
+            &[cancel_btn.as_str(), delete_btn.as_str()],
             cx,
         );
 
@@ -1510,7 +1512,7 @@ impl Workspace {
             let Ok(choice) = prompt.await else {
                 return;
             };
-            if choice != 0 {
+            if choice != 1 {
                 return;
             }
 
@@ -1530,31 +1532,44 @@ impl Workspace {
             window
                 .update(|window, cx| {
                     workspace.update(cx, |this, cx| {
-                        let is_right_panel = this.is_right_panel_visible && this.active_scratchpad(cx) == Some(this.scratchpad_panel.clone());
-                        if let Some(sp) = this.active_scratchpad(cx) {
-                            sp.update(cx, |s, _| s.mark_deleted());
-                        }
                         if is_right_panel {
-                            let recent = crate::service::ScratchService::list_scratches();
-                            if let Some(entry) = recent.first() {
-                                let content = crate::service::ScratchService::load_scratch(&entry.path)
-                                    .unwrap_or_else(|_| crate::ui::views::scratchpad_view::DEFAULT_SCRATCHPAD_CONTENT.to_string());
-                                let id = entry.id.unwrap_or(1);
-                                this.scratchpad_panel.update(cx, |s, cx| {
-                                    s.load_file(id, entry.path.clone(), content, window, cx);
-                                });
-                            } else {
-                                let path = crate::service::ScratchService::scratch_file_path(1).unwrap_or_else(|| std::path::PathBuf::from("scratch_1.md"));
-                                let target_file = this.active_file_path(cx);
-                                let content = crate::ui::views::scratchpad_view::default_content_for_target(target_file.as_deref(), None);
-                                this.scratchpad_panel.update(cx, |s, cx| {
-                                    s.load_file(1, path, content, window, cx);
-                                });
+                            if this.scratchpad_panel.read(cx).file_path() == file_path.as_path() {
+                                this.scratchpad_panel.update(cx, |s, _| s.mark_deleted());
+                                let recent = crate::service::ScratchService::list_scratches();
+                                if let Some(entry) = recent.first() {
+                                    let content = crate::service::ScratchService::load_scratch(&entry.path)
+                                        .unwrap_or_else(|_| crate::ui::views::scratchpad_view::DEFAULT_SCRATCHPAD_CONTENT.to_string());
+                                    let id = entry.id.unwrap_or(1);
+                                    this.scratchpad_panel.update(cx, |s, cx| {
+                                        s.load_file(id, entry.path.clone(), content, window, cx);
+                                    });
+                                } else {
+                                    let path = crate::service::ScratchService::scratch_file_path(1).unwrap_or_else(|| std::path::PathBuf::from("scratch_1.md"));
+                                    let target_file = this.active_file_path(cx);
+                                    let content = crate::ui::views::scratchpad_view::default_content_for_target(target_file.as_deref(), None);
+                                    this.scratchpad_panel.update(cx, |s, cx| {
+                                        s.load_file(1, path, content, window, cx);
+                                    });
+                                }
                             }
                         } else {
-                            this.pane_tree.update(cx, |tree, cx| {
-                                tree.close_active_tab(window, cx);
+                            target_scratchpad.update(cx, |s, _| s.mark_deleted());
+                            let target_tab = this.pane_tree.read(cx).all_groups().into_iter().find_map(|group| {
+                                let g = group.read(cx);
+                                g.tabs()
+                                    .iter()
+                                    .find(|tab| {
+                                        tab.content
+                                            .downcast::<Entity<crate::ui::views::scratchpad_view::ScratchpadView>>()
+                                            .is_some_and(|sp| sp == target_scratchpad)
+                                    })
+                                    .map(|tab| (g.id, tab.id))
                             });
+                            if let Some((group_id, tab_id)) = target_tab {
+                                this.pane_tree.update(cx, |tree, cx| {
+                                    tree.request_close_tab(group_id, tab_id, cx);
+                                });
+                            }
                         }
                         this.sync_active_editor(window, cx);
                         crate::ui::menus::update_application_menus(cx);

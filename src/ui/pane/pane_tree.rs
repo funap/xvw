@@ -566,6 +566,10 @@ impl PaneTree {
         }
     }
 
+    pub fn request_close_tab(&mut self, group_id: usize, tab_id: usize, cx: &mut Context<Self>) {
+        cx.emit(PaneTreeEvent::RequestCloseTab { group_id, tab_id });
+    }
+
     pub fn set_active_group(&mut self, group_id: usize, cx: &mut Context<Self>) {
         if self.active_group_id == Some(group_id) {
             return;
