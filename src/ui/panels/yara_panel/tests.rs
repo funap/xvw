@@ -189,3 +189,13 @@ fn yara_state_cache_evicts_oldest_entry() {
     assert_eq!(state3.scroll_offset, Point::default());
     assert_eq!(cache.len(), 0);
 }
+
+#[test]
+fn test_effective_scan_scope_preserves_preference_semantics() {
+    use super::{ScanScopeMode, effective_scan_scope};
+
+    assert_eq!(effective_scan_scope(ScanScopeMode::Full, false), ScanScopeMode::Full);
+    assert_eq!(effective_scan_scope(ScanScopeMode::Full, true), ScanScopeMode::Full);
+    assert_eq!(effective_scan_scope(ScanScopeMode::Selection, false), ScanScopeMode::Full);
+    assert_eq!(effective_scan_scope(ScanScopeMode::Selection, true), ScanScopeMode::Selection);
+}

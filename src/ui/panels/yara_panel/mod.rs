@@ -80,9 +80,19 @@ pub enum YaraPanelEvent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScanScopeMode {
+pub(super) enum ScanScopeMode {
     Full,
     Selection,
+}
+
+/// Resolves the effective scan scope without discarding the user's preferred `Selection` mode
+/// when the editor temporarily has no active selection.
+pub(super) fn effective_scan_scope(preferred: ScanScopeMode, has_selection: bool) -> ScanScopeMode {
+    if preferred == ScanScopeMode::Selection && has_selection {
+        ScanScopeMode::Selection
+    } else {
+        ScanScopeMode::Full
+    }
 }
 
 /// Sidebar panel for configuring active YARA rules, running scans, and jumping to match locations.
@@ -99,6 +109,7 @@ pub struct YaraPanel {
     // Active scan state
     is_scanning: bool,
     scan_task: Option<Task<()>>,
+    scan_progress_task: Option<Task<()>>,
     scan_cancel: Option<Arc<AtomicBool>>,
     scan_progress: Arc<YaraScanProgress>,
     scan_generation: usize,
@@ -200,6 +211,7 @@ impl YaraPanel {
             sort_mode: YaraResultSort::default(),
             is_scanning: false,
             scan_task: None,
+            scan_progress_task: None,
             scan_cancel: None,
             scan_progress: Arc::new(YaraScanProgress::default()),
             scan_generation: 0,
@@ -302,6 +314,7 @@ impl YaraPanel {
             cancel.store(true, Ordering::Relaxed);
         }
         self.scan_task = None;
+        self.scan_progress_task = None;
         self.is_scanning = false;
         self.scan_progress.set_phase(YaraScanPhase::Idle, 0, 0);
     }
@@ -478,6 +491,7 @@ impl YaraPanel {
                         return;
                     }
                     this.scan_task = None;
+                    this.scan_progress_task = None;
                     this.scan_cancel = None;
                     this.is_scanning = false;
                     if result_arc.cancelled {
@@ -515,6 +529,31 @@ impl YaraPanel {
             }
         });
         self.scan_task = Some(task);
+        let progress_for_poll = Arc::clone(&progress);
+        let poll_task = cx.spawn(async move |this, cx| {
+            let mut last_snapshot = progress_for_poll.snapshot();
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                let Some(this) = this.upgrade() else {
+                    break;
+                };
+                let current_snapshot = progress_for_poll.snapshot();
+                let keep_polling = this.update(cx, |this, cx| {
+                    if !this.is_scanning || this.scan_generation != generation {
+                        return false;
+                    }
+                    if current_snapshot != last_snapshot {
+                        last_snapshot = current_snapshot;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !keep_polling {
+                    break;
+                }
+            }
+        });
+        self.scan_progress_task = Some(poll_task);
         cx.notify();
     }
 
@@ -1634,9 +1673,7 @@ impl Render for YaraPanel {
             .filter(|r| !r.is_empty())
             .map(|r| r.len());
         let has_selection = selection_len.is_some();
-        if self.scope_mode == ScanScopeMode::Selection && !has_selection {
-            self.scope_mode = ScanScopeMode::Full;
-        }
+        let effective_scope = effective_scan_scope(self.scope_mode, has_selection);
 
         let enabled_files_count = cx
             .try_global::<YaraRegistry>()
@@ -1765,8 +1802,8 @@ impl Render for YaraPanel {
                             .flex_1()
                             .label(t!("panel.yara.scope_full").into_owned())
                             .with_size(Size::XSmall)
-                            .when(self.scope_mode == ScanScopeMode::Full, |b| b.primary())
-                            .when(self.scope_mode != ScanScopeMode::Full, |b| b.outline())
+                            .when(effective_scope == ScanScopeMode::Full, |b| b.primary())
+                            .when(effective_scope != ScanScopeMode::Full, |b| b.outline())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.scope_mode = ScanScopeMode::Full;
                                 cx.notify();
@@ -1781,8 +1818,8 @@ impl Render for YaraPanel {
                             })
                             .with_size(Size::XSmall)
                             .disabled(!has_selection)
-                            .when(self.scope_mode == ScanScopeMode::Selection, |b| b.primary())
-                            .when(self.scope_mode != ScanScopeMode::Selection, |b| b.outline())
+                            .when(effective_scope == ScanScopeMode::Selection, |b| b.primary())
+                            .when(effective_scope != ScanScopeMode::Selection, |b| b.outline())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.scope_mode = ScanScopeMode::Selection;
                                 cx.notify();
