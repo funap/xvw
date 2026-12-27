@@ -110,6 +110,7 @@ pub struct ScratchpadView {
     cached_content: String,
     debounce_task: Option<Task<()>>,
     is_dirty: bool,
+    exists_on_disk: bool,
     save_error: Option<String>,
     focus_handle: FocusHandle,
     editor: Entity<EditorState>,
@@ -232,6 +233,8 @@ impl ScratchpadView {
             }
         }
 
+        let exists_on_disk = file_path.exists();
+
         Self {
             id,
             file_path,
@@ -240,6 +243,7 @@ impl ScratchpadView {
             cached_content,
             debounce_task: None,
             is_dirty: false,
+            exists_on_disk,
             save_error: None,
             focus_handle,
             editor,
@@ -264,6 +268,7 @@ impl ScratchpadView {
             crate::ui::menus::update_application_menus(cx);
         }
         self.id = id;
+        self.exists_on_disk = file_path.exists();
         self.file_path = file_path.clone();
         self.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(id));
         self.target_file = crate::service::ScratchService::extract_target_file(&content);
@@ -318,7 +323,7 @@ impl ScratchpadView {
 
     /// Returns true if this scratchpad has not been modified and has not been saved to disk.
     pub fn is_untouched(&self) -> bool {
-        !self.is_dirty && self.save_error.is_none() && !self.file_path.exists()
+        !self.is_dirty && self.save_error.is_none() && !self.exists_on_disk
     }
 
     fn schedule_auto_save(&mut self, cx: &mut Context<Self>) {
@@ -348,6 +353,7 @@ impl ScratchpadView {
             false
         } else {
             self.is_dirty = false;
+            self.exists_on_disk = true;
             self.save_error = None;
             true
         }
@@ -355,6 +361,7 @@ impl ScratchpadView {
 
     pub fn mark_deleted(&mut self) {
         self.is_dirty = false;
+        self.exists_on_disk = false;
         self.save_error = None;
         self.debounce_task = None;
     }
@@ -719,6 +726,7 @@ impl Render for ScratchpadView {
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
+                            // Suppress Editor's native menu so ScratchpadView's unified PopupMenu handles right-click without duplicate menus.
                             .child(Editor::new(&self.editor).size_full().bordered(false).context_menu(|menu, _, _| menu)),
                     ),
                 )
@@ -738,6 +746,7 @@ impl Render for ScratchpadView {
             ScratchpadMode::Edit => Editor::new(&self.editor)
                 .size_full()
                 .bordered(false)
+                // Suppress Editor's native menu so ScratchpadView's unified PopupMenu handles right-click without duplicate menus.
                 .context_menu(|menu, _, _| menu)
                 .into_any_element(),
             ScratchpadMode::Preview => div()
@@ -880,46 +889,60 @@ impl Render for ScratchpadView {
                     .min_h_0()
                     .overflow_hidden()
                     .context_menu({
-                        let focus_handle = self.focus_handle.clone();
+                        let is_editable_mode = self.mode != ScratchpadMode::Preview;
+                        let action_focus = if is_editable_mode {
+                            self.editor.read(cx).focus_handle(cx)
+                        } else {
+                            self.focus_handle.clone()
+                        };
                         move |menu, window, cx| {
                             let insert_disabled = !crate::ui::menus::last_menu_state().has_any_editor;
-                            menu.action_context(focus_handle.clone())
-                                .submenu(
-                                    t!("view.scratchpad.menu_insert_from_editor").into_owned(),
-                                    window,
-                                    cx,
-                                    move |menu, _window, _cx| {
-                                        menu.menu_with_icon_and_disabled(
-                                            t!("menu.scratch.as_offset").into_owned(),
-                                            IconName::Hash,
-                                            Box::new(crate::actions::InsertActiveOffsetOnly),
-                                            insert_disabled,
-                                        )
-                                        .menu_with_icon_and_disabled(
-                                            t!("menu.scratch.as_hex_bytes").into_owned(),
-                                            IconName::Binary,
-                                            Box::new(crate::actions::InsertActiveHexBytes),
-                                            insert_disabled,
-                                        )
-                                        .menu_with_icon_and_disabled(
-                                            t!("menu.scratch.as_text_string").into_owned(),
-                                            IconName::FileText,
-                                            Box::new(crate::actions::InsertActiveText),
-                                            insert_disabled,
-                                        )
-                                    },
-                                )
-                                .separator()
-                                .menu_with_icon(
-                                    t!("menu.scratch.new_scratchpad").into_owned(),
-                                    IconName::Plus,
-                                    Box::new(crate::actions::NewScratchpad),
-                                )
-                                .menu_with_icon(
-                                    t!("menu.scratch.export_scratchpad_as").into_owned(),
-                                    IconName::HardDriveDownload,
-                                    Box::new(crate::actions::ExportScratchpadAs),
-                                )
+                            let menu = menu.action_context(action_focus.clone());
+                            let menu = if is_editable_mode {
+                                menu.menu(t!("menu.edit.cut").into_owned(), Box::new(input::Cut))
+                                    .menu(t!("menu.edit.copy").into_owned(), Box::new(input::Copy))
+                                    .menu(t!("menu.edit.paste").into_owned(), Box::new(input::Paste))
+                                    .menu(t!("menu.edit.select_all").into_owned(), Box::new(input::SelectAll))
+                                    .separator()
+                            } else {
+                                menu
+                            };
+                            menu.submenu(
+                                t!("view.scratchpad.menu_insert_from_editor").into_owned(),
+                                window,
+                                cx,
+                                move |menu, _window, _cx| {
+                                    menu.menu_with_icon_and_disabled(
+                                        t!("menu.scratch.as_offset").into_owned(),
+                                        IconName::Hash,
+                                        Box::new(crate::actions::InsertActiveOffsetOnly),
+                                        insert_disabled,
+                                    )
+                                    .menu_with_icon_and_disabled(
+                                        t!("menu.scratch.as_hex_bytes").into_owned(),
+                                        IconName::Binary,
+                                        Box::new(crate::actions::InsertActiveHexBytes),
+                                        insert_disabled,
+                                    )
+                                    .menu_with_icon_and_disabled(
+                                        t!("menu.scratch.as_text_string").into_owned(),
+                                        IconName::FileText,
+                                        Box::new(crate::actions::InsertActiveText),
+                                        insert_disabled,
+                                    )
+                                },
+                            )
+                            .separator()
+                            .menu_with_icon(
+                                t!("menu.scratch.new_scratchpad").into_owned(),
+                                IconName::Plus,
+                                Box::new(crate::actions::NewScratchpad),
+                            )
+                            .menu_with_icon(
+                                t!("menu.scratch.export_scratchpad_as").into_owned(),
+                                IconName::HardDriveDownload,
+                                Box::new(crate::actions::ExportScratchpadAs),
+                            )
                         }
                     })
                     .child(content_view),
