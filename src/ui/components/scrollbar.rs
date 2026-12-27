@@ -243,9 +243,13 @@ impl<'a> CanvasScrollbar<'a> {
     /// Emits scrollbar layers in back-to-front order so the thumb always stays visible above overview marks.
     fn for_each_paint_layer(&self, theme: &Theme, mut emit: impl FnMut(ScrollbarPaintLayer)) {
         let list_h = f32::from(self.bounds.size.height);
-        let Some(geom) = calculate_scrollbar_geometry(list_h, self.scroll_offset, self.total_rows, self.row_height) else {
+        if list_h <= 0.0 {
             return;
-        };
+        }
+        let geom = calculate_scrollbar_geometry(list_h, self.scroll_offset, self.total_rows, self.row_height);
+        if geom.is_none() && self.overview_marks.is_empty() {
+            return;
+        }
 
         let bar_w = SCROLLBAR_WIDTH;
         let bar_x = self.bounds.right() - bar_w;
@@ -269,16 +273,18 @@ impl<'a> CanvasScrollbar<'a> {
             });
         }
 
-        let thumb_bounds = Bounds::new(
-            point(bar_x + SCROLLBAR_THUMB_INSET, self.bounds.top() + px(geom.thumb_top)),
-            size(SCROLLBAR_THUMB_WIDTH, px(geom.thumb_height)),
-        );
-        let thumb_color = scrollbar_thumb_color(self.is_hovered, self.is_dragging, theme);
-        emit(ScrollbarPaintLayer::Thumb {
-            bounds: thumb_bounds,
-            color: thumb_color,
-            corner_radius: SCROLLBAR_THUMB_RADIUS,
-        });
+        if let Some(geom) = geom {
+            let thumb_bounds = Bounds::new(
+                point(bar_x + SCROLLBAR_THUMB_INSET, self.bounds.top() + px(geom.thumb_top)),
+                size(SCROLLBAR_THUMB_WIDTH, px(geom.thumb_height)),
+            );
+            let thumb_color = scrollbar_thumb_color(self.is_hovered, self.is_dragging, theme);
+            emit(ScrollbarPaintLayer::Thumb {
+                bounds: thumb_bounds,
+                color: thumb_color,
+                corner_radius: SCROLLBAR_THUMB_RADIUS,
+            });
+        }
     }
 
     /// Paints the vertical scrollbar onto the window canvas.
@@ -434,22 +440,49 @@ mod tests {
                 .with_height(SCROLLBAR_MARK_ACTIVE_HEIGHT),
         ];
 
-        // Case 1: content fits in viewport -> no layers emitted even when overview marks exist.
+        let bar_x = px(188.0);
+        let (full_x, full_w) = scrollbar_mark_lane_geometry(ScrollbarMarkLane::Full);
+        let (right_x, right_w) = scrollbar_mark_lane_geometry(ScrollbarMarkLane::Right);
+
+        // Case 1a: content fits in viewport and no overview marks -> no layers emitted.
+        let mut non_scrollable_empty_layers = Vec::new();
+        CanvasScrollbar::new(bounds, 0, 10, 20.0).for_each_paint_layer(&theme, |layer| non_scrollable_empty_layers.push(layer));
+        assert!(non_scrollable_empty_layers.is_empty());
+
+        // Case 1b: content fits in viewport with overview marks -> Track and marks emitted, no Thumb.
         let mut non_scrollable_layers = Vec::new();
         CanvasScrollbar::new(bounds, 0, 10, 20.0)
             .overview_marks(&marks)
             .for_each_paint_layer(&theme, |layer| non_scrollable_layers.push(layer));
-        assert!(non_scrollable_layers.is_empty());
+        assert_eq!(
+            non_scrollable_layers,
+            vec![
+                ScrollbarPaintLayer::Track {
+                    bounds: Bounds::new(point(bar_x, px(0.0)), size(SCROLLBAR_WIDTH, px(400.0))),
+                    color: scrollbar_track_color(false, false, &theme),
+                },
+                ScrollbarPaintLayer::OverviewMark {
+                    bounds: Bounds::new(
+                        point(bar_x + full_x, px(0.05 * (400.0 - SCROLLBAR_MARK_DEFAULT_HEIGHT))),
+                        size(full_w, px(SCROLLBAR_MARK_DEFAULT_HEIGHT)),
+                    ),
+                    color: mark_color,
+                },
+                ScrollbarPaintLayer::OverviewMark {
+                    bounds: Bounds::new(
+                        point(bar_x + right_x, px(0.50 * (400.0 - SCROLLBAR_MARK_ACTIVE_HEIGHT))),
+                        size(right_w, px(SCROLLBAR_MARK_ACTIVE_HEIGHT)),
+                    ),
+                    color: active_color,
+                },
+            ]
+        );
 
         // Case 2: scrollable content with an overview mark overlapping the thumb -> Track, marks, Thumb.
         let mut layers = Vec::new();
         CanvasScrollbar::new(bounds, 0, 100, 20.0)
             .overview_marks(&marks)
             .for_each_paint_layer(&theme, |layer| layers.push(layer));
-
-        let bar_x = px(188.0);
-        let (full_x, full_w) = scrollbar_mark_lane_geometry(ScrollbarMarkLane::Full);
-        let (right_x, right_w) = scrollbar_mark_lane_geometry(ScrollbarMarkLane::Right);
 
         assert_eq!(
             layers,
