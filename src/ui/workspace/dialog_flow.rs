@@ -1167,7 +1167,7 @@ impl Workspace {
         }
 
         let title_str = rust_i18n::t!("workspace.prompt_unsaved_title").into_owned();
-        let detail_str = rust_i18n::t!("workspace.prompt_save_before_read_only").into_owned();
+        let detail_str = rust_i18n::t!("workspace.prompt_save_before_read_only", title = &title).into_owned();
         let save_btn = rust_i18n::t!("workspace.prompt_save_and_read_only").into_owned();
         let cancel_btn = rust_i18n::t!("common.cancel").into_owned();
         let prompt = window.prompt(
@@ -1375,8 +1375,8 @@ impl Workspace {
             return;
         }
 
-        let first_title = dirty_docs.first().map(|(_, title)| title.as_str());
-        let (detail, buttons) = format_unsaved_changes_prompt(dirty_docs.len(), first_title);
+        let dirty_titles: Vec<&str> = dirty_docs.iter().map(|(_, title)| title.as_str()).collect();
+        let (detail, buttons) = format_unsaved_changes_prompt(&dirty_titles);
         let button_refs: Vec<&str> = buttons.iter().map(String::as_str).collect();
         let title_str = rust_i18n::t!("workspace.prompt_unsaved_title").into_owned();
 
@@ -1667,10 +1667,12 @@ async fn save_single_dirty_document(
     Ok(())
 }
 
-pub(crate) fn format_unsaved_changes_prompt(dirty_count: usize, first_title: Option<&str>) -> (String, Vec<String>) {
-    if dirty_count <= 1 {
+const MAX_DISPLAYED_UNSAVED_TITLES: usize = 5;
+
+pub(crate) fn format_unsaved_changes_prompt(dirty_titles: &[&str]) -> (String, Vec<String>) {
+    if dirty_titles.len() <= 1 {
         let fallback = rust_i18n::t!("common.document").into_owned();
-        let title = first_title.unwrap_or(&fallback);
+        let title = dirty_titles.first().copied().filter(|s| !s.is_empty()).unwrap_or(&fallback);
         (
             rust_i18n::t!("workspace.prompt_save_before_closing_one", title = title).into_owned(),
             vec![
@@ -1680,8 +1682,18 @@ pub(crate) fn format_unsaved_changes_prompt(dirty_count: usize, first_title: Opt
             ],
         )
     } else {
+        let mut detail = rust_i18n::t!("workspace.prompt_save_before_closing_many", count = dirty_titles.len()).into_owned();
+        detail.push('\n');
+        for title in dirty_titles.iter().take(MAX_DISPLAYED_UNSAVED_TITLES) {
+            detail.push_str("\n• ");
+            detail.push_str(title);
+        }
+        if let Some(remaining) = dirty_titles.len().checked_sub(MAX_DISPLAYED_UNSAVED_TITLES).filter(|&n| n > 0) {
+            detail.push_str("\n• ");
+            detail.push_str(&rust_i18n::t!("workspace.prompt_save_before_closing_more", count = remaining));
+        }
         (
-            rust_i18n::t!("workspace.prompt_save_before_closing_many", count = dirty_count).into_owned(),
+            detail,
             vec![
                 rust_i18n::t!("common.save_all").into_owned(),
                 rust_i18n::t!("common.dont_save").into_owned(),

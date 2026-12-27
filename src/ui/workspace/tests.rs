@@ -7,21 +7,35 @@ use crate::core::document::Document;
 
 #[test]
 fn test_format_unsaved_changes_prompt_single_file() {
-    let (detail, buttons) = format_unsaved_changes_prompt(1, Some("test.bin"));
+    let (detail, buttons) = format_unsaved_changes_prompt(&["test.bin"]);
     assert_eq!(detail, "Save changes to test.bin before closing?");
     assert_eq!(buttons, &["Save", "Don't Save", "Cancel"]);
 }
 
 #[test]
 fn test_format_unsaved_changes_prompt_multiple_files() {
-    let (detail, buttons) = format_unsaved_changes_prompt(3, Some("test.bin"));
-    assert_eq!(detail, "You have 3 files with unsaved changes. Save changes before closing?");
+    let (detail, buttons) = format_unsaved_changes_prompt(&["a.bin", "b.bin", "c.bin"]);
+    assert_eq!(
+        detail,
+        "You have 3 files with unsaved changes. Save changes before closing?\n\n• a.bin\n• b.bin\n• c.bin"
+    );
+    assert_eq!(buttons, &["Save All", "Don't Save", "Cancel"]);
+}
+
+#[test]
+fn test_format_unsaved_changes_prompt_truncates_many_files() {
+    let (detail, buttons) = format_unsaved_changes_prompt(&["f1.bin", "f2.bin", "f3.bin", "f4.bin", "f5.bin", "f6.bin", "f7.bin"]);
+    assert!(detail.contains("• f1.bin"));
+    assert!(detail.contains("• f5.bin"));
+    assert!(!detail.contains("f6.bin"));
+    assert!(!detail.contains("f7.bin"));
+    assert!(detail.contains("…and 2 more"));
     assert_eq!(buttons, &["Save All", "Don't Save", "Cancel"]);
 }
 
 #[test]
 fn test_format_unsaved_changes_prompt_empty_fallback() {
-    let (detail, buttons) = format_unsaved_changes_prompt(0, None);
+    let (detail, buttons) = format_unsaved_changes_prompt(&[]);
     assert_eq!(detail, "Save changes to document before closing?");
     assert_eq!(buttons, &["Save", "Don't Save", "Cancel"]);
 }
