@@ -3,8 +3,8 @@ use super::layout::{
 };
 use super::paint::{highlight_color_for_range, is_cursor_row};
 use super::types::{
-    AUTO_FIT_SCAN_BYTES, AsciiChar, CachedActiveLeafField, CachedCommentContentWidth, HexGroupInfo, HexViewLayout, HexViewLayoutState, HorizontalScrollTarget,
-    LayoutInput, ScrollColumn,
+    AUTO_FIT_SCAN_BYTES, AsciiChar, CachedActiveLeafField, CachedCommentContentWidth, CachedDescContentWidth, HexGroupInfo, HexViewLayout, HexViewLayoutState,
+    HorizontalScrollTarget, LayoutInput, ScrollColumn,
 };
 use super::{
     HexView, ascii_byte_index_from_world_x, bounded_auto_fit_range, build_hex_text_source, can_chain_to_outer, hex_grid_width, hex_grid_x,
@@ -1239,6 +1239,42 @@ fn test_cached_comment_content_width_reuse_and_invalidation() {
     assert!(!cached.covers_viewport(1024, 2048, 256 * 1024, 3, 8, 16));
     assert!(!cached.covers_viewport(1024, 2048, 256 * 1024, 3, 7, 32));
     assert!(!cached.covers_viewport(1024, 2048, 256 * 1024 + 1, 3, 7, 16));
+}
+
+#[test]
+fn test_cached_desc_content_width_reuse_and_invalidation() {
+    let cached = CachedDescContentWidth {
+        width: 220.0,
+        scan_start: 1024,
+        scan_end: 4096,
+        total_size: 256 * 1024,
+        parse_result_ptr: 0x1000,
+        collapsed_len: 2,
+        layout_version: 7,
+        bytes_per_row: 16,
+        top_row: 100,
+        visible_rows: 30,
+    };
+
+    assert!(cached.matches_row_state(0x1000, 2, 16, 100, 30));
+    assert!(!cached.matches_row_state(0x2000, 2, 16, 100, 30));
+    assert!(!cached.matches_row_state(0x1000, 3, 16, 100, 30));
+    assert!(!cached.matches_row_state(0x1000, 2, 32, 100, 30));
+    assert!(!cached.matches_row_state(0x1000, 2, 16, 101, 30));
+    assert!(!cached.matches_row_state(0x1000, 2, 16, 100, 31));
+
+    // Viewport inside the cached byte range hits without rescanning.
+    assert!(cached.covers_viewport(1024, 2048, 256 * 1024, 0x1000, 2, 7, 16));
+    assert!(cached.covers_viewport(2048, 4096, 256 * 1024, 0x1000, 2, 7, 16));
+
+    // Scrolling past either scan boundary or mutating structure/layout inputs invalidates coverage.
+    assert!(!cached.covers_viewport(1008, 2048, 256 * 1024, 0x1000, 2, 7, 16));
+    assert!(!cached.covers_viewport(1024, 4112, 256 * 1024, 0x1000, 2, 7, 16));
+    assert!(!cached.covers_viewport(1024, 2048, 256 * 1024, 0x2000, 2, 7, 16));
+    assert!(!cached.covers_viewport(1024, 2048, 256 * 1024, 0x1000, 3, 7, 16));
+    assert!(!cached.covers_viewport(1024, 2048, 256 * 1024, 0x1000, 2, 8, 16));
+    assert!(!cached.covers_viewport(1024, 2048, 256 * 1024, 0x1000, 2, 7, 32));
+    assert!(!cached.covers_viewport(1024, 2048, 256 * 1024 + 1, 0x1000, 2, 7, 16));
 }
 
 #[test]

@@ -434,6 +434,55 @@ impl CachedCommentContentWidth {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CachedDescContentWidth {
+    pub width: f32,
+    pub scan_start: usize,
+    pub scan_end: usize,
+    pub total_size: usize,
+    pub parse_result_ptr: usize,
+    pub collapsed_len: usize,
+    pub layout_version: usize,
+    pub bytes_per_row: usize,
+    pub top_row: usize,
+    pub visible_rows: usize,
+}
+
+impl CachedDescContentWidth {
+    /// Returns true when the cached width remains valid for the exact same visible row state.
+    #[inline]
+    pub fn matches_row_state(&self, parse_result_ptr: usize, collapsed_len: usize, bytes_per_row: usize, top_row: usize, visible_rows: usize) -> bool {
+        self.parse_result_ptr == parse_result_ptr
+            && self.collapsed_len == collapsed_len
+            && self.bytes_per_row == bytes_per_row
+            && self.top_row == top_row
+            && self.visible_rows == visible_rows
+    }
+
+    /// Returns true when `visible_start..visible_end` remains inside the scanned byte window
+    /// and structure/layout inputs have not changed.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn covers_viewport(
+        &self,
+        visible_start: usize,
+        visible_end: usize,
+        total_size: usize,
+        parse_result_ptr: usize,
+        collapsed_len: usize,
+        layout_version: usize,
+        bytes_per_row: usize,
+    ) -> bool {
+        self.parse_result_ptr == parse_result_ptr
+            && self.collapsed_len == collapsed_len
+            && self.layout_version == layout_version
+            && self.bytes_per_row == bytes_per_row
+            && self.total_size == total_size
+            && visible_start >= self.scan_start
+            && visible_end <= self.scan_end
+    }
+}
+
 use crate::core::structure::{IndexedField, ParseResult};
 use std::sync::{Arc, Weak};
 
