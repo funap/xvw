@@ -49,12 +49,12 @@ const MAX_FIND_COUNT_RESULTS: usize = 10_000;
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("f3", NextDifference, Some(CONTEXT)),
-        KeyBinding::new("shift-f3", PrevDifference, Some(CONTEXT)),
+        KeyBinding::new("f7", NextDifference, Some(CONTEXT)),
+        KeyBinding::new("shift-f7", PrevDifference, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-l", ToggleSyncScroll, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-l", ToggleSyncScroll, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-l", ToggleSyncScroll, Some(CONTEXT)),
+        KeyBinding::new("alt-ctrl-l", ToggleSyncScroll, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-f", ToggleSearch, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
@@ -63,12 +63,18 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-f", ToggleReplace, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-h", ToggleReplace, Some(CONTEXT)),
+        KeyBinding::new("f3", SearchNext, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-g", SearchNext, Some(CONTEXT)),
+        KeyBinding::new("shift-f3", SearchPrev, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-shift-g", SearchPrev, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-g", SearchPrev, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-l", ToggleGoToAddress, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-l", ToggleGoToAddress, Some(CONTEXT)),
         KeyBinding::new("ctrl-g", ToggleGoToAddress, Some(CONTEXT)),
     ]);
 }
@@ -126,6 +132,11 @@ pub(crate) fn step_diff_index(current_index: usize, diff_count: usize, forward: 
     } else {
         clamped - 1
     })
+}
+
+/// Clamps a diff navigation offset to a valid byte offset within a document of length `total_size`.
+pub(crate) fn clamp_diff_cursor_offset(offset: usize, total_size: usize) -> usize {
+    if total_size == 0 { 0 } else { offset.min(total_size - 1) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,9 +402,9 @@ pub(crate) fn build_scrollbar_search_marks(
 }
 
 #[cfg(target_os = "macos")]
-const SYNC_SHORTCUT_HINT: &str = "⌘L";
+const SYNC_SHORTCUT_HINT: &str = "⌥⌘L";
 #[cfg(not(target_os = "macos"))]
-const SYNC_SHORTCUT_HINT: &str = "Ctrl+L";
+const SYNC_SHORTCUT_HINT: &str = "Ctrl+Alt+L";
 
 #[cfg(target_os = "macos")]
 const SAVE_SHORTCUT_HINT: &str = "⌘S";
@@ -2111,6 +2122,16 @@ impl DiffView {
         if let Some(diff_result) = &self.diff_result
             && let Some((offset, length)) = modified_chunk_at(diff_result, self.current_diff_index)
         {
+            self.left_editor.update(cx, |editor, cx| {
+                let target = clamp_diff_cursor_offset(offset, editor.total_size());
+                editor.set_cursor_offset_exact(target);
+                cx.notify();
+            });
+            self.right_editor.update(cx, |editor, cx| {
+                let target = clamp_diff_cursor_offset(offset, editor.total_size());
+                editor.set_cursor_offset_exact(target);
+                cx.notify();
+            });
             let range = offset..offset.saturating_add(length.max(1));
             self.left_view.update(cx, |view, cx| {
                 view.scroll_to_range_if_needed(range.clone(), cx);
@@ -2738,7 +2759,7 @@ impl crate::ui::pane::WorkspaceTab for Entity<DiffView> {
 mod tests {
     use super::{
         Arc, DiffHighlightColors, DiffSide, Hsla, Rgba, ScrollbarSearchMarksInput, SearchHighlightColors, Theme, blend_opaque, build_scrollbar_search_marks,
-        build_search_highlights, clamp_diff_index, collect_side_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla,
+        build_search_highlights, clamp_diff_cursor_offset, clamp_diff_index, collect_side_diff_highlights, format_diff_bytes_summary, format_size_delta, hsla,
         merge_diff_and_search_highlights, modified_chunk_at, modified_chunk_count, resolve_sync_peer_side, step_diff_index,
     };
     use crate::core::diff::{DiffChunk, DiffResult, compute_simple_diff};
@@ -2987,5 +3008,15 @@ mod tests {
         assert_eq!(visible.current_range, Some(16..20));
         assert_eq!(visible.color, colors.scrollbar_mark);
         assert_eq!(visible.current_color, colors.scrollbar_active_mark);
+    }
+
+    #[test]
+    fn test_clamp_diff_cursor_offset() {
+        assert_eq!(clamp_diff_cursor_offset(0, 0), 0);
+        assert_eq!(clamp_diff_cursor_offset(10, 0), 0);
+        assert_eq!(clamp_diff_cursor_offset(4, 16), 4);
+        assert_eq!(clamp_diff_cursor_offset(15, 16), 15);
+        assert_eq!(clamp_diff_cursor_offset(16, 16), 15);
+        assert_eq!(clamp_diff_cursor_offset(100, 16), 15);
     }
 }

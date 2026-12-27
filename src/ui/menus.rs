@@ -345,8 +345,8 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
         GoToBeginning => ("⌘Home", "Ctrl+Home"),
         GoToEnd => ("⌘End", "Ctrl+End"),
         ToggleEditColumn => ("Tab", "Tab"),
-        NextDifference => ("F3", "F3"),
-        PrevDifference => ("⇧F3", "Shift+F3"),
+        NextDifference => ("F7", "F7"),
+        PrevDifference => ("⇧F7", "Shift+F7"),
         NextUnsavedChange => ("⌥F5", "Alt+F5"),
         PrevUnsavedChange => ("⇧⌥F5", "Shift+Alt+F5"),
         LoadStructureDefinition => ("⇧⌘K", "Ctrl+Shift+K"),
@@ -1996,28 +1996,28 @@ mod tests {
         assert_eq!(go_end.shortcut.as_deref(), Some("Ctrl+End"));
 
         let next_diff = commands.iter().find(|c| c.title == "Go: Next Difference").expect("Next Difference");
-        assert_eq!(next_diff.shortcut.as_deref(), Some("F3"));
+        assert_eq!(next_diff.shortcut.as_deref(), Some("F7"));
 
         let prev_diff = commands.iter().find(|c| c.title == "Go: Previous Difference").expect("Previous Difference");
         #[cfg(target_os = "macos")]
-        assert_eq!(prev_diff.shortcut.as_deref(), Some("⇧F3"));
+        assert_eq!(prev_diff.shortcut.as_deref(), Some("⇧F7"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(prev_diff.shortcut.as_deref(), Some("Shift+F3"));
+        assert_eq!(prev_diff.shortcut.as_deref(), Some("Shift+F7"));
 
         let diff_next = commands
             .iter()
             .find(|c| c.title == "Analysis: Compare / Diff > Next Difference")
             .expect("Analysis Next Difference");
-        assert_eq!(diff_next.shortcut.as_deref(), Some("F3"));
+        assert_eq!(diff_next.shortcut.as_deref(), Some("F7"));
 
         let diff_prev = commands
             .iter()
             .find(|c| c.title == "Analysis: Compare / Diff > Previous Difference")
             .expect("Analysis Previous Difference");
         #[cfg(target_os = "macos")]
-        assert_eq!(diff_prev.shortcut.as_deref(), Some("⇧F3"));
+        assert_eq!(diff_prev.shortcut.as_deref(), Some("⇧F7"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(diff_prev.shortcut.as_deref(), Some("Shift+F3"));
+        assert_eq!(diff_prev.shortcut.as_deref(), Some("Shift+F7"));
 
         // Check that all 9 left panels are available in commands
         let panel_commands = [
@@ -2099,11 +2099,11 @@ mod tests {
         use crate::actions::*;
 
         // Next Difference and Previous Difference
-        assert_eq!(shortcut_for_action::<NextDifference>(), Some("F3"));
+        assert_eq!(shortcut_for_action::<NextDifference>(), Some("F7"));
         #[cfg(target_os = "macos")]
-        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("⇧F3"));
+        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("⇧F7"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("Shift+F3"));
+        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("Shift+F7"));
 
         // Find Next / Find Previous
         #[cfg(target_os = "macos")]

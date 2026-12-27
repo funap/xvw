@@ -1575,8 +1575,8 @@ view:
     comparing: "比較中..."
     scroll_to_diff_tooltip: "クリックして現在の差分へスクロール"
     diff_counter: "差分 %{current}/%{total}"
-    prev_diff_tooltip: "前の差分 (Shift+F3)"
-    next_diff_tooltip: "次の差分 (F3)"
+    prev_diff_tooltip: "前の差分 (Shift+F7)"
+    next_diff_tooltip: "次の差分 (F7)"
   scratchpad:
     copy_code_tooltip: "コードをコピー"
     copied_code: "コードブロックをコピーしました"

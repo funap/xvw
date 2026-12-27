@@ -1575,8 +1575,8 @@ view:
     comparing: "Comparing..."
     scroll_to_diff_tooltip: "Click to scroll to current difference"
     diff_counter: "Diff %{current}/%{total}"
-    prev_diff_tooltip: "Previous Difference (Shift+F3)"
-    next_diff_tooltip: "Next Difference (F3)"
+    prev_diff_tooltip: "Previous Difference (Shift+F7)"
+    next_diff_tooltip: "Next Difference (F7)"
   scratchpad:
     copy_code_tooltip: "Copy code"
     copied_code: "Copied code block"
