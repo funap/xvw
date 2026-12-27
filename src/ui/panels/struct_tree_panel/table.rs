@@ -3,6 +3,7 @@ use super::model::{
     TREE_INDICATOR_WIDTH, categorize_field_value, encode_field_number_path, estimated_text_width, format_child_count, resolve_field_at_path, value_text,
 };
 use super::{CopyFieldName, CopyFieldOffset, CopyFieldValue, ResetProtobufFieldType, SetProtobufFieldType, StructTreePanel};
+use crate::core::address_map::AddressMap;
 use crate::core::format::format_with_commas;
 use crate::core::radix::{DisplayRadix, HexCase};
 use crate::core::structure::protobuf::decoder::ProtobufFieldMeta;
@@ -25,6 +26,7 @@ pub struct StructTreeTableDelegate {
     pub(super) panel: WeakEntity<StructTreePanel>,
     pub(super) flattened_fields: Vec<FlattenedField>,
     pub(super) parse_result: Option<std::sync::Arc<ParseResult>>,
+    pub(super) address_map: AddressMap,
     pub(super) value_radix: DisplayRadix,
     pub(super) selected_index: Option<usize>,
     pub(super) visible_columns: Vec<StructColumn>,
@@ -33,6 +35,11 @@ pub struct StructTreeTableDelegate {
 }
 
 impl StructTreeTableDelegate {
+    #[inline]
+    fn display_address(&self, buffer_offset: usize) -> usize {
+        self.address_map.offset_to_address(buffer_offset)
+    }
+
     fn field_at_path<'a>(&'a self, path: &[usize]) -> Option<&'a ParsedField> {
         resolve_field_at_path(&self.parse_result, path)
     }
@@ -142,7 +149,7 @@ impl TableDelegate for StructTreeTableDelegate {
 
             let text = match col {
                 StructColumn::Field => parsed_field.id.clone(),
-                StructColumn::Address => hex_case.format_prefixed(parsed_field.offset),
+                StructColumn::Address => hex_case.format_prefixed(self.display_address(parsed_field.offset)),
                 StructColumn::Type => {
                     if parsed_field.field_type.is_empty() {
                         if field.has_children { "struct".to_string() } else { "value".to_string() }
@@ -247,10 +254,10 @@ impl TableDelegate for StructTreeTableDelegate {
         let pb_meta = self.protobuf_field_meta(&field.path).cloned();
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let field_id = parsed_field.id.clone();
-        let field_offset = parsed_field.offset;
+        let field_addr = self.display_address(parsed_field.offset);
         let field_value = value_text(parsed_field, self.value_radix, hex_case);
         let value_radix = self.value_radix;
-        let offset_hex = hex_case.format_prefixed_pad(field_offset, 8);
+        let offset_hex = hex_case.format_prefixed_pad(field_addr, 8);
         let context_focus = self.focus_handle.clone();
 
         let value_format_submenu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
@@ -428,14 +435,14 @@ impl TableDelegate for StructTreeTableDelegate {
                     .into_any_element()
             }
             StructColumn::Address => {
-                let field_offset = parsed_field.offset;
+                let field_addr = self.display_address(parsed_field.offset);
                 div()
                     .text_xs()
                     .font_family(font_family)
                     .text_color(if is_selected { theme.accent_foreground } else { theme.muted_foreground })
                     .truncate()
                     .whitespace_nowrap()
-                    .child(hex_case.format_prefixed(field_offset))
+                    .child(hex_case.format_prefixed(field_addr))
                     .into_any_element()
             }
             StructColumn::Type => {

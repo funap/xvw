@@ -95,6 +95,7 @@ pub struct EditorGroup {
     pub active_index: usize,
     pub focus_handle: FocusHandle,
     pub is_active_group: bool,
+    pub can_close_group: bool,
     tab_list_scroll_handle: ScrollHandle,
     editor_subscriptions: HashMap<usize, Subscription>,
     tab_focus_subscriptions: HashMap<usize, [Subscription; 2]>,
@@ -116,6 +117,7 @@ impl EditorGroup {
             active_index: 0,
             focus_handle,
             is_active_group: false,
+            can_close_group: false,
             tab_list_scroll_handle: ScrollHandle::new(),
             editor_subscriptions: HashMap::new(),
             tab_focus_subscriptions: HashMap::new(),
@@ -814,7 +816,7 @@ impl Render for EditorGroup {
                                                         .items_center()
                                                         .justify_center()
                                                         .group_hover(close_group.clone(), |style| style.invisible())
-                                                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.primary)),
+                                                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.warning)),
                                                 )
                                             })
                                             .child(
@@ -869,16 +871,18 @@ impl Render for EditorGroup {
                                         this.split_active_tab(SplitDirection::Vertical, window, cx);
                                     })),
                             )
-                            .child(
-                                Button::new("group-close")
-                                    .icon(IconName::Close)
-                                    .xsmall()
-                                    .ghost()
-                                    .tooltip(rust_i18n::t!("pane.close_pane").into_owned())
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(EditorGroupEvent::RequestCloseGroup);
-                                    })),
-                            ),
+                            .when(self.can_close_group, |el| {
+                                el.child(
+                                    Button::new("group-close")
+                                        .icon(IconName::Close)
+                                        .xsmall()
+                                        .ghost()
+                                        .tooltip(rust_i18n::t!("pane.close_pane").into_owned())
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(EditorGroupEvent::RequestCloseGroup);
+                                        })),
+                                )
+                            }),
                     ),
             )
             // --- Content View Area with Interactive Drop Zones ---

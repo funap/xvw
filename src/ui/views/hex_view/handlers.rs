@@ -1155,12 +1155,12 @@ impl HexView {
         };
         let clear_btn = rust_i18n::t!("panel.bookmark.clear_all_btn").into_owned();
         let cancel_btn = rust_i18n::t!("common.cancel").into_owned();
-        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[clear_btn.as_str(), cancel_btn.as_str()], cx);
+        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[cancel_btn.as_str(), clear_btn.as_str()], cx);
 
         let editor = self.editor.clone();
         let doc_path = editor.read(cx).document.read().ok().map(|d| d.path().to_path_buf());
         cx.spawn_in(window, async move |_this, window| {
-            if let Ok(0) = prompt.await {
+            if let Ok(1) = prompt.await {
                 window
                     .update(|_, cx| {
                         editor.update(cx, |editor, cx| {

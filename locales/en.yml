@@ -21,6 +21,8 @@ status_bar:
   invalid_encoding: "(Invalid %{encoding})"
   ready: "Ready"
   diff_view: "Diff View"
+  diff_side_left: "Diff: Left"
+  diff_side_right: "Diff: Right"
   val_display: "Val: %{hex} (%{uint}, %{text}, %{bin})"
   size_label: "Size: %{size}"
   byte_one: "byte"
@@ -565,6 +567,8 @@ menu:
     title: "Window"
     split_right: "Split Right"
     split_down: "Split Down"
+    focus_next_pane: "Focus Next Pane"
+    focus_previous_pane: "Focus Previous Pane"
     next_tab: "Next Tab"
     previous_tab: "Previous Tab"
   help:
@@ -579,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "Toggle Left Panel (%{shortcut})"
   toggle_scratchpad_tooltip: "Toggle Scratchpad (%{shortcut})"
   settings_tooltip: "Settings (%{shortcut})"
-  about_tooltip: "About XVW"
+  about_tooltip: "About xvw"
 
 activity_bar:
   files: "Files Explorer"
@@ -762,10 +766,11 @@ workspace:
   prompt_select_proto: "Select a Protocol Buffers definition (.proto)"
   prompt_open_scratchpad: "Open Scratchpad"
   prompt_unsaved_title: "Unsaved Changes"
-  prompt_save_before_read_only: "Save changes before switching this file to read-only?"
+  prompt_save_before_read_only: "Save changes to %{title} before switching to read-only?"
   prompt_save_and_read_only: "Save and Make Read-only"
   prompt_save_before_closing_one: "Save changes to %{title} before closing?"
   prompt_save_before_closing_many: "You have %{count} files with unsaved changes. Save changes before closing?"
+  prompt_save_before_closing_more: "…and %{count} more"
   prompt_delete_scratchpad_title: "Delete Scratchpad"
   prompt_delete_scratchpad_detail: "Are you sure you want to delete \"%{title}\"? This will permanently delete the file from disk."
   notify_opened_file: "Opened %{filename} (%{bytes} B)"
@@ -833,7 +838,7 @@ settings:
   unit_rows: "rows"
   reset_dialog:
     title: "Reset All Settings"
-    message: "Restore Language, Theme, Editor, Byte Coloring, Structure Analysis, and Diff HTML Export preferences to their default values?"
+    message: "Restore Language, Theme, Editor, Byte Coloring, Structure Analysis, Diff HTML Export, and YARA preferences to their default values?"
   validation:
     font_family_empty: "Font family cannot be empty"
     enter_number: "Enter a number (%{min}–%{max})"
@@ -1067,7 +1072,6 @@ panel:
     mode_hex: "Hex"
     mode_text: "Text"
     mode_regex: "Regex"
-    case_insensitive_tooltip: "Case-insensitive matching"
     encoding_auto: "Auto"
     encoding_tooltip: "Cycle text encoding (Auto follows editor)"
     line_break_none: "None"
@@ -1576,8 +1580,8 @@ view:
     comparing: "Comparing..."
     scroll_to_diff_tooltip: "Click to scroll to current difference"
     diff_counter: "Diff %{current}/%{total}"
-    prev_diff_tooltip: "Previous Difference (Shift+F3)"
-    next_diff_tooltip: "Next Difference (F3)"
+    prev_diff_tooltip: "Previous Difference (Shift+F7)"
+    next_diff_tooltip: "Next Difference (F7)"
   scratchpad:
     copy_code_tooltip: "Copy code"
     copied_code: "Copied code block"

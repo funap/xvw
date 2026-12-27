@@ -265,6 +265,16 @@ pub fn init(cx: &mut App) {
             workspace.on_action_split_down(&SplitDown, window, cx);
         });
     });
+    cx.on_action::<FocusNextPane>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_focus_next_pane(&FocusNextPane, window, cx);
+        });
+    });
+    cx.on_action::<FocusPrevPane>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_focus_prev_pane(&FocusPrevPane, window, cx);
+        });
+    });
     cx.on_action::<ActivateNextTab>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_activate_next_tab(&ActivateNextTab, window, cx);

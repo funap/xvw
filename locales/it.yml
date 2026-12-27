@@ -21,6 +21,8 @@ status_bar:
   invalid_encoding: "(%{encoding} non valido)"
   ready: "Pronto"
   diff_view: "Vista diff"
+  diff_side_left: "Diff: Sinistra"
+  diff_side_right: "Diff: Destra"
   val_display: "Val: %{hex} (%{uint}, %{text}, %{bin})"
   size_label: "Dimensione: %{size}"
   byte_one: "byte"
@@ -565,6 +567,8 @@ menu:
     title: "Finestra"
     split_right: "Dividi a destra"
     split_down: "Dividi in basso"
+    focus_next_pane: "Passa al riquadro successivo"
+    focus_previous_pane: "Passa al riquadro precedente"
     next_tab: "Scheda successiva"
     previous_tab: "Scheda precedente"
   help:
@@ -579,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "Mostra/nascondi pannello sinistro (%{shortcut})"
   toggle_scratchpad_tooltip: "Mostra/nascondi blocco note (%{shortcut})"
   settings_tooltip: "Impostazioni (%{shortcut})"
-  about_tooltip: "Informazioni su XVW"
+  about_tooltip: "Informazioni su xvw"
 
 activity_bar:
   files: "Esplora file"
@@ -762,10 +766,11 @@ workspace:
   prompt_select_proto: "Seleziona una definizione Protocol Buffers (.proto)"
   prompt_open_scratchpad: "Apri blocco note"
   prompt_unsaved_title: "Modifiche non salvate"
-  prompt_save_before_read_only: "Salvare le modifiche prima di impostare questo file in sola lettura?"
+  prompt_save_before_read_only: "Salvare le modifiche a %{title} prima di passare alla sola lettura?"
   prompt_save_and_read_only: "Salva e imposta sola lettura"
   prompt_save_before_closing_one: "Salvare le modifiche a %{title} prima di chiudere?"
   prompt_save_before_closing_many: "Hai %{count} file con modifiche non salvate. Salvare le modifiche prima di chiudere?"
+  prompt_save_before_closing_more: "…e altri %{count}"
   prompt_delete_scratchpad_title: "Elimina blocco note"
   prompt_delete_scratchpad_detail: "Sei sicuro di voler eliminare \"%{title}\"? Il file verrà eliminato definitivamente dal disco."
   notify_opened_file: "Aperto %{filename} (%{bytes} B)"
@@ -833,7 +838,7 @@ settings:
   unit_rows: "righe"
   reset_dialog:
     title: "Ripristina tutte le impostazioni"
-    message: "Ripristinare le preferenze di Lingua, Tema, Editor, Colorazione byte, Analisi struttura ed Esportazione Diff HTML ai loro valori predefiniti?"
+    message: "Ripristinare le preferenze di Lingua, Tema, Editor, Colorazione byte, Analisi struttura, Esportazione Diff HTML e YARA ai loro valori predefiniti?"
   validation:
     font_family_empty: "La famiglia di font non può essere vuota"
     enter_number: "Inserisci un numero (%{min}–%{max})"
@@ -1067,7 +1072,6 @@ panel:
     mode_hex: "Hex"
     mode_text: "Testo"
     mode_regex: "Regex"
-    case_insensitive_tooltip: "Ignora maiuscole/minuscole"
     encoding_auto: "Auto"
     encoding_tooltip: "Cambia codifica testo (Auto segue l'editor)"
     line_break_none: "Nessuna"
@@ -1576,8 +1580,8 @@ view:
     comparing: "Confronto..."
     scroll_to_diff_tooltip: "Fai clic per scorrere alla differenza corrente"
     diff_counter: "Diff %{current}/%{total}"
-    prev_diff_tooltip: "Differenza precedente (Shift+F3)"
-    next_diff_tooltip: "Differenza successiva (F3)"
+    prev_diff_tooltip: "Differenza precedente (Shift+F7)"
+    next_diff_tooltip: "Differenza successiva (F7)"
   scratchpad:
     copy_code_tooltip: "Copia codice"
     copied_code: "Blocco di codice copiato"

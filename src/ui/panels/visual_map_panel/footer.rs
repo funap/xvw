@@ -7,10 +7,25 @@ use crate::core::format::HexCase;
 use crate::core::visual_map::{CgaColor, HoveredPixel, VisualMapByteCategory, VisualMapColorMode as ColorMode};
 use crate::settings::appearance::Appearance;
 use crate::ui::i18n::labels::{cga_color_label, entropy_level_label, visual_map_byte_category_label, visual_map_color_mode_label};
-use gpui_kit::component::{StyledExt, h_flex};
+use crate::ui::views::hex_view::{blend_opaque, ensure_contrast};
+use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
+
+/// Fixed footer height (two compact lines) so hovering pixels never resizes the canvas above.
+const FOOTER_HEIGHT: f32 = 48.0;
+
+/// Resolves an entropy LUT RGBA entry into a WCAG AA legible text color over `theme.secondary`.
+pub(crate) fn entropy_badge_text_color(lut_rgba: [u8; 4], theme: &gpui_kit::component::Theme) -> Hsla {
+    let raw: Hsla = rgb(u32::from_be_bytes([0, lut_rgba[0], lut_rgba[1], lut_rgba[2]])).into();
+    let secondary_bg = if theme.secondary.a >= 1.0 {
+        theme.secondary
+    } else {
+        blend_opaque(theme.background, theme.secondary, theme.secondary.a)
+    };
+    ensure_contrast(raw, secondary_bg, 4.5)
+}
 
 /// Renders the footer bar showing hovered cell information or general buffer stats.
 #[allow(clippy::too_many_arguments)]
@@ -507,8 +522,8 @@ pub fn render_footer(
                     let h = crate::core::entropy::shannon_entropy_at(doc.buffer().data(), offset, entropy_window);
                     let norm = (h / 8.0) as f32;
                     let idx = crate::core::entropy::normalized_to_lut_index(norm);
-                    let [r, g, b, _] = crate::core::entropy::entropy_lut()[idx];
-                    let color: Hsla = rgb(u32::from_be_bytes([0, r, g, b])).into();
+                    let lut_rgba = crate::core::entropy::entropy_lut()[idx];
+                    let color = entropy_badge_text_color(lut_rgba, theme);
                     Some((h, norm, color))
                 });
 
@@ -585,18 +600,19 @@ pub fn render_footer(
         }
     };
 
-    h_flex()
+    v_flex()
         .w_full()
-        .flex_wrap()
-        .justify_between()
-        .items_center()
-        .gap_x_2()
-        .gap_y_1()
-        .p_2()
+        .h(px(FOOTER_HEIGHT))
+        .flex_shrink_0()
+        .justify_center()
+        .gap_1()
+        .px_2()
+        .py_1()
         .border_t_1()
         .border_color(border_color)
         .text_xs()
-        .child(left)
-        .child(right)
+        .overflow_hidden()
+        .child(div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().child(left))
+        .child(div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().child(right))
         .into_any_element()
 }

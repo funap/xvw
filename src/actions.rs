@@ -502,6 +502,12 @@ pub struct SplitRight;
 pub struct SplitDown;
 
 #[derive(Clone, PartialEq, Action)]
+pub struct FocusNextPane;
+
+#[derive(Clone, PartialEq, Action)]
+pub struct FocusPrevPane;
+
+#[derive(Clone, PartialEq, Action)]
 pub struct ToggleInlineStructureView;
 
 #[derive(Clone, PartialEq, Action)]

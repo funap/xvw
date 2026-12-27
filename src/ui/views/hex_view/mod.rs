@@ -100,7 +100,7 @@ pub struct HexView {
     pub desc_col_width: f32,
     pub comment_col_width: f32,
     cached_comment_content_width: std::cell::Cell<Option<CachedCommentContentWidth>>,
-    cached_desc_content_width: std::cell::Cell<Option<f32>>,
+    cached_desc_content_width: std::cell::Cell<Option<CachedDescContentWidth>>,
     cached_header_probe: Option<CachedHeaderProbe>,
     resizing_column: Option<(ResizingColumn, f32, f32)>,
     last_cursor_offset: Option<usize>,
@@ -500,29 +500,90 @@ impl HexView {
         self.cached_desc_content_width.set(None);
     }
 
+    #[inline]
+    fn desc_scroll_for_width(&self, max_content_w: f32) -> f32 {
+        let max_w = (max_content_w + 32.0).max(self.desc_col_width);
+        (max_w - self.desc_col_width).max(0.0)
+    }
+
+    fn store_desc_content_width(
+        &self,
+        editor: &Editor,
+        parse_res: &Arc<ParseResult>,
+        scan_range: &Range<usize>,
+        total_size: usize,
+        layout_version: usize,
+        width: f32,
+    ) {
+        self.cached_desc_content_width.set(Some(CachedDescContentWidth {
+            width,
+            scan_start: scan_range.start,
+            scan_end: scan_range.end,
+            total_size,
+            parse_result_ptr: Arc::as_ptr(parse_res) as usize,
+            collapsed_len: editor.structure.collapsed_struct_ids.len(),
+            layout_version,
+            bytes_per_row: editor.bytes_per_row(),
+            top_row: self.scroll.scroll_offset,
+            visible_rows: self.viewport_visible_rows(),
+        }));
+    }
+
+    fn visible_scan_range_with_doc_state(&self, editor: &Editor) -> (Range<usize>, usize, usize) {
+        let (visible_start, visible_end, total_size, layout_version) = self.viewport_byte_range_with_doc_state(editor);
+        let start = visible_start.min(total_size);
+        let end = visible_end.clamp(start, total_size);
+        (start..end, total_size, layout_version)
+    }
+
     pub fn max_desc_scroll(&self, cx: &App) -> f32 {
-        let _ = cx;
-        if let Some(max_content_w) = self.cached_desc_content_width.get() {
-            let max_w = (max_content_w + 32.0).max(self.desc_col_width);
-            return (max_w - self.desc_col_width).max(0.0);
+        let editor = self.editor.read(cx);
+        let Some(parse_res) = editor.parse_result() else {
+            self.cached_desc_content_width.set(None);
+            return 0.0;
+        };
+
+        let parse_result_ptr = Arc::as_ptr(&parse_res) as usize;
+        let collapsed_len = editor.structure.collapsed_struct_ids.len();
+        let bytes_per_row = editor.bytes_per_row();
+        let top_row = self.scroll.scroll_offset;
+        let visible_rows = self.viewport_visible_rows();
+
+        if let Some(cached) = self.cached_desc_content_width.get()
+            && cached.matches_row_state(parse_result_ptr, collapsed_len, bytes_per_row, top_row, visible_rows)
+        {
+            return self.desc_scroll_for_width(cached.width);
         }
 
-        // Description measurement is an explicit user action. Until the
-        // header is double-clicked, avoid scanning the parse result from the
-        // render path altogether.
-        0.0
+        let (scan_range, total_size, layout_version) = self.visible_scan_range_with_doc_state(editor);
+        if let Some(cached) = self.cached_desc_content_width.get()
+            && cached.covers_viewport(
+                scan_range.start,
+                scan_range.end,
+                total_size,
+                parse_result_ptr,
+                collapsed_len,
+                layout_version,
+                bytes_per_row,
+            )
+        {
+            self.cached_desc_content_width.set(Some(CachedDescContentWidth {
+                top_row,
+                visible_rows,
+                ..cached
+            }));
+            return self.desc_scroll_for_width(cached.width);
+        }
+
+        let char_w = f32::from(self.font_size_prop) * 0.61;
+        let max_content_w = Self::description_content_width_in_range(editor, &parse_res, &scan_range, char_w);
+        self.store_desc_content_width(editor, &parse_res, &scan_range, total_size, layout_version, max_content_w);
+        self.desc_scroll_for_width(max_content_w)
     }
 
     fn auto_fit_scan_range(&self, cx: &App) -> Range<usize> {
         let (visible_start, visible_end, total_size, _) = self.viewport_byte_range_with_doc_state(self.editor.read(cx));
         bounded_auto_fit_range(total_size, visible_start, visible_end)
-    }
-
-    fn visible_auto_fit_scan_range(&self, cx: &App) -> Range<usize> {
-        let (visible_start, visible_end, total_size, _) = self.viewport_byte_range_with_doc_state(self.editor.read(cx));
-        let start = visible_start.min(total_size);
-        let end = visible_end.clamp(start, total_size);
-        start..end
     }
 
     pub fn description_content_width_in_range(editor: &Editor, parse_result: &ParseResult, scan_range: &Range<usize>, char_w: f32) -> f32 {
@@ -940,12 +1001,12 @@ impl HexView {
                 self.scroll.ascii_scroll_x = 0.0;
             }
             ResizingColumn::Description => {
-                let scan_range = self.visible_auto_fit_scan_range(cx);
                 let editor = self.editor.read(cx);
+                let (scan_range, total_size, layout_version) = self.visible_scan_range_with_doc_state(editor);
                 if let Some(parse_res) = editor.parse_result() {
                     let char_w = f32::from(self.font_size_prop) * 0.61;
                     let max_content_w = Self::description_content_width_in_range(editor, &parse_res, &scan_range, char_w);
-                    self.cached_desc_content_width.set(Some(max_content_w));
+                    self.store_desc_content_width(editor, &parse_res, &scan_range, total_size, layout_version, max_content_w);
                     self.desc_col_width = if max_content_w > 0.0 {
                         (max_content_w + 24.0).max(DESC_WIDTH)
                     } else {
@@ -953,6 +1014,7 @@ impl HexView {
                     };
                     self.scroll.desc_scroll_x = 0.0;
                 } else {
+                    self.cached_desc_content_width.set(None);
                     self.desc_col_width = DESC_WIDTH;
                     self.scroll.desc_scroll_x = 0.0;
                 }

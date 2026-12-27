@@ -566,6 +566,10 @@ impl PaneTree {
         }
     }
 
+    pub fn request_close_tab(&mut self, group_id: usize, tab_id: usize, cx: &mut Context<Self>) {
+        cx.emit(PaneTreeEvent::RequestCloseTab { group_id, tab_id });
+    }
+
     pub fn set_active_group(&mut self, group_id: usize, cx: &mut Context<Self>) {
         if self.active_group_id == Some(group_id) {
             return;
@@ -577,18 +581,58 @@ impl PaneTree {
         cx.notify();
     }
 
+    pub fn focus_adjacent_group(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = self.all_groups();
+        let group_ids: Vec<usize> = groups.iter().map(|g| g.read(cx).id).collect();
+        let Some(target_id) = adjacent_group_id(&group_ids, self.active_group_id, forward) else {
+            return;
+        };
+
+        self.set_active_group(target_id, cx);
+        if let Some(group) = self.find_group(target_id) {
+            let focus_handle = {
+                let g = group.read(cx);
+                g.active_tab().map(|t| t.focus_handle(cx)).unwrap_or_else(|| g.focus_handle.clone())
+            };
+            focus_handle.focus(window, cx);
+        }
+    }
+
     fn sync_active_states(&self, cx: &mut Context<Self>) {
         let active_id = self.active_group_id;
-        for group in self.all_groups() {
+        let groups = self.all_groups();
+        let can_close = groups.len() > 1;
+        for group in groups {
             let is_active = Some(group.read(cx).id) == active_id;
             group.update(cx, |g, cx| {
+                let mut changed = false;
                 if g.is_active_group != is_active {
                     g.is_active_group = is_active;
+                    changed = true;
+                }
+                if g.can_close_group != can_close {
+                    g.can_close_group = can_close;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             });
         }
     }
+}
+
+fn adjacent_group_id(group_ids: &[usize], active_group_id: Option<usize>, forward: bool) -> Option<usize> {
+    if group_ids.len() <= 1 {
+        return None;
+    }
+    let current_idx = active_group_id.and_then(|id| group_ids.iter().position(|&gid| gid == id)).unwrap_or(0);
+    let next_idx = if forward {
+        (current_idx + 1) % group_ids.len()
+    } else {
+        (current_idx + group_ids.len() - 1) % group_ids.len()
+    };
+    Some(group_ids[next_idx])
 }
 
 fn render_node(tree: &PaneTree) -> AnyElement {
@@ -734,5 +778,38 @@ impl Render for PaneTree {
                 )
                 .child(rust_i18n::t!("pane.nothing_open").into_owned())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adjacent_group_id;
+
+    #[test]
+    fn test_adjacent_group_id_requires_multiple_panes() {
+        assert_eq!(adjacent_group_id(&[], None, true), None);
+        assert_eq!(adjacent_group_id(&[1], Some(1), true), None);
+        assert_eq!(adjacent_group_id(&[1], Some(1), false), None);
+    }
+
+    #[test]
+    fn test_adjacent_group_id_wraps_forward_and_backward() {
+        let ids = [10, 20, 30];
+        assert_eq!(adjacent_group_id(&ids, Some(10), true), Some(20));
+        assert_eq!(adjacent_group_id(&ids, Some(20), true), Some(30));
+        assert_eq!(adjacent_group_id(&ids, Some(30), true), Some(10));
+
+        assert_eq!(adjacent_group_id(&ids, Some(10), false), Some(30));
+        assert_eq!(adjacent_group_id(&ids, Some(30), false), Some(20));
+        assert_eq!(adjacent_group_id(&ids, Some(20), false), Some(10));
+    }
+
+    #[test]
+    fn test_adjacent_group_id_missing_or_unknown_active() {
+        let ids = [10, 20, 30];
+        assert_eq!(adjacent_group_id(&ids, None, true), Some(20));
+        assert_eq!(adjacent_group_id(&ids, None, false), Some(30));
+        assert_eq!(adjacent_group_id(&ids, Some(99), true), Some(20));
+        assert_eq!(adjacent_group_id(&ids, Some(99), false), Some(30));
     }
 }

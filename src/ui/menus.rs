@@ -35,6 +35,7 @@ pub struct MenuEditorState {
     pub has_structure_result: bool,
     pub can_compare_open_files: bool,
     pub can_compare_visible_panes: bool,
+    pub has_multiple_panes: bool,
     pub has_diff_differences: bool,
     pub can_close_others: bool,
     pub can_close_right: bool,
@@ -345,8 +346,8 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
         GoToBeginning => ("⌘Home", "Ctrl+Home"),
         GoToEnd => ("⌘End", "Ctrl+End"),
         ToggleEditColumn => ("Tab", "Tab"),
-        NextDifference => ("F3", "F3"),
-        PrevDifference => ("⇧F3", "Shift+F3"),
+        NextDifference => ("F7", "F7"),
+        PrevDifference => ("⇧F7", "Shift+F7"),
         NextUnsavedChange => ("⌥F5", "Alt+F5"),
         PrevUnsavedChange => ("⇧⌥F5", "Shift+Alt+F5"),
         LoadStructureDefinition => ("⇧⌘K", "Ctrl+Shift+K"),
@@ -359,6 +360,8 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
         InsertActiveText => ("⌥⌘T", "Alt+Ctrl+T"),
         SplitRight => ("⌘\\", "Ctrl+\\"),
         SplitDown => ("⇧⌘D", "Ctrl+Shift+D"),
+        FocusNextPane => ("⌥⌘]", "Alt+Ctrl+]"),
+        FocusPrevPane => ("⌥⌘[", "Alt+Ctrl+["),
         ActivateNextTab => ("⌃Tab", "Ctrl+Tab"),
         ActivatePreviousTab => ("⌃⇧Tab", "Ctrl+Shift+Tab"),
     );
@@ -506,6 +509,22 @@ pub fn collect_palette_commands_with_aliases(menus: &[MenuDef], alias_menus: &[M
     commands
 }
 
+/// Removes duplicate palette commands that dispatch an identical action, preserving first occurrence.
+/// Uses `Action::partial_eq` so parameterized actions with distinct payloads (e.g. `SetEncoding`,
+/// `OpenScratchpadFile`) remain separate entries.
+fn deduplicate_palette_commands(commands: Vec<PaletteCommand>) -> Vec<PaletteCommand> {
+    let mut unique: Vec<PaletteCommand> = Vec::with_capacity(commands.len());
+    let mut seen: Vec<Box<dyn Action>> = Vec::with_capacity(commands.len());
+    for cmd in commands {
+        let action = (cmd.action)();
+        if !seen.iter().any(|existing| existing.partial_eq(action.as_ref())) {
+            seen.push(action);
+            unique.push(cmd);
+        }
+    }
+    unique
+}
+
 /// Builds Command Palette entries for the active UI locale, attaching English aliases when
 /// the active locale is non-English.
 pub fn application_palette_commands() -> Vec<PaletteCommand> {
@@ -519,12 +538,13 @@ pub(crate) fn application_palette_commands_for_locale_with_scratches(
     recent_scratches: &[crate::service::scratch_service::ScratchEntry],
 ) -> Vec<PaletteCommand> {
     let menus = application_menus_for_locale_with_scratches(locale, recent_scratches);
-    if crate::settings::language::supports_english_command_alias(locale) {
+    let commands = if crate::settings::language::supports_english_command_alias(locale) {
         let english_menus = application_menus_for_locale_with_scratches(crate::settings::language::LOCALE_EN, recent_scratches);
         collect_palette_commands_with_aliases(&menus, &english_menus)
     } else {
         collect_palette_commands(&menus)
-    }
+    };
+    deduplicate_palette_commands(commands)
 }
 
 pub fn application_menus() -> Vec<MenuDef> {
@@ -1556,6 +1576,16 @@ fn build_window_menu(locale: &str) -> MenuDef {
                 crate::actions::SplitDown,
                 |s| s.has_active_tab(),
             ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.window.focus_next_pane", locale = locale).into_owned(),
+                crate::actions::FocusNextPane,
+                |s| s.has_multiple_panes,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.window.focus_previous_pane", locale = locale).into_owned(),
+                crate::actions::FocusPrevPane,
+                |s| s.has_multiple_panes,
+            ),
             MenuItemDef::separator(),
             MenuItemDef::action_with_condition(
                 rust_i18n::t!("menu.window.next_tab", locale = locale).into_owned(),
@@ -1996,28 +2026,28 @@ mod tests {
         assert_eq!(go_end.shortcut.as_deref(), Some("Ctrl+End"));
 
         let next_diff = commands.iter().find(|c| c.title == "Go: Next Difference").expect("Next Difference");
-        assert_eq!(next_diff.shortcut.as_deref(), Some("F3"));
+        assert_eq!(next_diff.shortcut.as_deref(), Some("F7"));
 
         let prev_diff = commands.iter().find(|c| c.title == "Go: Previous Difference").expect("Previous Difference");
         #[cfg(target_os = "macos")]
-        assert_eq!(prev_diff.shortcut.as_deref(), Some("⇧F3"));
+        assert_eq!(prev_diff.shortcut.as_deref(), Some("⇧F7"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(prev_diff.shortcut.as_deref(), Some("Shift+F3"));
+        assert_eq!(prev_diff.shortcut.as_deref(), Some("Shift+F7"));
 
         let diff_next = commands
             .iter()
             .find(|c| c.title == "Analysis: Compare / Diff > Next Difference")
             .expect("Analysis Next Difference");
-        assert_eq!(diff_next.shortcut.as_deref(), Some("F3"));
+        assert_eq!(diff_next.shortcut.as_deref(), Some("F7"));
 
         let diff_prev = commands
             .iter()
             .find(|c| c.title == "Analysis: Compare / Diff > Previous Difference")
             .expect("Analysis Previous Difference");
         #[cfg(target_os = "macos")]
-        assert_eq!(diff_prev.shortcut.as_deref(), Some("⇧F3"));
+        assert_eq!(diff_prev.shortcut.as_deref(), Some("⇧F7"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(diff_prev.shortcut.as_deref(), Some("Shift+F3"));
+        assert_eq!(diff_prev.shortcut.as_deref(), Some("Shift+F7"));
 
         // Check that all 9 left panels are available in commands
         let panel_commands = [
@@ -2099,11 +2129,11 @@ mod tests {
         use crate::actions::*;
 
         // Next Difference and Previous Difference
-        assert_eq!(shortcut_for_action::<NextDifference>(), Some("F3"));
+        assert_eq!(shortcut_for_action::<NextDifference>(), Some("F7"));
         #[cfg(target_os = "macos")]
-        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("⇧F3"));
+        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("⇧F7"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("Shift+F3"));
+        assert_eq!(shortcut_for_action::<PrevDifference>(), Some("Shift+F7"));
 
         // Find Next / Find Previous
         #[cfg(target_os = "macos")]
@@ -2498,6 +2528,20 @@ mod tests {
         assert!(!find_cmd("Window: Previous Tab").is_executable(&single_tab));
         assert!(find_cmd("Window: Next Tab").is_executable(&multi_tab));
         assert!(find_cmd("Window: Previous Tab").is_executable(&multi_tab));
+
+        // Window: Focus Next Pane / Focus Previous Pane require multiple panes
+        let single_pane = MenuEditorState {
+            has_multiple_panes: false,
+            ..Default::default()
+        };
+        let multi_pane = MenuEditorState {
+            has_multiple_panes: true,
+            ..Default::default()
+        };
+        assert!(!find_cmd("Window: Focus Next Pane").is_executable(&single_pane));
+        assert!(!find_cmd("Window: Focus Previous Pane").is_executable(&single_pane));
+        assert!(find_cmd("Window: Focus Next Pane").is_executable(&multi_pane));
+        assert!(find_cmd("Window: Focus Previous Pane").is_executable(&multi_pane));
     }
 
     #[test]
@@ -2910,5 +2954,31 @@ mod tests {
                 assert_eq!(loc_cmd.english_label.as_deref(), Some(en_cmd.label.as_ref()));
             }
         }
+    }
+
+    #[test]
+    fn test_application_palette_commands_deduplicates_actions_and_preserves_payloads() {
+        use crate::core::encoding::Encoding;
+        use crate::settings::language::LOCALE_EN;
+
+        let commands = super::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
+        let actions: Vec<Box<dyn gpui_kit::Action>> = commands.iter().map(|c| (c.action)()).collect();
+        for i in 0..commands.len() {
+            for j in (i + 1)..commands.len() {
+                assert!(
+                    !actions[i].partial_eq(actions[j].as_ref()),
+                    "duplicate palette action found: '{}' and '{}'",
+                    commands[i].title,
+                    commands[j].title
+                );
+            }
+        }
+
+        let count_action = |target: &dyn gpui_kit::Action| actions.iter().filter(|a| a.partial_eq(target)).count();
+        assert_eq!(count_action(&crate::actions::QuickOpen), 1);
+        assert_eq!(count_action(&crate::actions::NextDifference), 1);
+        assert_eq!(count_action(&crate::actions::ToggleRightPanel), 1);
+        assert_eq!(count_action(&crate::actions::SetEncoding { encoding: Encoding::Utf8 }), 1);
+        assert_eq!(count_action(&crate::actions::SetEncoding { encoding: Encoding::Ascii }), 1);
     }
 }

@@ -172,6 +172,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_action_reveal_in_explorer))
             .on_action(cx.listener(Self::on_action_split_right))
             .on_action(cx.listener(Self::on_action_split_down))
+            .on_action(cx.listener(Self::on_action_focus_next_pane))
+            .on_action(cx.listener(Self::on_action_focus_prev_pane))
             .drag_over::<ExternalPaths>(|style, _paths, _window, cx| {
                 let theme = cx.theme();
                 style.border_2().border_color(theme.drag_border).bg(theme.drop_target)

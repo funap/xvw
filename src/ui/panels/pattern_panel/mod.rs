@@ -505,15 +505,19 @@ impl PatternPanel {
         }
 
         if draft.mode != PatternMode::Hex {
-            let case_ins = draft.case_insensitive;
+            let match_case = !draft.case_insensitive;
             mode_row = mode_row
                 .child(
                     Button::new("pat-case-toggle")
                         .with_size(Size::XSmall)
-                        .when(case_ins, |b| b.primary())
-                        .when(!case_ins, |b| b.outline())
+                        .when(match_case, |b| b.primary())
+                        .when(!match_case, |b| b.outline())
                         .label("Aa")
-                        .tooltip(t!("panel.pattern.case_insensitive_tooltip").into_owned())
+                        .tooltip(if match_case {
+                            t!("panel.search.match_case_on").into_owned()
+                        } else {
+                            t!("panel.search.match_case_off").into_owned()
+                        })
                         .on_click(cx.listener(|this, _, _window, cx| {
                             if let Some(d) = this.form_draft.as_mut() {
                                 d.case_insensitive = !d.case_insensitive;

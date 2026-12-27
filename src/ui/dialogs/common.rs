@@ -98,6 +98,8 @@ pub fn parse_shortcut_to_keystroke(s: &str) -> Option<Keystroke> {
 
     // Direct GPUI parse if formatted with hyphens like "cmd-s" or "ctrl-shift-p"
     if s.contains('-')
+        && !s.contains('+')
+        && !s.starts_with(['⌃', '⌥', '⇧', '⌘'])
         && let Ok(stroke) = Keystroke::parse_with_os(s, current_os())
     {
         return Some(stroke);
@@ -147,11 +149,17 @@ pub fn parse_shortcut_to_keystroke(s: &str) -> Option<Keystroke> {
         });
     }
 
-    // Check for plus-separated modifiers: e.g. "Ctrl+Shift+P", "Alt+Ctrl+D"
-    if s.contains('+') {
-        let parts: Vec<&str> = s.split('+').collect();
-        if let Some((&last, modifiers)) = parts.split_last() {
-            for &m in modifiers {
+    // Check for plus-separated modifiers: e.g. "Ctrl+Shift+P", "Alt+Ctrl+D", "Ctrl++"
+    if s.len() > 1 && s.contains('+') {
+        let (modifiers_str, last) = if let Some(prefix) = s.strip_suffix("++") {
+            (prefix, "+")
+        } else if let Some((prefix, key)) = s.rsplit_once('+') {
+            (prefix, key)
+        } else {
+            ("", s)
+        };
+        if !modifiers_str.is_empty() && !last.is_empty() {
+            for m in modifiers_str.split('+') {
                 if m.eq_ignore_ascii_case("ctrl") || m.eq_ignore_ascii_case("control") {
                     control = true;
                 } else if m.eq_ignore_ascii_case("alt") {
@@ -311,6 +319,35 @@ mod tests {
         let stroke = parse_shortcut_to_keystroke("Shift+F3").unwrap();
         assert!(stroke.modifiers.shift);
         assert_eq!(stroke.key, "f3");
+
+        let stroke = parse_shortcut_to_keystroke("Ctrl++").unwrap();
+        assert!(stroke.modifiers.control);
+        assert_eq!(stroke.key, "+");
+
+        let stroke = parse_shortcut_to_keystroke("Ctrl+Shift++").unwrap();
+        assert!(stroke.modifiers.control);
+        assert!(stroke.modifiers.shift);
+        assert_eq!(stroke.key, "+");
+
+        let stroke = parse_shortcut_to_keystroke("Ctrl+-").unwrap();
+        assert!(stroke.modifiers.control);
+        assert_eq!(stroke.key, "-");
+
+        let stroke = parse_shortcut_to_keystroke("⌘+").unwrap();
+        assert!(stroke.modifiers.platform);
+        assert_eq!(stroke.key, "+");
+
+        let stroke = parse_shortcut_to_keystroke("⌘-").unwrap();
+        assert!(stroke.modifiers.platform);
+        assert_eq!(stroke.key, "-");
+
+        let stroke = parse_shortcut_to_keystroke("ctrl-s").unwrap();
+        assert!(stroke.modifiers.control);
+        assert_eq!(stroke.key, "s");
+
+        let stroke = parse_shortcut_to_keystroke("+").unwrap();
+        assert!(!stroke.modifiers.control && !stroke.modifiers.platform && !stroke.modifiers.shift && !stroke.modifiers.alt);
+        assert_eq!(stroke.key, "+");
 
         assert!(parse_shortcut_to_keystroke("").is_none());
     }

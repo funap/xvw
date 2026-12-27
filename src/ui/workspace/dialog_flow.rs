@@ -354,7 +354,7 @@ impl Workspace {
                                 match crate::service::BookmarkService::export_to_file(&path, &items, doc_path.as_deref()) {
                                     Ok(()) => {
                                         window.push_notification(
-                                            notification::info(rust_i18n::t!("workspace.notify_exported_bookmarks", count = items.len()).into_owned()),
+                                            notification::success(rust_i18n::t!("workspace.notify_exported_bookmarks", count = items.len()).into_owned()),
                                             cx,
                                         );
                                     }
@@ -400,7 +400,7 @@ impl Workspace {
                                             cx.notify();
                                         });
                                         window.push_notification(
-                                            notification::info(rust_i18n::t!("workspace.notify_imported_bookmarks", count = count).into_owned()),
+                                            notification::success(rust_i18n::t!("workspace.notify_imported_bookmarks", count = count).into_owned()),
                                             cx,
                                         );
                                     }
@@ -454,7 +454,7 @@ impl Workspace {
                         match crate::service::PatternService::export_to_file(&path, &collection) {
                             Ok(()) => {
                                 window.push_notification(
-                                    notification::info(rust_i18n::t!("workspace.notify_exported_patterns", count = count).into_owned()),
+                                    notification::success(rust_i18n::t!("workspace.notify_exported_patterns", count = count).into_owned()),
                                     cx,
                                 );
                             }
@@ -489,7 +489,7 @@ impl Workspace {
                         Ok(imported) => {
                             let count = crate::service::PatternRegistry::mutate(cx, |col| col.merge_imported(imported));
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_imported_patterns", count = count).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_imported_patterns", count = count).into_owned()),
                                 cx,
                             );
                         }
@@ -544,7 +544,7 @@ impl Workspace {
                                 } else {
                                     rust_i18n::t!("workspace.notify_imported_format", format = format_label).into_owned()
                                 };
-                                window.push_notification(notification::info(message), cx);
+                                window.push_notification(notification::success(message), cx);
                             });
                         })
                         .ok();
@@ -670,7 +670,7 @@ impl Workspace {
                     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&file_fallback);
                     let message = rust_i18n::t!("workspace.notify_exported_format", format = format_label, file = file_name).into_owned();
                     let _ = window.update(|window, cx| {
-                        window.push_notification(notification::info(message), cx);
+                        window.push_notification(notification::success(message), cx);
                     });
                 }
                 Err(e) => {
@@ -793,7 +793,7 @@ impl Workspace {
                             }
 
                             let _ = window.update(|window, cx| {
-                                window.push_notification(notification::info(msg), cx);
+                                window.push_notification(notification::success(msg), cx);
                             });
                         }
                         Err(e) => {
@@ -1104,7 +1104,7 @@ impl Workspace {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| rust_i18n::t!("common.document").into_owned());
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
                                 cx,
                             );
                             editor.update(cx, |_, cx| cx.notify());
@@ -1167,7 +1167,7 @@ impl Workspace {
         }
 
         let title_str = rust_i18n::t!("workspace.prompt_unsaved_title").into_owned();
-        let detail_str = rust_i18n::t!("workspace.prompt_save_before_read_only").into_owned();
+        let detail_str = rust_i18n::t!("workspace.prompt_save_before_read_only", title = &title).into_owned();
         let save_btn = rust_i18n::t!("workspace.prompt_save_and_read_only").into_owned();
         let cancel_btn = rust_i18n::t!("common.cancel").into_owned();
         let prompt = window.prompt(
@@ -1295,7 +1295,7 @@ impl Workspace {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| rust_i18n::t!("common.document").into_owned());
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_saved_file", file = file_name).into_owned()),
                                 cx,
                             );
                             for group in this.pane_tree.read(cx).all_groups() {
@@ -1375,8 +1375,8 @@ impl Workspace {
             return;
         }
 
-        let first_title = dirty_docs.first().map(|(_, title)| title.as_str());
-        let (detail, buttons) = format_unsaved_changes_prompt(dirty_docs.len(), first_title);
+        let dirty_titles: Vec<&str> = dirty_docs.iter().map(|(_, title)| title.as_str()).collect();
+        let (detail, buttons) = format_unsaved_changes_prompt(&dirty_titles);
         let button_refs: Vec<&str> = buttons.iter().map(String::as_str).collect();
         let title_str = rust_i18n::t!("workspace.prompt_unsaved_title").into_owned();
 
@@ -1474,7 +1474,7 @@ impl Workspace {
                     window
                         .update(|window, cx| {
                             window.push_notification(
-                                notification::info(rust_i18n::t!("workspace.notify_exported_scratchpad", path = dest_path.display()).into_owned()),
+                                notification::success(rust_i18n::t!("workspace.notify_exported_scratchpad", path = dest_path.display()).into_owned()),
                                 cx,
                             );
                         })
@@ -1490,8 +1490,10 @@ impl Workspace {
             return;
         };
 
-        let file_path = scratchpad.read(cx).file_path().to_path_buf();
-        let title = scratchpad.read(cx).title_str().to_string();
+        let target_scratchpad = scratchpad.clone();
+        let is_right_panel = target_scratchpad == self.scratchpad_panel;
+        let file_path = target_scratchpad.read(cx).file_path().to_path_buf();
+        let title = target_scratchpad.read(cx).title_str().to_string();
 
         let prompt_title = rust_i18n::t!("workspace.prompt_delete_scratchpad_title").into_owned();
         let prompt_detail = rust_i18n::t!("workspace.prompt_delete_scratchpad_detail", title = title).into_owned();
@@ -1501,7 +1503,7 @@ impl Workspace {
             PromptLevel::Warning,
             &prompt_title,
             Some(&prompt_detail),
-            &[delete_btn.as_str(), cancel_btn.as_str()],
+            &[cancel_btn.as_str(), delete_btn.as_str()],
             cx,
         );
 
@@ -1510,7 +1512,7 @@ impl Workspace {
             let Ok(choice) = prompt.await else {
                 return;
             };
-            if choice != 0 {
+            if choice != 1 {
                 return;
             }
 
@@ -1530,31 +1532,44 @@ impl Workspace {
             window
                 .update(|window, cx| {
                     workspace.update(cx, |this, cx| {
-                        let is_right_panel = this.is_right_panel_visible && this.active_scratchpad(cx) == Some(this.scratchpad_panel.clone());
-                        if let Some(sp) = this.active_scratchpad(cx) {
-                            sp.update(cx, |s, _| s.mark_deleted());
-                        }
                         if is_right_panel {
-                            let recent = crate::service::ScratchService::list_scratches();
-                            if let Some(entry) = recent.first() {
-                                let content = crate::service::ScratchService::load_scratch(&entry.path)
-                                    .unwrap_or_else(|_| crate::ui::views::scratchpad_view::DEFAULT_SCRATCHPAD_CONTENT.to_string());
-                                let id = entry.id.unwrap_or(1);
-                                this.scratchpad_panel.update(cx, |s, cx| {
-                                    s.load_file(id, entry.path.clone(), content, window, cx);
-                                });
-                            } else {
-                                let path = crate::service::ScratchService::scratch_file_path(1).unwrap_or_else(|| std::path::PathBuf::from("scratch_1.md"));
-                                let target_file = this.active_file_path(cx);
-                                let content = crate::ui::views::scratchpad_view::default_content_for_target(target_file.as_deref(), None);
-                                this.scratchpad_panel.update(cx, |s, cx| {
-                                    s.load_file(1, path, content, window, cx);
-                                });
+                            if this.scratchpad_panel.read(cx).file_path() == file_path.as_path() {
+                                this.scratchpad_panel.update(cx, |s, _| s.mark_deleted());
+                                let recent = crate::service::ScratchService::list_scratches();
+                                if let Some(entry) = recent.first() {
+                                    let content = crate::service::ScratchService::load_scratch(&entry.path)
+                                        .unwrap_or_else(|_| crate::ui::views::scratchpad_view::DEFAULT_SCRATCHPAD_CONTENT.to_string());
+                                    let id = entry.id.unwrap_or(1);
+                                    this.scratchpad_panel.update(cx, |s, cx| {
+                                        s.load_file(id, entry.path.clone(), content, window, cx);
+                                    });
+                                } else {
+                                    let path = crate::service::ScratchService::scratch_file_path(1).unwrap_or_else(|| std::path::PathBuf::from("scratch_1.md"));
+                                    let target_file = this.active_file_path(cx);
+                                    let content = crate::ui::views::scratchpad_view::default_content_for_target(target_file.as_deref(), None);
+                                    this.scratchpad_panel.update(cx, |s, cx| {
+                                        s.load_file(1, path, content, window, cx);
+                                    });
+                                }
                             }
                         } else {
-                            this.pane_tree.update(cx, |tree, cx| {
-                                tree.close_active_tab(window, cx);
+                            target_scratchpad.update(cx, |s, _| s.mark_deleted());
+                            let target_tab = this.pane_tree.read(cx).all_groups().into_iter().find_map(|group| {
+                                let g = group.read(cx);
+                                g.tabs()
+                                    .iter()
+                                    .find(|tab| {
+                                        tab.content
+                                            .downcast::<Entity<crate::ui::views::scratchpad_view::ScratchpadView>>()
+                                            .is_some_and(|sp| sp == target_scratchpad)
+                                    })
+                                    .map(|tab| (g.id, tab.id))
                             });
+                            if let Some((group_id, tab_id)) = target_tab {
+                                this.pane_tree.update(cx, |tree, cx| {
+                                    tree.request_close_tab(group_id, tab_id, cx);
+                                });
+                            }
                         }
                         this.sync_active_editor(window, cx);
                         crate::ui::menus::update_application_menus(cx);
@@ -1652,10 +1667,12 @@ async fn save_single_dirty_document(
     Ok(())
 }
 
-pub(crate) fn format_unsaved_changes_prompt(dirty_count: usize, first_title: Option<&str>) -> (String, Vec<String>) {
-    if dirty_count <= 1 {
+const MAX_DISPLAYED_UNSAVED_TITLES: usize = 5;
+
+pub(crate) fn format_unsaved_changes_prompt(dirty_titles: &[&str]) -> (String, Vec<String>) {
+    if dirty_titles.len() <= 1 {
         let fallback = rust_i18n::t!("common.document").into_owned();
-        let title = first_title.unwrap_or(&fallback);
+        let title = dirty_titles.first().copied().filter(|s| !s.is_empty()).unwrap_or(&fallback);
         (
             rust_i18n::t!("workspace.prompt_save_before_closing_one", title = title).into_owned(),
             vec![
@@ -1665,8 +1682,18 @@ pub(crate) fn format_unsaved_changes_prompt(dirty_count: usize, first_title: Opt
             ],
         )
     } else {
+        let mut detail = rust_i18n::t!("workspace.prompt_save_before_closing_many", count = dirty_titles.len()).into_owned();
+        detail.push('\n');
+        for title in dirty_titles.iter().take(MAX_DISPLAYED_UNSAVED_TITLES) {
+            detail.push_str("\n• ");
+            detail.push_str(title);
+        }
+        if let Some(remaining) = dirty_titles.len().checked_sub(MAX_DISPLAYED_UNSAVED_TITLES).filter(|&n| n > 0) {
+            detail.push_str("\n• ");
+            detail.push_str(&rust_i18n::t!("workspace.prompt_save_before_closing_more", count = remaining));
+        }
         (
-            rust_i18n::t!("workspace.prompt_save_before_closing_many", count = dirty_count).into_owned(),
+            detail,
             vec![
                 rust_i18n::t!("common.save_all").into_owned(),
                 rust_i18n::t!("common.dont_save").into_owned(),

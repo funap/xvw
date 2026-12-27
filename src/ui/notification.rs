@@ -28,7 +28,8 @@ impl NotificationExt for Notification {
                 Button::new("copy-message")
                     .ghost()
                     .icon(Icon::new(IconName::Check).text_color(cx.theme().success))
-                    .label(rust_i18n::t!("notification.copied").into_owned())
+                    .tooltip(rust_i18n::t!("notification.copied").into_owned())
+                    .tooltip_placement(Placement::Top)
             } else {
                 Button::new("copy-message")
                     .ghost()
@@ -67,32 +68,31 @@ impl NotificationExt for Notification {
     }
 }
 
-/// Helper to construct a notification with autohide enabled and a copy action button.
-fn notification_with_copy(create: impl FnOnce(SharedString) -> Notification, message: impl Into<SharedString>) -> Notification {
+/// Helper to construct a notification with a copy action button and configurable autohide.
+fn notification_with_copy(create: impl FnOnce(SharedString) -> Notification, message: impl Into<SharedString>, autohide: bool) -> Notification {
     let message: SharedString = message.into();
-    create(message.clone()).with_copy_action(message).autohide(true)
+    create(message.clone()).with_copy_action(message).autohide(autohide)
 }
 
-/// Creates an error notification with a copy button that copies the message to the clipboard.
+/// Creates a persistent error notification with a copy button that copies the message to the clipboard.
 pub fn error(message: impl Into<SharedString>) -> Notification {
-    notification_with_copy(Notification::error, message)
+    notification_with_copy(Notification::error, message, false)
 }
 
 /// Creates an informational notification with a copy button that copies the message to the clipboard.
 #[allow(dead_code)]
 pub fn info(message: impl Into<SharedString>) -> Notification {
-    notification_with_copy(Notification::info, message)
+    notification_with_copy(Notification::info, message, true)
 }
 
 /// Creates a success notification with a copy button that copies the message to the clipboard.
-#[allow(dead_code)]
 pub fn success(message: impl Into<SharedString>) -> Notification {
-    notification_with_copy(Notification::success, message)
+    notification_with_copy(Notification::success, message, true)
 }
 
 /// Creates a warning notification with a copy button that copies the message to the clipboard.
 pub fn warning(message: impl Into<SharedString>) -> Notification {
-    notification_with_copy(Notification::warning, message)
+    notification_with_copy(Notification::warning, message, true)
 }
 
 #[cfg(test)]

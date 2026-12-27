@@ -526,7 +526,13 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
     let line_height = px(row_height);
     let ascii_cell_width = params.ascii_cell_width;
     let font = params.font;
-    let insert_cursor_active = params.insert_mode && params.is_focused && window.is_window_active();
+    let insert_cursor_focused = params.is_focused && window.is_window_active();
+    let insert_cursor_color = if insert_cursor_focused {
+        caret_color
+    } else {
+        darken_cursor_color(muted_color)
+    };
+    let show_insert_caret = !insert_cursor_focused || params.cursor_visible;
     let insert_selection_active = params.min_sel <= params.max_sel;
 
     let active_leaf_field = params.active_leaf_field;
@@ -1174,7 +1180,7 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                 );
             }
 
-            if insert_cursor_active && is_cursor_row {
+            if params.insert_mode && is_cursor_row {
                 let has_pending_nibble = params.pending_hex_digit.is_some_and(|(offset, _)| offset == params.insert_cursor_offset);
                 let insert_cursor_params = HexInsertCursorParams {
                     radix: params.radix,
@@ -1186,7 +1192,7 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                     cell_width: params.hex_cell_width,
                 };
                 for (item_idx, group) in hex_source_ref.groups.iter().enumerate() {
-                    let cursor_border_color = caret_color;
+                    let cursor_border_color = insert_cursor_color;
                     let (group_start_x, group_end_x) = hex_group_x(*group, text_origin_x, params.hex_cell_width);
                     let item_box_bounds = Bounds::new(
                         point(group_start_x, params.bounds.top() + px(1.0)),
@@ -1208,7 +1214,7 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
 
                     if let Some((cursor_x, cursor_width)) = cursor_geometry {
                         match params.active_column {
-                            EditColumn::Hex if params.cursor_visible => {
+                            EditColumn::Hex if show_insert_caret => {
                                 paint_insert_cursor_at(window, item_box_bounds, cursor_x, row_height, cursor_border_color);
                             }
                             EditColumn::Ascii => {
@@ -1220,7 +1226,7 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                 }
 
                 if hex_source_ref.groups.is_empty() && params.insert_cursor_offset == offset {
-                    let cursor_border_color = caret_color;
+                    let cursor_border_color = insert_cursor_color;
                     let item_box_bounds = Bounds::new(
                         point(text_origin_x, params.bounds.top() + px(1.0)),
                         size(params.hex_cell_width, px(row_height - 2.0)),
@@ -1228,7 +1234,7 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                     let empty_slot_width =
                         px(digit_count(params.radix, params.group_size) as f32 / params.group_size.byte_count() as f32 * f32::from(params.hex_cell_width));
                     match params.active_column {
-                        EditColumn::Hex if params.cursor_visible => {
+                        EditColumn::Hex if show_insert_caret => {
                             paint_insert_cursor_at(window, item_box_bounds, text_origin_x, row_height, cursor_border_color);
                         }
                         EditColumn::Ascii => {
@@ -1418,7 +1424,7 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                     );
                 }
 
-                if insert_cursor_active && is_cursor_row {
+                if params.insert_mode && is_cursor_row {
                     let cursor_x = if params.insert_cursor_offset >= offset && params.insert_cursor_offset < next_offset {
                         Some(ascii_content_start_x + px((params.insert_cursor_offset - offset) as f32 * ascii_cell_width))
                     } else if params.insert_cursor_offset == params.doc.buffer().len()
@@ -1433,10 +1439,10 @@ pub fn paint_hex_row(params: RowPaintParams, window: &mut Window, cx: &mut App) 
                     };
 
                     if let Some(cursor_x) = cursor_x {
-                        let cursor_border_color = caret_color;
+                        let cursor_border_color = insert_cursor_color;
                         let ascii_cursor_bounds = Bounds::new(point(cursor_x, params.bounds.top() + px(1.0)), size(px(ascii_cell_width), px(row_height - 2.0)));
                         match params.active_column {
-                            EditColumn::Ascii if params.cursor_visible => {
+                            EditColumn::Ascii if show_insert_caret => {
                                 paint_insert_cursor_at(window, ascii_cursor_bounds, cursor_x, row_height, cursor_border_color);
                             }
                             EditColumn::Hex => {

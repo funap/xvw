@@ -193,6 +193,29 @@ fn test_theme_list_delegate_is_item_checked() {
 }
 
 #[test]
+fn test_theme_list_delegate_apply_filter() {
+    let themes = vec![
+        SharedString::from("Default Light"),
+        SharedString::from("Ayu Dark"),
+        SharedString::from("Solarized Dark"),
+    ];
+    let state = Rc::new(RefCell::new(ThemePreviewState::default()));
+    let mut delegate = ThemeListDelegate::new(themes, state.clone());
+
+    delegate.apply_filter("dark");
+    assert_eq!(delegate.items_count(0), 2);
+    assert_eq!(delegate.item(IndexPath::new(0)), Some(&SharedString::from("Ayu Dark")));
+    assert_eq!(delegate.item(IndexPath::new(1)), Some(&SharedString::from("Solarized Dark")));
+    assert_eq!(delegate.position(&SharedString::from("Solarized Dark")), Some(IndexPath::new(1)));
+    assert_eq!(delegate.position(&SharedString::from("Default Light")), None);
+    assert_eq!(state.borrow().visible_theme_at(1), Some(&SharedString::from("Solarized Dark")));
+
+    delegate.apply_filter("   ");
+    assert_eq!(delegate.items_count(0), 3);
+    assert_eq!(state.borrow().visible_theme_at(0), Some(&SharedString::from("Default Light")));
+}
+
+#[test]
 fn test_settings_input_validators() {
     use super::{
         validate_bytes_per_row, validate_diff_html_context_rows, validate_diff_html_max_rows, validate_font_family, validate_font_size,

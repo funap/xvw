@@ -43,6 +43,8 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use theme_selector::{ThemeListDelegate, ThemePreviewState, cycle_theme_index};
@@ -199,6 +201,10 @@ pub struct SettingsView {
     is_clearing_yara_cache: bool,
     yara_cache_prune_task: Option<Task<()>>,
     yara_cache_action_task: Option<Task<()>>,
+    yara_source_states: HashMap<PathBuf, (bool, bool)>,
+    last_probed_yara_sources: Vec<PathBuf>,
+    yara_source_probe_task: Option<Task<()>>,
+    save_debounce_task: Option<Task<()>>,
     theme_preview_state: Rc<RefCell<ThemePreviewState>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -215,7 +221,7 @@ impl SettingsView {
         let current_idx = all_themes.iter().position(|t| t == &active_theme_name).unwrap_or(0);
         let select_handle = Rc::new(RefCell::new(None));
         let delegate = ThemeListDelegate::new(all_themes.clone(), theme_preview_state.clone()).with_select_handle(select_handle.clone());
-        let theme_select = cx.new(|cx| SelectState::new(delegate, Some(IndexPath::new(current_idx)), window, cx));
+        let theme_select = cx.new(|cx| SelectState::new(delegate, Some(IndexPath::new(current_idx)), window, cx).searchable(true));
         *select_handle.borrow_mut() = Some(theme_select.downgrade());
 
         let diff_theme_options = crate::theme::diff_html_theme_items(&all_themes, t!("common.follow_app_theme").into_owned());
@@ -387,6 +393,7 @@ impl SettingsView {
         }));
 
         subscriptions.push(cx.observe_global_in::<YaraSettings>(window, |this, window, cx| {
+            this.refresh_yara_source_states(cx);
             this.sync_inputs_from_globals(window, cx);
             cx.notify();
         }));
@@ -395,9 +402,10 @@ impl SettingsView {
             cx.notify();
         }));
 
-        subscriptions.push(
-            cx.subscribe(&font_family_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+        subscriptions.push(cx.subscribe(
+            &font_family_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_font_family(&value) {
                         Ok(valid) => {
@@ -405,7 +413,7 @@ impl SettingsView {
                             cx.update_global::<Appearance, _>(|appearance, _| {
                                 appearance.font_family = valid;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.font_family_error = Some(err);
@@ -413,12 +421,16 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
-            }),
-        );
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
 
         subscriptions.push(
-            cx.subscribe(&font_size_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+            cx.subscribe(&font_size_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_font_size(&value) {
                         Ok(size) => {
@@ -426,7 +438,7 @@ impl SettingsView {
                             cx.update_global::<Appearance, _>(|appearance, _| {
                                 appearance.font_size = size;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.font_size_error = Some(err);
@@ -434,12 +446,17 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
             }),
         );
 
-        subscriptions.push(
-            cx.subscribe(&bytes_per_row_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+        subscriptions.push(cx.subscribe(
+            &bytes_per_row_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_bytes_per_row(&value) {
                         Ok(bpr) => {
@@ -447,7 +464,7 @@ impl SettingsView {
                             cx.update_global::<BytesPerRow, _>(|bytes_per_row, _| {
                                 bytes_per_row.0 = bpr;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.bytes_per_row_error = Some(err);
@@ -455,13 +472,17 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
-            }),
-        );
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
 
         subscriptions.push(cx.subscribe(
             &structure_yaml_sha_threshold_input,
-            |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_yaml_sha_threshold(&value) {
                         Ok(threshold) => {
@@ -469,7 +490,7 @@ impl SettingsView {
                             cx.update_global::<StructureYamlShaThreshold, _>(|current, _| {
                                 current.0 = threshold;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.yaml_sha_threshold_error = Some(err);
@@ -477,13 +498,17 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
             },
         ));
 
         subscriptions.push(cx.subscribe(
             &diff_html_context_rows_input,
-            |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_diff_html_context_rows(&value) {
                         Ok(rows) => {
@@ -491,7 +516,7 @@ impl SettingsView {
                             cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
                                 current.context_rows = rows;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.diff_html_context_rows_error = Some(err);
@@ -499,12 +524,17 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
             },
         ));
 
-        subscriptions.push(
-            cx.subscribe(&diff_html_max_rows_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+        subscriptions.push(cx.subscribe(
+            &diff_html_max_rows_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_diff_html_max_rows(&value) {
                         Ok(rows) => {
@@ -512,7 +542,7 @@ impl SettingsView {
                             cx.update_global::<DiffHtmlExportSettings, _>(|current, _| {
                                 current.max_rows = rows;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.diff_html_max_rows_error = Some(err);
@@ -520,12 +550,17 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
-            }),
-        );
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
 
-        subscriptions.push(
-            cx.subscribe(&yara_timeout_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+        subscriptions.push(cx.subscribe(
+            &yara_timeout_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_yara_scan_timeout(&value) {
                         Ok(secs) => {
@@ -533,7 +568,7 @@ impl SettingsView {
                             cx.update_global::<YaraSettings, _>(|current, _| {
                                 current.scan_timeout_secs = secs;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.yara_timeout_error = Some(err);
@@ -541,12 +576,17 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
-            }),
-        );
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
 
-        subscriptions.push(
-            cx.subscribe(&yara_max_matches_input, |this, input: Entity<InputState>, event: &input::InputEvent, cx| {
-                if let input::InputEvent::Change = event {
+        subscriptions.push(cx.subscribe(
+            &yara_max_matches_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     match validate_yara_max_matches(&value) {
                         Ok(max_matches) => {
@@ -554,7 +594,7 @@ impl SettingsView {
                             cx.update_global::<YaraSettings, _>(|current, _| {
                                 current.max_matches_per_pattern = max_matches;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                         }
                         Err(err) => {
                             this.yara_max_matches_error = Some(err);
@@ -562,8 +602,12 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
-            }),
-        );
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
 
         subscriptions.push(cx.subscribe(
             &yara_cache_max_mb_input,
@@ -576,7 +620,7 @@ impl SettingsView {
                             cx.update_global::<YaraSettings, _>(|current, _| {
                                 current.disk_cache_max_mb = max_mb;
                             });
-                            crate::settings::save_current(cx);
+                            this.schedule_debounced_save(cx);
                             this.schedule_yara_cache_prune(max_mb, 600, cx);
                         }
                         Err(err) => {
@@ -585,9 +629,12 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
-                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } if this.yara_cache_max_mb_error.is_none() => {
-                    let max_mb = cx.global::<YaraSettings>().disk_cache_max_mb;
-                    this.schedule_yara_cache_prune(max_mb, 0, cx);
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                    if this.yara_cache_max_mb_error.is_none() {
+                        let max_mb = cx.global::<YaraSettings>().disk_cache_max_mb;
+                        this.schedule_yara_cache_prune(max_mb, 0, cx);
+                    }
                 }
                 _ => {}
             },
@@ -635,8 +682,10 @@ impl SettingsView {
         }));
 
         let preview_state = theme_preview_state.clone();
-        let all_themes_for_sub = all_themes.clone();
         let sub = cx.observe_keystrokes(move |_this, event, window, cx| {
+            if !preview_state.borrow().is_open() {
+                return;
+            }
             let is_list = event.context_stack.iter().any(|c| c.contains("List"));
             if is_list && !event.keystroke.modifiers.modified() {
                 let is_nav = event.keystroke.key == "down"
@@ -649,20 +698,23 @@ impl SettingsView {
 
                 if is_nav
                     && let Some(selected_ix) = _this.theme_select.read(cx).selected_index(cx)
-                    && let Some(theme_name) = all_themes_for_sub.get(selected_ix.row)
+                    && let Some(theme_name) = preview_state.borrow().visible_theme_at(selected_ix.row).cloned()
                 {
-                    let mut state = preview_state.borrow_mut();
-                    state.start_preview(cx.theme().theme_name().clone());
-                    state.set_hover_index(selected_ix.row);
-                    if cx.theme().theme_name() != theme_name.as_ref() {
-                        crate::theme::apply_theme_by_name(theme_name, Some(window), cx);
+                    let need_apply = {
+                        let mut state = preview_state.borrow_mut();
+                        state.start_preview(cx.theme().theme_name().clone());
+                        state.set_hover_index(selected_ix.row);
+                        cx.theme().theme_name() != theme_name.as_ref()
+                    };
+                    if need_apply {
+                        crate::theme::apply_theme_by_name(&theme_name, Some(window), cx);
                     }
                 }
             }
         });
         subscriptions.push(sub);
 
-        Self {
+        let mut this = Self {
             focus_handle,
             filter_input,
             theme_select,
@@ -688,9 +740,63 @@ impl SettingsView {
             is_clearing_yara_cache: false,
             yara_cache_prune_task: None,
             yara_cache_action_task: None,
+            yara_source_states: HashMap::new(),
+            last_probed_yara_sources: Vec::new(),
+            yara_source_probe_task: None,
+            save_debounce_task: None,
             theme_preview_state,
             _subscriptions: subscriptions,
+        };
+        this.refresh_yara_source_states(cx);
+        this
+    }
+
+    fn schedule_debounced_save(&mut self, cx: &mut Context<Self>) {
+        self.save_debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.save_debounce_task = None;
+                crate::settings::save_current(cx);
+            });
+        }));
+    }
+
+    fn flush_debounced_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_debounce_task.take().is_some() {
+            crate::settings::save_current(cx);
         }
+    }
+
+    fn refresh_yara_source_states(&mut self, cx: &mut Context<Self>) {
+        let sources = cx.global::<YaraSettings>().rule_sources.clone();
+        if sources == self.last_probed_yara_sources {
+            return;
+        }
+        self.last_probed_yara_sources = sources.clone();
+        if sources.is_empty() {
+            self.yara_source_states.clear();
+            self.yara_source_probe_task = None;
+            return;
+        }
+        self.yara_source_probe_task = Some(cx.spawn(async move |this, cx| {
+            let probed = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut map = HashMap::with_capacity(sources.len());
+                    for path in sources {
+                        let exists = path.exists();
+                        let is_dir = exists && path.is_dir();
+                        map.insert(path, (exists, is_dir));
+                    }
+                    map
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.yara_source_states = probed;
+                this.yara_source_probe_task = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn sync_inputs_from_globals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2509,8 +2615,7 @@ impl Render for SettingsView {
                 } else {
                     let mut list_el = div().flex().flex_col().gap_1();
                     for (idx, path) in yara.rule_sources.iter().enumerate() {
-                        let exists = path.exists();
-                        let is_dir = path.is_dir();
+                        let (exists, is_dir) = self.yara_source_states.get(path).copied().unwrap_or((true, false));
                         let path_text = path.to_string_lossy().into_owned();
                         let path_for_remove = path.clone();
                         let icon = if !exists {

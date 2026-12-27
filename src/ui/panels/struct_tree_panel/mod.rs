@@ -184,10 +184,15 @@ impl StructTreePanel {
             StructColumn::Size,
             StructColumn::Value,
         ];
+        let address_map = editor
+            .as_ref()
+            .and_then(|ed| ed.read(cx).document.read().ok().map(|doc| doc.address_map.clone()))
+            .unwrap_or_default();
         let delegate = StructTreeTableDelegate {
             panel: cx.entity().downgrade(),
             flattened_fields: flattened.clone(),
             parse_result: parse_result.clone(),
+            address_map,
             value_radix: DisplayRadix::Decimal,
             selected_index: None,
             visible_columns: visible_columns.clone(),
@@ -1183,9 +1188,17 @@ impl StructTreePanel {
         self.set_value_radix(DisplayRadix::Binary, cx);
     }
 
+    fn current_address_map(&self, cx: &App) -> crate::core::address_map::AddressMap {
+        self.editor
+            .as_ref()
+            .and_then(|ed| ed.read(cx).document.read().ok().map(|doc| doc.address_map.clone()))
+            .unwrap_or_default()
+    }
+
     fn sync_table_state(&mut self, cx: &mut Context<Self>) {
         let flattened_fields = self.flattened_fields.clone();
         let parse_result = self.visible_parse_result().cloned();
+        let address_map = self.current_address_map(cx);
         let value_radix = self.value_radix;
         let selected_index = self.selected_index;
         let visible_columns = self.visible_columns.clone();
@@ -1197,6 +1210,7 @@ impl StructTreePanel {
                 let delegate = table.delegate_mut();
                 delegate.flattened_fields = flattened_fields;
                 delegate.parse_result = parse_result;
+                delegate.address_map = address_map;
                 delegate.value_radix = value_radix;
                 delegate.selected_index = selected_index;
                 delegate.visible_columns = visible_columns;
@@ -1407,11 +1421,11 @@ impl StructTreePanel {
                     .child(t!("panel.struct_tree.proto_offset_label").into_owned()),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(64.0))
-                    .when(controls_disabled, |el| el.opacity(0.6))
-                    .child(Input::new(&self.proto_offset_input).with_size(gpui_kit::component::Size::XSmall)),
+                div().flex_1().min_w(px(64.0)).child(
+                    Input::new(&self.proto_offset_input)
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .disabled(controls_disabled),
+                ),
             )
             .child(
                 div()
@@ -1421,10 +1435,11 @@ impl StructTreePanel {
                     .child(t!("panel.struct_tree.proto_len_label").into_owned()),
             )
             .child(
-                div()
-                    .w(px(60.0))
-                    .when(controls_disabled, |el| el.opacity(0.6))
-                    .child(Input::new(&self.proto_length_input).with_size(gpui_kit::component::Size::XSmall)),
+                div().w(px(60.0)).child(
+                    Input::new(&self.proto_length_input)
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .disabled(controls_disabled),
+                ),
             )
             .child(
                 Button::new("proto-fill-range-btn")
@@ -1614,6 +1629,30 @@ impl StructTreePanel {
     }
 }
 
+/// Formats structure parse errors for the notice banner, mapping buffer offsets through `address_map`.
+pub(super) fn format_parse_error_banner(
+    errors: &[crate::core::structure::ParseError],
+    address_map: &crate::core::address_map::AddressMap,
+    hex_case: HexCase,
+) -> Option<(String, String)> {
+    let first = errors.first()?;
+    let first_msg = crate::ui::i18n::errors::format_parse_error(first);
+    let summary = if errors.len() > 1 {
+        t!("panel.struct_tree.errors_more", first = &first_msg, count = errors.len() - 1).into_owned()
+    } else {
+        first_msg
+    };
+    let full_details = errors
+        .iter()
+        .map(|err| {
+            let addr = address_map.offset_to_address(err.offset);
+            format!("@{}: {}", hex_case.format_prefixed(addr), crate::ui::i18n::errors::format_parse_error(err))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((summary, full_details))
+}
+
 impl Render for StructTreePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(offset_text) = self.pending_proto_offset_text.take() {
@@ -1758,26 +1797,17 @@ impl Render for StructTreePanel {
             None
         };
 
-        let protobuf_notice = if self.mode == StructureMode::Protobuf {
-            if let Some(ref error) = self.proto_input_error {
-                Some((IconName::TriangleAlert, error.clone(), error.clone(), theme.danger))
-            } else if let Some(res) = visible_result.as_ref().filter(|r| !r.errors.is_empty()) {
-                let first_msg = crate::ui::i18n::errors::format_parse_error(&res.errors[0]);
-                let summary = if res.errors.len() > 1 {
-                    t!("panel.struct_tree.errors_more", first = &first_msg, count = res.errors.len() - 1).into_owned()
-                } else {
-                    first_msg
-                };
-                let full_details = res
-                    .errors
-                    .iter()
-                    .map(|err| format!("@0x{:X}: {}", err.offset, crate::ui::i18n::errors::format_parse_error(err)))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Some((IconName::TriangleAlert, summary, full_details, theme.warning))
-            } else {
-                None
-            }
+        let address_map = self.current_address_map(cx);
+        let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+        let parse_notice = if self.mode == StructureMode::Protobuf
+            && let Some(ref error) = self.proto_input_error
+        {
+            Some((IconName::TriangleAlert, error.clone(), error.clone(), theme.danger))
+        } else if let Some((summary, full_details)) = visible_result
+            .as_ref()
+            .and_then(|res| format_parse_error_banner(&res.errors, &address_map, hex_case))
+        {
+            Some((IconName::TriangleAlert, summary, full_details, theme.warning))
         } else {
             None
         };
@@ -1906,7 +1936,7 @@ impl Render for StructTreePanel {
             .child(header)
             .child(mode_selector)
             .when_some(protobuf_controls, |el, controls| el.child(controls))
-            .when_some(protobuf_notice, |el, (icon, summary, full_details, color)| {
+            .when_some(parse_notice, |el, (icon, summary, full_details, color)| {
                 el.child(
                     h_flex()
                         .id("protobuf-notice-banner")

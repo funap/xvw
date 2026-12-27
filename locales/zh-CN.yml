@@ -21,6 +21,8 @@ status_bar:
   invalid_encoding: "（无效 %{encoding}）"
   ready: "就绪"
   diff_view: "差异视图"
+  diff_side_left: "差异: 左侧"
+  diff_side_right: "差异: 右侧"
   val_display: "值: %{hex} (%{uint}, %{text}, %{bin})"
   size_label: "大小: %{size}"
   byte_one: "字节"
@@ -565,6 +567,8 @@ menu:
     title: "窗口"
     split_right: "向右拆分"
     split_down: "向下拆分"
+    focus_next_pane: "聚焦下一个窗格"
+    focus_previous_pane: "聚焦上一个窗格"
     next_tab: "下一个标签页"
     previous_tab: "上一个标签页"
   help:
@@ -579,7 +583,7 @@ title_bar:
   toggle_left_panel_tooltip: "切换左侧面板 (%{shortcut})"
   toggle_scratchpad_tooltip: "切换草稿本 (%{shortcut})"
   settings_tooltip: "设置 (%{shortcut})"
-  about_tooltip: "关于 XVW"
+  about_tooltip: "关于 xvw"
 
 activity_bar:
   files: "文件资源管理器"
@@ -762,10 +766,11 @@ workspace:
   prompt_select_proto: "选择 Protocol Buffers 定义文件 (.proto)"
   prompt_open_scratchpad: "打开草稿本"
   prompt_unsaved_title: "未保存的更改"
-  prompt_save_before_read_only: "切换到只读模式前是否保存更改？"
+  prompt_save_before_read_only: "切换到只读模式前是否保存对 %{title} 的更改？"
   prompt_save_and_read_only: "保存并设为只读"
   prompt_save_before_closing_one: "关闭前是否保存对 %{title} 的更改？"
   prompt_save_before_closing_many: "您有 %{count} 个包含未保存更改的文件。关闭前是否保存更改？"
+  prompt_save_before_closing_more: "…以及其他 %{count} 个文件"
   prompt_delete_scratchpad_title: "删除草稿本"
   prompt_delete_scratchpad_detail: "确定要删除 \"%{title}\" 吗？这将从磁盘永久删除该文件。"
   notify_opened_file: "已打开 %{filename} (%{bytes} B)"
@@ -833,7 +838,7 @@ settings:
   unit_rows: "行"
   reset_dialog:
     title: "重置所有设置"
-    message: "是否将语言、主题、编辑器、字节着色、结构分析和差异 HTML 导出偏好恢复为默认值？"
+    message: "是否将语言、主题、编辑器、字节着色、结构分析、差异 HTML 导出和 YARA 偏好恢复为默认值？"
   validation:
     font_family_empty: "字体系列不能为空"
     enter_number: "请输入数字 (%{min}–%{max})"
@@ -1067,7 +1072,6 @@ panel:
     mode_hex: "十六进制"
     mode_text: "文本"
     mode_regex: "正则"
-    case_insensitive_tooltip: "忽略大小写"
     encoding_auto: "自动"
     encoding_tooltip: "切换文本编码（自动跟随编辑器）"
     line_break_none: "无"
@@ -1576,8 +1580,8 @@ view:
     comparing: "正在比较..."
     scroll_to_diff_tooltip: "点击滚动到当前差异"
     diff_counter: "差异 %{current}/%{total}"
-    prev_diff_tooltip: "上一个差异 (Shift+F3)"
-    next_diff_tooltip: "下一个差异 (F3)"
+    prev_diff_tooltip: "上一个差异 (Shift+F7)"
+    next_diff_tooltip: "下一个差异 (F7)"
   scratchpad:
     copy_code_tooltip: "复制代码"
     copied_code: "已复制代码块"

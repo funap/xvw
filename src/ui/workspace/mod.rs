@@ -655,7 +655,8 @@ impl Workspace {
                 break;
             }
         }
-        let can_compare_visible_panes = if all_groups.len() >= 2 {
+        let has_multiple_panes = all_groups.len() > 1;
+        let can_compare_visible_panes = if has_multiple_panes {
             let g0_path = all_groups[0].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
             let g1_path = all_groups[1].read(cx).active_tab().and_then(|t| t.path(cx)).filter(|p| p.is_absolute());
             matches!((g0_path, g1_path), (Some(left), Some(right)) if left != right)
@@ -736,6 +737,7 @@ impl Workspace {
                 has_structure_result,
                 can_compare_open_files,
                 can_compare_visible_panes,
+                has_multiple_panes,
                 has_diff_differences: false,
                 can_close_others,
                 can_close_right,
@@ -795,6 +797,7 @@ impl Workspace {
                 can_switch_column,
                 can_compare_open_files,
                 can_compare_visible_panes,
+                has_multiple_panes,
                 has_diff_differences,
                 can_close_others,
                 can_close_right,
@@ -825,6 +828,7 @@ impl Workspace {
                 is_insert_mode,
                 can_compare_open_files,
                 can_compare_visible_panes,
+                has_multiple_panes,
                 can_close_others,
                 can_close_right,
                 has_saved,
