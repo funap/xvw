@@ -389,3 +389,39 @@ fn test_structure_mode_variants() {
     assert!(!StructureMode::Kaitai.description().is_empty());
     assert!(!StructureMode::Protobuf.description().is_empty());
 }
+
+#[test]
+fn test_format_parse_error_banner_maps_addresses_via_address_map() {
+    use super::format_parse_error_banner;
+    use crate::core::address_map::{AddressMap, MemorySegment};
+    use crate::core::radix::HexCase;
+    use crate::core::structure::{ParseError, ParseErrorKind};
+
+    let map = AddressMap::from_segments(vec![MemorySegment {
+        buffer_offset: 0,
+        address: 0x0800_0000,
+        length: 64,
+    }]);
+
+    assert_eq!(format_parse_error_banner(&[], &map, HexCase::Upper), None);
+
+    let single = [ParseError::new(ParseErrorKind::EndOfStream, 0x10)];
+    let (summary, details) = format_parse_error_banner(&single, &map, HexCase::Upper).expect("single error banner");
+    assert!(!summary.is_empty());
+    assert!(details.contains("@0x8000010:"), "expected mapped address in details, got: {details}");
+
+    let multiple = [
+        ParseError::new(ParseErrorKind::EndOfStream, 0x10),
+        ParseError::new(ParseErrorKind::ContentsMismatch, 0x20),
+    ];
+    let (summary_multi, details_multi) = format_parse_error_banner(&multiple, &map, HexCase::Lower).expect("multiple error banner");
+    assert!(summary_multi.contains("1"), "expected remaining error count in summary: {summary_multi}");
+    assert!(
+        details_multi.contains("@0x8000010:"),
+        "expected first mapped address in details: {details_multi}"
+    );
+    assert!(
+        details_multi.contains("@0x8000020:"),
+        "expected second mapped address in details: {details_multi}"
+    );
+}
