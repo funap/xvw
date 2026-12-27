@@ -21,8 +21,19 @@ pub(super) const MAX_PREFILL_SELECTION_BYTES: usize = 64;
 
 actions!(
     search_bar,
-    [SearchBarEnter, SearchBarShiftEnter, SearchDismiss, SearchHistoryPrev, SearchHistoryNext]
+    [
+        SearchBarEnter,
+        SearchBarShiftEnter,
+        SearchBarSwitchFocus,
+        SearchDismiss,
+        SearchHistoryPrev,
+        SearchHistoryNext
+    ]
 );
+
+fn is_search_nav_disabled(is_query_empty: bool, status: &SearchMatchStatus) -> bool {
+    is_query_empty || matches!(status, SearchMatchStatus::Error(_) | SearchMatchStatus::Count { total: 0, .. })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchWrappedNotice {
@@ -276,6 +287,17 @@ impl SearchBar {
         });
     }
 
+    fn toggle_input_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.replace_visible {
+            return;
+        }
+        if self.is_replace_focused(window, cx) {
+            self.focus_and_select_all(window, cx);
+        } else {
+            self.focus_replace_and_select_all(window, cx);
+        }
+    }
+
     pub fn set_query_and_select_all(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.debounce_task = None;
         self.wrapped_notice = None;
@@ -522,6 +544,7 @@ impl Render for SearchBar {
             _ => None,
         };
         let replace_disabled = self.is_read_only || is_query_empty || query_error.is_some();
+        let nav_disabled = is_search_nav_disabled(is_query_empty, &self.match_status);
         let replace_shortcut = if cfg!(target_os = "macos") { "Option+Cmd+F" } else { "Ctrl+H" };
         let replace_toggle_tooltip = t!("view.search_bar.toggle_replace_tooltip", shortcut = replace_shortcut).into_owned();
 
@@ -704,6 +727,7 @@ impl Render for SearchBar {
                                 .w_full()
                                 .small()
                                 .icon(IconName::ChevronUp)
+                                .disabled(nav_disabled)
                                 .tooltip(t!("view.search_bar.prev_match_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_prev(cx);
@@ -716,6 +740,7 @@ impl Render for SearchBar {
                                 .w_full()
                                 .small()
                                 .icon(IconName::ChevronDown)
+                                .disabled(nav_disabled)
                                 .tooltip(t!("view.search_bar.next_match_tooltip").into_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.emit_next(cx);
@@ -849,6 +874,9 @@ impl Render for SearchBar {
             .on_action(cx.listener(|this, _: &SearchHistoryNext, window, cx| {
                 this.navigate_history(false, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SearchBarSwitchFocus, window, cx| {
+                this.toggle_input_focus(window, cx);
+            }))
             .child(header_strip)
             .child(
                 div()
@@ -868,7 +896,48 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", SearchBarEnter, Some("SearchBar")),
         KeyBinding::new("shift-enter", SearchBarShiftEnter, Some("SearchBar")),
         KeyBinding::new("escape", SearchDismiss, Some("SearchBar")),
+        KeyBinding::new("tab", SearchBarSwitchFocus, Some("SearchBar > Input")),
+        KeyBinding::new("shift-tab", SearchBarSwitchFocus, Some("SearchBar > Input")),
+        KeyBinding::new("tab", SearchBarSwitchFocus, Some("SearchBar")),
+        KeyBinding::new("shift-tab", SearchBarSwitchFocus, Some("SearchBar")),
         KeyBinding::new("up", SearchHistoryPrev, Some("SearchBar > Input")),
         KeyBinding::new("down", SearchHistoryNext, Some("SearchBar > Input")),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SearchMatchStatus, is_search_nav_disabled};
+
+    #[test]
+    fn test_is_search_nav_disabled() {
+        assert!(is_search_nav_disabled(true, &SearchMatchStatus::None));
+        assert!(is_search_nav_disabled(
+            true,
+            &SearchMatchStatus::Count {
+                current: Some(1),
+                total: 3,
+                truncated: false,
+            }
+        ));
+        assert!(is_search_nav_disabled(false, &SearchMatchStatus::Error("bad regex".into())));
+        assert!(is_search_nav_disabled(
+            false,
+            &SearchMatchStatus::Count {
+                current: None,
+                total: 0,
+                truncated: false,
+            }
+        ));
+        assert!(!is_search_nav_disabled(false, &SearchMatchStatus::None));
+        assert!(!is_search_nav_disabled(false, &SearchMatchStatus::Scanning));
+        assert!(!is_search_nav_disabled(
+            false,
+            &SearchMatchStatus::Count {
+                current: Some(1),
+                total: 3,
+                truncated: false,
+            }
+        ));
+    }
 }
