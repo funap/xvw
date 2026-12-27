@@ -506,6 +506,19 @@ pub fn collect_palette_commands_with_aliases(menus: &[MenuDef], alias_menus: &[M
     commands
 }
 
+/// Removes duplicate palette commands that dispatch an identical action, preserving first occurrence.
+/// Uses `Action::partial_eq` so parameterized actions with distinct payloads (e.g. `SetEncoding`,
+/// `OpenScratchpadFile`) remain separate entries.
+fn deduplicate_palette_commands(commands: Vec<PaletteCommand>) -> Vec<PaletteCommand> {
+    let mut unique: Vec<PaletteCommand> = Vec::with_capacity(commands.len());
+    for cmd in commands {
+        if !unique.iter().any(|existing| existing.action.partial_eq(cmd.action.as_ref())) {
+            unique.push(cmd);
+        }
+    }
+    unique
+}
+
 /// Builds Command Palette entries for the active UI locale, attaching English aliases when
 /// the active locale is non-English.
 pub fn application_palette_commands() -> Vec<PaletteCommand> {
@@ -519,12 +532,13 @@ pub(crate) fn application_palette_commands_for_locale_with_scratches(
     recent_scratches: &[crate::service::scratch_service::ScratchEntry],
 ) -> Vec<PaletteCommand> {
     let menus = application_menus_for_locale_with_scratches(locale, recent_scratches);
-    if crate::settings::language::supports_english_command_alias(locale) {
+    let commands = if crate::settings::language::supports_english_command_alias(locale) {
         let english_menus = application_menus_for_locale_with_scratches(crate::settings::language::LOCALE_EN, recent_scratches);
         collect_palette_commands_with_aliases(&menus, &english_menus)
     } else {
         collect_palette_commands(&menus)
-    }
+    };
+    deduplicate_palette_commands(commands)
 }
 
 pub fn application_menus() -> Vec<MenuDef> {
@@ -2910,5 +2924,30 @@ mod tests {
                 assert_eq!(loc_cmd.english_label.as_deref(), Some(en_cmd.label.as_ref()));
             }
         }
+    }
+
+    #[test]
+    fn test_application_palette_commands_deduplicates_actions_and_preserves_payloads() {
+        use crate::core::encoding::Encoding;
+        use crate::settings::language::LOCALE_EN;
+
+        let commands = super::application_palette_commands_for_locale_with_scratches(LOCALE_EN, &[]);
+        for i in 0..commands.len() {
+            for j in (i + 1)..commands.len() {
+                assert!(
+                    !commands[i].action.partial_eq(commands[j].action.as_ref()),
+                    "duplicate palette action found: '{}' and '{}'",
+                    commands[i].title,
+                    commands[j].title
+                );
+            }
+        }
+
+        let count_action = |target: &dyn gpui_kit::Action| commands.iter().filter(|c| c.action.partial_eq(target)).count();
+        assert_eq!(count_action(&crate::actions::QuickOpen), 1);
+        assert_eq!(count_action(&crate::actions::NextDifference), 1);
+        assert_eq!(count_action(&crate::actions::ToggleRightPanel), 1);
+        assert_eq!(count_action(&crate::actions::SetEncoding { encoding: Encoding::Utf8 }), 1);
+        assert_eq!(count_action(&crate::actions::SetEncoding { encoding: Encoding::Ascii }), 1);
     }
 }
