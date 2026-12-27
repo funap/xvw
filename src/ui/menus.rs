@@ -35,6 +35,7 @@ pub struct MenuEditorState {
     pub has_structure_result: bool,
     pub can_compare_open_files: bool,
     pub can_compare_visible_panes: bool,
+    pub has_multiple_panes: bool,
     pub has_diff_differences: bool,
     pub can_close_others: bool,
     pub can_close_right: bool,
@@ -359,6 +360,8 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
         InsertActiveText => ("⌥⌘T", "Alt+Ctrl+T"),
         SplitRight => ("⌘\\", "Ctrl+\\"),
         SplitDown => ("⇧⌘D", "Ctrl+Shift+D"),
+        FocusNextPane => ("⌥⌘]", "Alt+Ctrl+]"),
+        FocusPrevPane => ("⌥⌘[", "Alt+Ctrl+["),
         ActivateNextTab => ("⌃Tab", "Ctrl+Tab"),
         ActivatePreviousTab => ("⌃⇧Tab", "Ctrl+Shift+Tab"),
     );
@@ -1570,6 +1573,16 @@ fn build_window_menu(locale: &str) -> MenuDef {
                 crate::actions::SplitDown,
                 |s| s.has_active_tab(),
             ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.window.focus_next_pane", locale = locale).into_owned(),
+                crate::actions::FocusNextPane,
+                |s| s.has_multiple_panes,
+            ),
+            MenuItemDef::action_with_condition(
+                rust_i18n::t!("menu.window.focus_previous_pane", locale = locale).into_owned(),
+                crate::actions::FocusPrevPane,
+                |s| s.has_multiple_panes,
+            ),
             MenuItemDef::separator(),
             MenuItemDef::action_with_condition(
                 rust_i18n::t!("menu.window.next_tab", locale = locale).into_owned(),
@@ -2512,6 +2525,20 @@ mod tests {
         assert!(!find_cmd("Window: Previous Tab").is_executable(&single_tab));
         assert!(find_cmd("Window: Next Tab").is_executable(&multi_tab));
         assert!(find_cmd("Window: Previous Tab").is_executable(&multi_tab));
+
+        // Window: Focus Next Pane / Focus Previous Pane require multiple panes
+        let single_pane = MenuEditorState {
+            has_multiple_panes: false,
+            ..Default::default()
+        };
+        let multi_pane = MenuEditorState {
+            has_multiple_panes: true,
+            ..Default::default()
+        };
+        assert!(!find_cmd("Window: Focus Next Pane").is_executable(&single_pane));
+        assert!(!find_cmd("Window: Focus Previous Pane").is_executable(&single_pane));
+        assert!(find_cmd("Window: Focus Next Pane").is_executable(&multi_pane));
+        assert!(find_cmd("Window: Focus Previous Pane").is_executable(&multi_pane));
     }
 
     #[test]

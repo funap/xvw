@@ -565,6 +565,8 @@ menu:
     title: "Fenêtre"
     split_right: "Diviser à droite"
     split_down: "Diviser en bas"
+    focus_next_pane: "Volet suivant"
+    focus_previous_pane: "Volet précédent"
     next_tab: "Onglet suivant"
     previous_tab: "Onglet précédent"
   help:

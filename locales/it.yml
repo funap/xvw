@@ -565,6 +565,8 @@ menu:
     title: "Finestra"
     split_right: "Dividi a destra"
     split_down: "Dividi in basso"
+    focus_next_pane: "Passa al riquadro successivo"
+    focus_previous_pane: "Passa al riquadro precedente"
     next_tab: "Scheda successiva"
     previous_tab: "Scheda precedente"
   help:

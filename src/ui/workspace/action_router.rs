@@ -1095,6 +1095,18 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn on_action_focus_next_pane(&mut self, _: &FocusNextPane, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane_tree.update(cx, |tree, cx| {
+            tree.focus_adjacent_group(true, window, cx);
+        });
+    }
+
+    pub(crate) fn on_action_focus_prev_pane(&mut self, _: &FocusPrevPane, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane_tree.update(cx, |tree, cx| {
+            tree.focus_adjacent_group(false, window, cx);
+        });
+    }
+
     pub(crate) fn on_action_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_view(window, cx);
     }

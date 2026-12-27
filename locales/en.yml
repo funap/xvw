@@ -565,6 +565,8 @@ menu:
     title: "Window"
     split_right: "Split Right"
     split_down: "Split Down"
+    focus_next_pane: "Focus Next Pane"
+    focus_previous_pane: "Focus Previous Pane"
     next_tab: "Next Tab"
     previous_tab: "Previous Tab"
   help:

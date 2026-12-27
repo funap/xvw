@@ -565,6 +565,8 @@ menu:
     title: "ウィンドウ"
     split_right: "右に分割"
     split_down: "下に分割"
+    focus_next_pane: "次のペインへ移動"
+    focus_previous_pane: "前のペインへ移動"
     next_tab: "次のタブ"
     previous_tab: "前のタブ"
   help:

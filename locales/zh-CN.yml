@@ -565,6 +565,8 @@ menu:
     title: "窗口"
     split_right: "向右拆分"
     split_down: "向下拆分"
+    focus_next_pane: "聚焦下一个窗格"
+    focus_previous_pane: "聚焦上一个窗格"
     next_tab: "下一个标签页"
     previous_tab: "上一个标签页"
   help:

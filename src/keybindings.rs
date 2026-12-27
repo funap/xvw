@@ -52,6 +52,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", crate::actions::ActivatePreviousTab, None),
         KeyBinding::new(alt_primary_key!("right"), crate::actions::ActivateNextTab, None),
         KeyBinding::new(alt_primary_key!("left"), crate::actions::ActivatePreviousTab, None),
+        // Split pane switching
+        KeyBinding::new(alt_primary_key!("]"), crate::actions::FocusNextPane, None),
+        KeyBinding::new(alt_primary_key!("["), crate::actions::FocusPrevPane, None),
         // Direct Tab Selection (1..9)
         KeyBinding::new(primary_key!("1"), crate::actions::ActivateTab { index: 1 }, None),
         KeyBinding::new(primary_key!("2"), crate::actions::ActivateTab { index: 2 }, None),

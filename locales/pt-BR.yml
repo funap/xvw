@@ -565,6 +565,8 @@ menu:
     title: "Janela"
     split_right: "Dividir à direita"
     split_down: "Dividir abaixo"
+    focus_next_pane: "Focar próximo painel"
+    focus_previous_pane: "Focar painel anterior"
     next_tab: "Próxima aba"
     previous_tab: "Aba anterior"
   help:

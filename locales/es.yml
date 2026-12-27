@@ -565,6 +565,8 @@ menu:
     title: "Ventana"
     split_right: "Dividir a la derecha"
     split_down: "Dividir hacia abajo"
+    focus_next_pane: "Enfocar panel siguiente"
+    focus_previous_pane: "Enfocar panel anterior"
     next_tab: "Siguiente pestaña"
     previous_tab: "Pestaña anterior"
   help:
