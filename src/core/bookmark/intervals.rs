@@ -2,6 +2,13 @@ use crate::core::bookmark::model::{BookmarkColor, BookmarkItem, BookmarkStore, g
 use crate::core::color::RgbaColor;
 use std::ops::Range;
 
+fn same_persisted_items(a: &[BookmarkItem], b: &[BookmarkItem]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(lhs, rhs)| lhs.offset == rhs.offset && lhs.size == rhs.size && lhs.color == rhs.color && lhs.comment == rhs.comment)
+}
+
 impl BookmarkStore {
     pub fn add_custom(&mut self, range: Range<usize>, color: RgbaColor, total_size: usize) {
         if range.is_empty() {
@@ -16,10 +23,10 @@ impl BookmarkStore {
         let hl_color = BookmarkColor::from_rgba(color);
 
         let mut updated = Vec::with_capacity(self.items.len() + 2);
-        for h in self.items.drain(..) {
+        for h in &self.items {
             let h_range = h.range();
             if h_range.end <= new_range.start || h_range.start >= new_range.end {
-                updated.push(h);
+                updated.push(h.clone());
             } else {
                 if h_range.start < new_range.start {
                     let mut left = h.clone();
@@ -38,20 +45,27 @@ impl BookmarkStore {
         }
         updated.push(BookmarkItem::new(new_range.start, new_range.len(), hl_color, ""));
         updated.sort_by_key(|h| (h.offset, h.size));
+        let changed = !same_persisted_items(&self.items, &updated);
         self.items = updated;
-        self.bump_version();
+        if changed {
+            self.bump_content_version(true);
+        } else {
+            self.bump_version();
+        }
     }
 
     pub fn clear_custom(&mut self, range: Range<usize>) {
         if range.is_empty() {
             return;
         }
+        let mut changed = false;
         let mut updated = Vec::with_capacity(self.items.len() + 2);
         for h in self.items.drain(..) {
             let h_range = h.range();
             if h_range.end <= range.start || h_range.start >= range.end {
                 updated.push(h);
             } else {
+                changed = true;
                 if h_range.start < range.start {
                     let mut left = h.clone();
                     left.id = generate_bookmark_id();
@@ -69,7 +83,11 @@ impl BookmarkStore {
         }
         self.items = updated;
         self.items.sort_by_key(|h| (h.offset, h.size));
-        self.bump_version();
+        if changed {
+            self.bump_content_version(true);
+        } else {
+            self.bump_version();
+        }
     }
 
     #[cfg(test)]
@@ -107,5 +125,38 @@ mod tests {
         assert_eq!(rendering.len(), 2);
         assert_eq!(rendering[0].0, 10..12);
         assert_eq!(rendering[1].0, 18..20);
+    }
+
+    #[test]
+    fn test_interval_persistence_versions() {
+        let mut store = BookmarkStore::new();
+        let red = RgbaColor::new(255, 0, 0, 255);
+        let green = RgbaColor::new(0, 255, 0, 255);
+
+        store.add_custom(10..20, red, 100);
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+        store.mark_persisted();
+
+        // Re-applying identical range/color/empty-comment is a no-op for persistence.
+        store.add_custom(10..20, red, 100);
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+
+        // Clearing an unbookmarked range is a no-op for persistence.
+        store.clear_custom(40..50);
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+
+        // Overwriting color marks persistence dirty.
+        store.add_custom(12..14, green, 100);
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+        store.mark_persisted();
+
+        // Clearing an overlapping range marks persistence dirty.
+        store.clear_custom(12..14);
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
     }
 }

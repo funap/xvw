@@ -1,8 +1,10 @@
 use crate::core::address_map::AddressMap;
+use crate::core::bookmark::BookmarkItem;
 use crate::core::buffer::Buffer;
 use crate::core::document::Document;
 use crate::core::editor::Editor;
 use crate::core::format::{FileFormat, HexFormatOptions};
+use crate::service::bookmark_service::BookmarkService;
 use gpui_kit::{App, Entity, EntityId, Task, WeakEntity};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -200,6 +202,7 @@ impl<E: EditorHandle> DocumentRegistry<E> {
 #[derive(Clone)]
 pub struct DocumentService {
     registry: Arc<RwLock<DocumentRegistry<WeakEntity<Editor>>>>,
+    bookmarks_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for DocumentService {
@@ -208,12 +211,124 @@ impl std::fmt::Debug for DocumentService {
     }
 }
 
+fn attach_persisted_bookmarks(doc: &mut Document, bookmarks_dir: Option<&Path>) {
+    doc.set_backed_by_file(true);
+    if let Some(dir) = bookmarks_dir {
+        let loaded = BookmarkService::load_for_document_in(dir, doc.path());
+        if !loaded.is_empty() {
+            let total_size = doc.len();
+            doc.metadata.bookmarks.load_persisted_items(loaded, total_size);
+        }
+    }
+}
+
 impl DocumentService {
     /// Creates a new, empty DocumentService.
     pub fn new() -> Self {
         Self {
             registry: Arc::new(RwLock::new(DocumentRegistry::default())),
+            bookmarks_dir: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_bookmarks_dir(bookmarks_dir: PathBuf) -> Self {
+        Self {
+            registry: Arc::new(RwLock::new(DocumentRegistry::default())),
+            bookmarks_dir: Some(bookmarks_dir),
+        }
+    }
+
+    fn effective_bookmarks_dir(&self) -> Option<PathBuf> {
+        self.bookmarks_dir.clone().or_else(BookmarkService::bookmarks_dir)
+    }
+
+    pub(crate) fn take_bookmarks_to_persist(document: &Arc<RwLock<Document>>, include_edit_adjustments: bool) -> Option<(PathBuf, Vec<BookmarkItem>)> {
+        let should_persist = {
+            let doc = document.read().ok()?;
+            doc.is_backed_by_file()
+                && if include_edit_adjustments {
+                    doc.metadata.bookmarks.has_unpersisted_changes()
+                } else {
+                    doc.metadata.bookmarks.needs_immediate_persist()
+                }
+        };
+        if !should_persist {
+            return None;
+        }
+        let mut doc = document.write().ok()?;
+        let still_needed = doc.is_backed_by_file()
+            && if include_edit_adjustments {
+                doc.metadata.bookmarks.has_unpersisted_changes()
+            } else {
+                doc.metadata.bookmarks.needs_immediate_persist()
+            };
+        if !still_needed {
+            return None;
+        }
+        let path = doc.path().to_path_buf();
+        let items = doc.metadata.bookmarks.snapshot();
+        doc.metadata.bookmarks.mark_persisted();
+        Some((path, items))
+    }
+
+    fn schedule_bookmark_persist(&self, doc_path: PathBuf, items: Vec<BookmarkItem>, cx: &App) {
+        if let Some(dir) = self.effective_bookmarks_dir() {
+            BookmarkService::save_for_document_in_async(dir, doc_path, items, cx);
+        }
+    }
+
+    fn finalize_save_state_inner(document: &Arc<RwLock<Document>>, expected_state_id: usize) -> Option<(PathBuf, Option<Vec<BookmarkItem>>)> {
+        let mut doc_write = document.write().ok()?;
+        if doc_write.history().state_id() != expected_state_id {
+            return None;
+        }
+        doc_write.mark_as_saved();
+        let path = doc_write.path().to_path_buf();
+        let bookmarks_snapshot = if doc_write.is_backed_by_file() && doc_write.metadata.bookmarks.has_unpersisted_changes() {
+            let items = doc_write.metadata.bookmarks.snapshot();
+            doc_write.metadata.bookmarks.mark_persisted();
+            Some(items)
+        } else {
+            None
+        };
+        Some((path, bookmarks_snapshot))
+    }
+
+    fn finalize_save_as_state_inner(
+        &self,
+        document: &Arc<RwLock<Document>>,
+        new_path: PathBuf,
+        expected_state_id: usize,
+    ) -> (PathBuf, Option<Vec<BookmarkItem>>) {
+        let canonical_new_path = new_path.canonicalize().unwrap_or(new_path);
+        let (old_path, bookmarks_snapshot) = {
+            let mut doc_write = document.write().expect("document write lock");
+            let old_path = doc_write.path().to_path_buf();
+            let was_backed_by_file = doc_write.is_backed_by_file();
+            let path_changed = old_path != canonical_new_path;
+            doc_write.set_path(canonical_new_path.clone());
+            doc_write.set_backed_by_file(true);
+            let saved_current = doc_write.history().state_id() == expected_state_id;
+            if saved_current {
+                doc_write.mark_as_saved();
+            }
+            let should_persist = !was_backed_by_file
+                || path_changed
+                || (saved_current && doc_write.metadata.bookmarks.has_unpersisted_changes())
+                || doc_write.metadata.bookmarks.needs_immediate_persist();
+            let snapshot = if should_persist {
+                let items = doc_write.metadata.bookmarks.snapshot();
+                doc_write.metadata.bookmarks.mark_persisted();
+                Some(items)
+            } else {
+                None
+            };
+            (old_path, snapshot)
+        };
+
+        self.retarget_document_cache(&old_path, canonical_new_path.clone());
+        (canonical_new_path, bookmarks_snapshot)
     }
 
     /// Resolves the canonical registry key for `path`, skipping the `canonicalize`
@@ -250,47 +365,52 @@ impl DocumentService {
     }
 
     /// Finalizes saving a document by verifying that history state has not changed,
-    /// marking it as saved, and notifying observers.
+    /// marking it as saved, persisting any shifted bookmarks, and notifying observers.
     pub fn finalize_save_state(&self, document: &Arc<RwLock<Document>>, expected_state_id: usize, cx: &mut App) -> bool {
-        let should_mark = document.read().map(|doc| doc.history().state_id() == expected_state_id).unwrap_or(false);
-        if should_mark {
-            if let Ok(mut doc_write) = document.write() {
-                doc_write.mark_as_saved();
+        if let Some((path, bookmarks_snapshot)) = Self::finalize_save_state_inner(document, expected_state_id) {
+            if let Some(items) = bookmarks_snapshot {
+                self.schedule_bookmark_persist(path.clone(), items, cx);
             }
-            let path = document.read().map(|doc| doc.path().to_path_buf()).unwrap_or_default();
             self.notify_document_changed(&path, cx);
+            true
+        } else {
+            false
         }
-        should_mark
     }
 
     /// Finalizes retargeting a document path (Save As), updating cache keys,
-    /// updating document path, marking as saved if state matches, and notifying observers.
+    /// updating document path, marking as saved if state matches, persisting bookmarks
+    /// for the new path, and notifying observers.
     pub fn finalize_save_as_state(&self, document: &Arc<RwLock<Document>>, new_path: PathBuf, expected_state_id: usize, cx: &mut App) {
-        let old_path = document.read().map(|doc| doc.path().to_path_buf()).unwrap_or_default();
-
-        if let Ok(mut doc_write) = document.write() {
-            doc_write.set_path(new_path.clone());
-            if doc_write.history().state_id() == expected_state_id {
-                doc_write.mark_as_saved();
-            }
+        let (canonical_new_path, bookmarks_snapshot) = self.finalize_save_as_state_inner(document, new_path, expected_state_id);
+        if let Some(items) = bookmarks_snapshot {
+            self.schedule_bookmark_persist(canonical_new_path.clone(), items, cx);
         }
-
-        self.retarget_document_cache(&old_path, new_path.clone());
-        self.notify_document_changed(&new_path, cx);
+        self.notify_document_changed(&canonical_new_path, cx);
     }
 
-    /// Notifies all active editors viewing the document at `path` to invalidate layout and repaint.
+    /// Notifies all active editors viewing the document at `path` to invalidate layout and repaint,
+    /// and schedules background persistence for any explicit bookmark edits on file-backed documents.
     pub fn notify_document_changed(&self, path: &Path, cx: &mut App) {
         let path = self.resolve_key(path);
-        let editors_to_notify: Vec<Entity<Editor>> = {
+        let (cached_doc, editors_to_notify): (Option<Arc<RwLock<Document>>>, Vec<Entity<Editor>>) = {
             let mut registry = self.registry.write().expect("registry write lock");
-            if let Some(list) = registry.editors.get_mut(&path) {
+            let doc = registry.documents.get(&path).cloned();
+            let editors = if let Some(list) = registry.editors.get_mut(&path) {
                 list.retain(|w| w.upgrade().is_some());
                 list.iter().filter_map(|w| w.upgrade()).collect()
             } else {
                 Vec::new()
-            }
+            };
+            (doc, editors)
         };
+
+        let target_doc = cached_doc.or_else(|| editors_to_notify.first().map(|ed| ed.read(cx).document.clone()));
+        if let Some(doc) = target_doc
+            && let Some((doc_path, items)) = Self::take_bookmarks_to_persist(&doc, false)
+        {
+            self.schedule_bookmark_persist(doc_path, items, cx);
+        }
 
         for editor in editors_to_notify {
             editor.update(cx, |ed, cx| {
@@ -324,6 +444,7 @@ impl DocumentService {
 
         let is_import = format_hint.map(|f| f.is_import()).unwrap_or(false);
         let path_clone = path.clone();
+        let bookmarks_dir = self.effective_bookmarks_dir();
 
         let (doc, detected_format, format, address_gaps_count) = if is_import {
             tokio::task::spawn_blocking(move || -> Result<(Document, FileFormat, OpenedDocumentFormat, usize), DocumentServiceError> {
@@ -334,7 +455,8 @@ impl DocumentService {
                 if format_hint == Some(FileFormat::Base64) {
                     let data = crate::core::format::parse_base64(&content).map_err(DocumentServiceError::Base64Parse)?;
                     let buffer = Buffer::new(data);
-                    let doc = Document::new_read_only(path_clone, buffer).with_format(FileFormat::Base64);
+                    let mut doc = Document::new_read_only(path_clone, buffer).with_format(FileFormat::Base64);
+                    attach_persisted_bookmarks(&mut doc, bookmarks_dir.as_deref());
                     Ok((doc, FileFormat::Base64, OpenedDocumentFormat::Base64, 0))
                 } else {
                     let parse_result = match format_hint {
@@ -352,10 +474,11 @@ impl DocumentService {
                         0
                     };
                     let buffer = Buffer::new(parse_result.data);
-                    let doc = Document::new_read_only(path_clone, buffer)
+                    let mut doc = Document::new_read_only(path_clone, buffer)
                         .with_address_map(parse_result.address_map)
                         .with_format_options(parse_result.format_options)
                         .with_format(file_format);
+                    attach_persisted_bookmarks(&mut doc, bookmarks_dir.as_deref());
                     Ok((doc, file_format, opened_format, gaps))
                 }
             })
@@ -381,6 +504,7 @@ impl DocumentService {
                 };
                 let mut doc = Document::new_read_only(path_clone, buffer);
                 doc.format = FileFormat::Binary;
+                attach_persisted_bookmarks(&mut doc, bookmarks_dir.as_deref());
                 Ok((doc, FileFormat::Binary, OpenedDocumentFormat::Binary, 0))
             })
             .await??
@@ -1171,5 +1295,162 @@ mod tests {
             matches!(import_err, DocumentServiceError::IsDirectory { .. }),
             "expected IsDirectory error for import open, got {import_err:?}"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_and_import_auto_load_per_file_bookmarks_and_clamp() {
+        use crate::core::bookmark::BookmarkColor;
+
+        let dir = TempDirGuard::new("bm-autoload");
+        let bookmarks_dir = dir.0.join("bookmarks");
+        let bin_path = dir.0.join("sample.bin");
+        let other_path = dir.0.join("other.bin");
+        let hex_path = dir.0.join("firmware.hex");
+
+        std::fs::write(&bin_path, vec![0x10u8; 16]).expect("write bin");
+        std::fs::write(&other_path, vec![0x20u8; 16]).expect("write other");
+        std::fs::write(&hex_path, ":0400000001020304F2\n:00000001FF\n").expect("write hex");
+
+        let canonical_bin = bin_path.canonicalize().expect("canonicalize bin");
+        let canonical_hex = hex_path.canonicalize().expect("canonicalize hex");
+
+        let bin_storage = BookmarkService::storage_path_in(&bookmarks_dir, &canonical_bin);
+        BookmarkService::save_persisted_to(
+            &bin_storage,
+            &canonical_bin,
+            &[
+                BookmarkItem::new(4, 20, BookmarkColor::Green, "Clamped"),
+                BookmarkItem::new(32, 4, BookmarkColor::Red, "Out of bounds"),
+            ],
+        )
+        .expect("seed bin bookmarks");
+
+        let hex_storage = BookmarkService::storage_path_in(&bookmarks_dir, &canonical_hex);
+        BookmarkService::save_persisted_to(&hex_storage, &canonical_hex, &[BookmarkItem::new(1, 2, BookmarkColor::Blue, "Hex magic")])
+            .expect("seed hex bookmarks");
+
+        let service = DocumentService::with_bookmarks_dir(bookmarks_dir);
+
+        let bin_doc = service.open_file(bin_path).await.expect("open bin");
+        {
+            let doc = bin_doc.read().unwrap();
+            assert!(doc.is_backed_by_file());
+            assert!(!doc.metadata.bookmarks.needs_immediate_persist());
+            assert!(!doc.metadata.bookmarks.has_unpersisted_changes());
+            assert_eq!(doc.metadata.bookmarks.items().len(), 1);
+            assert_eq!((doc.metadata.bookmarks.items()[0].offset, doc.metadata.bookmarks.items()[0].size), (4, 12));
+            assert_eq!(doc.metadata.bookmarks.items()[0].comment, "Clamped");
+        }
+
+        let other_doc = service.open_file(other_path).await.expect("open other");
+        {
+            let doc = other_doc.read().unwrap();
+            assert!(doc.is_backed_by_file());
+            assert!(doc.metadata.bookmarks.is_empty());
+            assert!(!doc.metadata.bookmarks.needs_immediate_persist());
+        }
+
+        let imported = service.open_or_import_file(hex_path, Some(FileFormat::IntelHex)).await.expect("import hex");
+        {
+            let doc = imported.document.read().unwrap();
+            assert!(doc.is_backed_by_file());
+            assert!(!doc.metadata.bookmarks.needs_immediate_persist());
+            assert!(!doc.metadata.bookmarks.has_unpersisted_changes());
+            assert_eq!(doc.metadata.bookmarks.items().len(), 1);
+            assert_eq!(doc.metadata.bookmarks.items()[0].comment, "Hex magic");
+        }
+    }
+
+    #[test]
+    fn take_bookmarks_to_persist_gates_unbacked_visibility_and_edit_shifts() {
+        use crate::core::bookmark::BookmarkColor;
+        use crate::core::command::DocumentEdit;
+
+        // 1. Unbacked document (e.g. Untitled) never triggers immediate persistence.
+        let untitled = Arc::new(RwLock::new(Document::new(PathBuf::from("Untitled-1.bin"), Buffer::new(vec![0u8; 32]))));
+        untitled
+            .write()
+            .unwrap()
+            .metadata
+            .bookmarks
+            .add(BookmarkItem::new(0, 4, BookmarkColor::Yellow, "Temp"), 32);
+        assert!(DocumentService::take_bookmarks_to_persist(&untitled, false).is_none());
+        assert!(DocumentService::take_bookmarks_to_persist(&untitled, true).is_none());
+
+        // 2. Backed document persists explicit bookmark edits once.
+        let path = PathBuf::from("/tmp/xvw_persist_gate.bin");
+        let doc = Arc::new(RwLock::new(Document::new(path.clone(), Buffer::new(vec![0u8; 32]))));
+        doc.write().unwrap().set_backed_by_file(true);
+        doc.write()
+            .unwrap()
+            .metadata
+            .bookmarks
+            .add(BookmarkItem::new(8, 4, BookmarkColor::Cyan, "Header"), 32);
+
+        let (persisted_path, items) = DocumentService::take_bookmarks_to_persist(&doc, false).expect("should persist explicit add");
+        assert_eq!(persisted_path, path);
+        assert_eq!(items.len(), 1);
+        assert!(DocumentService::take_bookmarks_to_persist(&doc, false).is_none());
+
+        // 3. Visibility toggles do not trigger persistence.
+        doc.write().unwrap().metadata.bookmarks.hide_color(BookmarkColor::Cyan);
+        assert!(DocumentService::take_bookmarks_to_persist(&doc, false).is_none());
+        assert!(DocumentService::take_bookmarks_to_persist(&doc, true).is_none());
+
+        // 4. Unsaved byte edits shifting bookmarks do NOT trigger immediate persist,
+        //    but finalizing a file save persists the shifted offsets.
+        let edit_result = doc.write().unwrap().apply_edit(DocumentEdit::insert(0, vec![0xAA, 0xBB]));
+        assert!(edit_result.is_some());
+        let new_state_id = doc.read().unwrap().history().state_id();
+        assert!(DocumentService::take_bookmarks_to_persist(&doc, false).is_none());
+
+        // Mismatched expected_state_id does not finalize or persist.
+        assert!(DocumentService::finalize_save_state_inner(&doc, new_state_id.wrapping_add(1)).is_none());
+        assert!(doc.read().unwrap().metadata.bookmarks.has_unpersisted_changes());
+
+        let (saved_path, saved_items) = DocumentService::finalize_save_state_inner(&doc, new_state_id).expect("finalize save");
+        assert_eq!(saved_path, path);
+        let saved_items = saved_items.expect("shifted bookmarks must persist on save");
+        assert_eq!(saved_items.len(), 1);
+        assert_eq!(saved_items[0].offset, 10);
+        assert!(!doc.read().unwrap().metadata.bookmarks.has_unpersisted_changes());
+    }
+
+    #[test]
+    fn finalize_save_as_state_inner_promotes_unbacked_and_retargets_persisted_bookmarks() {
+        use crate::core::bookmark::BookmarkColor;
+
+        let dir = TempDirGuard::new("bm-save-as");
+        let target_a = dir.0.join("a.bin");
+        let target_b = dir.0.join("b.bin");
+        std::fs::write(&target_a, vec![0u8; 32]).expect("write a.bin");
+        std::fs::write(&target_b, vec![0u8; 32]).expect("write b.bin");
+        let canonical_a = target_a.canonicalize().expect("canonical a");
+        let canonical_b = target_b.canonicalize().expect("canonical b");
+
+        let service = DocumentService::with_bookmarks_dir(dir.0.join("bookmarks"));
+
+        // Save As on an untitled (unbacked) document promotes it to backed_by_file and returns bookmarks.
+        let doc = Arc::new(RwLock::new(Document::new(PathBuf::from("Untitled-1.bin"), Buffer::new(vec![0u8; 32]))));
+        doc.write()
+            .unwrap()
+            .metadata
+            .bookmarks
+            .add(BookmarkItem::new(2, 6, BookmarkColor::Orange, "New"), 32);
+        let state_id = doc.read().unwrap().history().state_id();
+
+        let (saved_a, snapshot_a) = service.finalize_save_as_state_inner(&doc, target_a, state_id);
+        assert_eq!(saved_a, canonical_a);
+        assert!(doc.read().unwrap().is_backed_by_file());
+        assert_eq!(snapshot_a.expect("must persist on first Save As").len(), 1);
+        assert!(!doc.read().unwrap().metadata.bookmarks.has_unpersisted_changes());
+
+        // Save As from a.bin to b.bin retargets path and returns bookmarks for b.bin.
+        let (saved_b, snapshot_b) = service.finalize_save_as_state_inner(&doc, target_b, state_id);
+        assert_eq!(saved_b, canonical_b);
+        assert_eq!(doc.read().unwrap().path(), canonical_b.as_path());
+        let snapshot_b = snapshot_b.expect("must persist bookmarks for new Save As path");
+        assert_eq!(snapshot_b.len(), 1);
+        assert_eq!(snapshot_b[0].comment, "New");
     }
 }

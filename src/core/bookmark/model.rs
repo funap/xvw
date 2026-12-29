@@ -174,6 +174,10 @@ pub struct BookmarkStore {
     pub(super) hide_unbookmarked: bool,
     pub(super) unfolded_unbookmarked_ranges: Vec<(usize, usize)>,
     version: u64,
+    content_version: u64,
+    persisted_content_version: u64,
+    explicit_mutation_version: u64,
+    persisted_explicit_version: u64,
     snapshot_cache: Arc<Vec<BookmarkItem>>,
     pub(super) cached_folded_regions: CachedFoldedRegions,
 }
@@ -199,6 +203,10 @@ impl Default for BookmarkStore {
             hide_unbookmarked: false,
             unfolded_unbookmarked_ranges: Vec::new(),
             version: 0,
+            content_version: 0,
+            persisted_content_version: 0,
+            explicit_mutation_version: 0,
+            persisted_explicit_version: 0,
             snapshot_cache: Arc::new(Vec::new()),
             cached_folded_regions: Arc::new(std::sync::Mutex::new(None)),
         }
@@ -218,6 +226,44 @@ impl BookmarkStore {
         if let Ok(mut guard) = self.cached_folded_regions.lock() {
             *guard = None;
         }
+    }
+
+    #[inline]
+    pub(super) fn bump_content_version(&mut self, explicit: bool) {
+        self.content_version = self.content_version.wrapping_add(1);
+        if explicit {
+            self.explicit_mutation_version = self.explicit_mutation_version.wrapping_add(1);
+        }
+        self.bump_version();
+    }
+
+    /// Returns `true` if explicit user bookmark edits have occurred since the last persist.
+    #[inline]
+    pub fn needs_immediate_persist(&self) -> bool {
+        self.explicit_mutation_version != self.persisted_explicit_version
+    }
+
+    /// Returns `true` if bookmark items differ from the last persisted state (including byte-edit shifts).
+    #[inline]
+    pub fn has_unpersisted_changes(&self) -> bool {
+        self.content_version != self.persisted_content_version
+    }
+
+    /// Records the current bookmark content and explicit mutation versions as persisted.
+    #[inline]
+    pub fn mark_persisted(&mut self) {
+        self.persisted_content_version = self.content_version;
+        self.persisted_explicit_version = self.explicit_mutation_version;
+    }
+
+    /// Loads persisted bookmarks into the store, assigning fresh unique IDs, clamping to `total_size`,
+    /// and marking the resulting state as already persisted.
+    pub fn load_persisted_items(&mut self, items: Vec<BookmarkItem>, total_size: usize) {
+        for mut item in items {
+            item.id = generate_bookmark_id();
+            self.add(item, total_size);
+        }
+        self.mark_persisted();
     }
 
     #[inline]
@@ -265,12 +311,18 @@ impl BookmarkStore {
         item.size = clamped_size;
 
         if let Some(existing) = self.items.iter_mut().find(|h| h.offset == item.offset && h.size == item.size) {
+            let mut changed = existing.color != item.color;
             existing.color = item.color;
-            if !item.comment.is_empty() {
+            if !item.comment.is_empty() && existing.comment != item.comment {
                 existing.comment = item.comment;
+                changed = true;
             }
             let existing_id = existing.id.clone();
-            self.bump_version();
+            if changed {
+                self.bump_content_version(true);
+            } else {
+                self.bump_version();
+            }
             return existing_id;
         }
 
@@ -281,14 +333,19 @@ impl BookmarkStore {
         let id = item.id.clone();
         self.items.push(item);
         self.items.sort_by_key(|h| (h.offset, h.size));
-        self.bump_version();
+        self.bump_content_version(true);
         id
     }
 
     pub fn update_comment(&mut self, id: &str, comment: impl Into<String>) -> bool {
         if let Some(item) = self.items.iter_mut().find(|h| h.id == id) {
-            item.comment = comment.into();
-            self.bump_version();
+            let comment = comment.into();
+            if item.comment != comment {
+                item.comment = comment;
+                self.bump_content_version(true);
+            } else {
+                self.bump_version();
+            }
             true
         } else {
             false
@@ -297,8 +354,12 @@ impl BookmarkStore {
 
     pub fn update_color(&mut self, id: &str, color: BookmarkColor) -> bool {
         if let Some(item) = self.items.iter_mut().find(|h| h.id == id) {
-            item.color = color;
-            self.bump_version();
+            if item.color != color {
+                item.color = color;
+                self.bump_content_version(true);
+            } else {
+                self.bump_version();
+            }
             true
         } else {
             false
@@ -316,10 +377,14 @@ impl BookmarkStore {
         }
 
         if let Some(item) = self.items.iter_mut().find(|h| h.id == id) {
-            item.offset = clamped_offset;
-            item.size = clamped_size;
-            self.items.sort_by_key(|h| (h.offset, h.size));
-            self.bump_version();
+            if item.offset != clamped_offset || item.size != clamped_size {
+                item.offset = clamped_offset;
+                item.size = clamped_size;
+                self.items.sort_by_key(|h| (h.offset, h.size));
+                self.bump_content_version(true);
+            } else {
+                self.bump_version();
+            }
             true
         } else {
             false
@@ -331,7 +396,7 @@ impl BookmarkStore {
         self.items.retain(|h| h.id != id);
         let changed = self.items.len() < initial_len;
         if changed {
-            self.bump_version();
+            self.bump_content_version(true);
         }
         changed
     }
@@ -339,7 +404,7 @@ impl BookmarkStore {
     pub fn remove_by_index(&mut self, index: usize) -> Option<BookmarkItem> {
         if index < self.items.len() {
             let item = self.items.remove(index);
-            self.bump_version();
+            self.bump_content_version(true);
             Some(item)
         } else {
             None
@@ -347,8 +412,13 @@ impl BookmarkStore {
     }
 
     pub fn clear_all(&mut self) {
+        let had_items = !self.items.is_empty();
         self.items.clear();
-        self.bump_version();
+        if had_items {
+            self.bump_content_version(true);
+        } else {
+            self.bump_version();
+        }
     }
 
     pub fn to_yaml(&self, doc_path: Option<&Path>) -> Result<String, BookmarkYamlError> {
@@ -520,14 +590,23 @@ impl BookmarkStore {
 
     pub fn adjust_after_edit(&mut self, start: usize, old_len: usize, new_len: usize, shift: impl Fn(usize) -> usize) {
         let old_end = start.saturating_add(old_len);
+        let mut items_changed = false;
         for item in self.items.iter_mut() {
             let item_start = item.offset;
             let item_end = item.offset.saturating_add(item.size);
             if old_len == 0 {
                 if item_start >= start {
-                    item.offset = item_start.saturating_add(new_len);
+                    let next_offset = item_start.saturating_add(new_len);
+                    if next_offset != item.offset {
+                        item.offset = next_offset;
+                        items_changed = true;
+                    }
                 } else if item_end > start {
-                    item.size = item.size.saturating_add(new_len);
+                    let next_size = item.size.saturating_add(new_len);
+                    if next_size != item.size {
+                        item.size = next_size;
+                        items_changed = true;
+                    }
                 }
                 continue;
             }
@@ -536,7 +615,11 @@ impl BookmarkStore {
                 continue;
             }
             if item_start >= old_end {
-                item.offset = shift(item_start);
+                let next_offset = shift(item_start);
+                if next_offset != item.offset {
+                    item.offset = next_offset;
+                    items_changed = true;
+                }
                 continue;
             }
 
@@ -546,10 +629,18 @@ impl BookmarkStore {
             } else {
                 map_bookmark_boundary_after_edit(item_end, start, old_len, new_len)
             };
-            item.offset = new_start;
-            item.size = new_end.saturating_sub(new_start);
+            let new_size = new_end.saturating_sub(new_start);
+            if new_start != item.offset || new_size != item.size {
+                item.offset = new_start;
+                item.size = new_size;
+                items_changed = true;
+            }
         }
+        let len_before_retain = self.items.len();
         self.items.retain(|item| item.size > 0);
+        if self.items.len() != len_before_retain {
+            items_changed = true;
+        }
         self.items.sort_by_key(|item| (item.offset, item.size));
 
         let old_unfolded = std::mem::take(&mut self.unfolded_unbookmarked_ranges);
@@ -577,7 +668,11 @@ impl BookmarkStore {
             }
         }
 
-        self.bump_version();
+        if items_changed {
+            self.bump_content_version(false);
+        } else {
+            self.bump_version();
+        }
     }
 }
 
@@ -673,5 +768,156 @@ mod tests {
         assert_eq!(unfolded.unfolded_unbookmarked_ranges, vec![(15, 25), (35, 55)]);
         unfolded.adjust_after_edit(25, 10, 0, shift(25, 10, 0));
         assert_eq!(unfolded.unfolded_unbookmarked_ranges, vec![(15, 45)]);
+    }
+
+    #[test]
+    fn test_explicit_mutation_and_noop_persistence_versions() {
+        let mut store = BookmarkStore::new();
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+
+        // Clear on empty store is a no-op for persistence.
+        store.clear_all();
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+
+        // add
+        let id = store.add(BookmarkItem::new(10, 8, BookmarkColor::Yellow, "Header"), 100);
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+        store.mark_persisted();
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+
+        // Re-adding identical item does not mark dirty.
+        let same_id = store.add(BookmarkItem::new(10, 8, BookmarkColor::Yellow, "Header"), 100);
+        assert_eq!(same_id, id);
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+
+        // Re-adding with empty comment preserves existing comment and does not mark dirty.
+        store.add(BookmarkItem::new(10, 8, BookmarkColor::Yellow, ""), 100);
+        assert!(!store.needs_immediate_persist());
+
+        // update_comment: same value is no-op (still returns true); changed value marks dirty.
+        assert!(store.update_comment(&id, "Header"));
+        assert!(!store.needs_immediate_persist());
+        assert!(store.update_comment(&id, "File Header"));
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+        store.mark_persisted();
+
+        // update_color: same value is no-op (still returns true); changed value marks dirty.
+        assert!(store.update_color(&id, BookmarkColor::Yellow));
+        assert!(!store.needs_immediate_persist());
+        assert!(store.update_color(&id, BookmarkColor::Blue));
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+        store.mark_persisted();
+
+        // update_range: same range is no-op (still returns true); changed range marks dirty.
+        assert!(store.update_range(&id, 10, 8, 100));
+        assert!(!store.needs_immediate_persist());
+        assert!(store.update_range(&id, 12, 10, 100));
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+        store.mark_persisted();
+
+        // import_items
+        store.import_items(vec![BookmarkItem::new(40, 4, BookmarkColor::Green, "CRC")], 100);
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+        store.mark_persisted();
+
+        // remove_by_id
+        assert!(store.remove_by_id(&id));
+        assert!(store.needs_immediate_persist());
+        store.mark_persisted();
+        assert!(!store.remove_by_id("nonexistent"));
+        assert!(!store.needs_immediate_persist());
+
+        // remove_by_index
+        assert!(store.remove_by_index(0).is_some());
+        assert!(store.needs_immediate_persist());
+        store.mark_persisted();
+
+        // clear_all on non-empty store marks dirty.
+        store.add(BookmarkItem::new(0, 4, BookmarkColor::Red, "Magic"), 100);
+        store.mark_persisted();
+        store.clear_all();
+        assert!(store.needs_immediate_persist());
+        assert!(store.has_unpersisted_changes());
+    }
+
+    #[test]
+    fn test_load_persisted_items_clamps_assigns_fresh_ids_and_stays_clean() {
+        let mut store = BookmarkStore::new();
+        let mut item1 = BookmarkItem::new(8, 16, BookmarkColor::Cyan, "First");
+        let mut item2 = BookmarkItem::new(20, 20, BookmarkColor::Purple, "Clamped");
+        let out_of_bounds = BookmarkItem::new(40, 8, BookmarkColor::Red, "Dropped");
+        item1.id = "dup-id".to_string();
+        item2.id = "dup-id".to_string();
+
+        store.load_persisted_items(vec![item1, item2, out_of_bounds], 32);
+
+        assert_eq!(store.items.len(), 2);
+        assert_ne!(store.items[0].id, store.items[1].id);
+        assert_ne!(store.items[0].id, "dup-id");
+        assert_eq!((store.items[0].offset, store.items[0].size), (8, 16));
+        assert_eq!((store.items[1].offset, store.items[1].size), (20, 12));
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+    }
+
+    #[test]
+    fn test_visibility_and_folding_do_not_mark_persistence_dirty() {
+        let mut store = BookmarkStore::new();
+        let id = store.add(BookmarkItem::new(16, 16, BookmarkColor::Red, "Target"), 100);
+        store.mark_persisted();
+        let initial_version = store.version();
+
+        store.hide_color(BookmarkColor::Red);
+        store.show_all();
+        store.toggle_item_visibility(&id);
+        store.toggle_hide_unbookmarked();
+        let folds = store.computed_folded_regions(100);
+        assert!(store.unfold_at(16, &folds));
+
+        assert!(store.version() > initial_version);
+        assert!(!store.needs_immediate_persist());
+        assert!(!store.has_unpersisted_changes());
+    }
+
+    #[test]
+    fn test_adjust_after_edit_marks_non_explicit_content_change_only() {
+        let shift =
+            |start: usize, old_len: usize, new_len: usize| move |off: usize| crate::core::document::shift_offset_after_edit(off, start, old_len, new_len);
+
+        let mut store = BookmarkStore::new();
+        store.add(BookmarkItem::new(10, 10, BookmarkColor::Red, "Block"), 100);
+        store.mark_persisted();
+
+        // Same-length overwrite does not change bookmark offsets or sizes.
+        store.adjust_after_edit(12, 4, 4, shift(12, 4, 4));
+        assert!(!store.has_unpersisted_changes());
+        assert!(!store.needs_immediate_persist());
+
+        // Edit strictly after bookmarks does not change them.
+        store.adjust_after_edit(50, 0, 8, shift(50, 0, 8));
+        assert!(!store.has_unpersisted_changes());
+        assert!(!store.needs_immediate_persist());
+
+        // Insert before bookmark shifts it: unpersisted change, but NOT immediate persist.
+        store.adjust_after_edit(0, 0, 4, shift(0, 0, 4));
+        assert_eq!((store.items[0].offset, store.items[0].size), (14, 10));
+        assert!(store.has_unpersisted_changes());
+        assert!(!store.needs_immediate_persist());
+        store.mark_persisted();
+
+        // Delete entire bookmark drops it: unpersisted change, NOT immediate persist.
+        store.adjust_after_edit(14, 10, 0, shift(14, 10, 0));
+        assert!(store.items.is_empty());
+        assert!(store.has_unpersisted_changes());
+        assert!(!store.needs_immediate_persist());
     }
 }
