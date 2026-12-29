@@ -1,9 +1,11 @@
 use std::path::Path;
 
 use crate::actions::{CommandPalette, NewEmptyFile, NewFile, OpenFile, OpenFileDialog, OpenFolder, QuickOpen, RemoveFileFromHistory};
+use crate::core::format::FileFormat;
 use crate::core::recent_history::RecentFileEntry;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -13,32 +15,17 @@ use gpui_kit::{
 
 use super::Workspace;
 
-/// Extracts `(file_name, parent_dir_display)` from a file path, shortening `home_dir` prefix to `~`.
-pub(crate) fn format_recent_entry_display(path: &Path, home_dir: Option<&Path>) -> (String, String) {
-    let file_name = path
-        .file_name()
+/// Extracts the display file name from a path, falling back to the full path when no file name exists.
+pub(crate) fn recent_entry_file_name(path: &Path) -> String {
+    path.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| path.to_string_lossy().to_string());
+        .unwrap_or_else(|| path.to_string_lossy().to_string())
+}
 
-    let parent_display = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
-            if let Some(home) = home_dir
-                && let Ok(stripped) = parent.strip_prefix(home)
-            {
-                if stripped.as_os_str().is_empty() {
-                    "~".to_string()
-                } else {
-                    format!("~/{}", stripped.to_string_lossy())
-                }
-            } else {
-                parent.to_string_lossy().to_string()
-            }
-        }
-        _ => String::new(),
-    };
-
-    (file_name, parent_display)
+/// Returns a localized format badge label only for import formats (omitting raw binary).
+pub(crate) fn recent_entry_format_label(format: Option<FileFormat>) -> Option<String> {
+    format.filter(FileFormat::is_import).map(crate::ui::i18n::labels::file_format_label)
 }
 
 fn render_action_card<F>(
@@ -103,7 +90,6 @@ where
 pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Context<Workspace>) -> AnyElement {
     let theme = cx.theme();
     let is_macos = cfg!(target_os = "macos");
-    let home_dir = dirs::home_dir();
 
     let (sc_open_file, sc_open_folder, sc_new_file, sc_quick_open, sc_palette) = if is_macos {
         ("⌘O", "⇧⌘O", "⌘N", "⌘P", "⇧⌘P")
@@ -167,23 +153,22 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
         let hover_bg = theme.secondary.opacity(0.6);
         let remove_tip = rust_i18n::t!("welcome.remove_from_recent").into_owned();
         let rows = recent_files.iter().enumerate().map(|(ix, entry)| {
-            let (file_name, parent_display) = format_recent_entry_display(&entry.path, home_dir.as_deref());
-            let path_str = entry.path.to_string_lossy().to_string();
-            let open_path = path_str.clone();
-            let remove_path = path_str;
+            let file_name = recent_entry_file_name(&entry.path);
+            let full_path = entry.path.to_string_lossy().to_string();
+            let open_path = full_path.clone();
+            let tooltip_path = full_path.clone();
+            let remove_path = full_path;
             let format = entry.format;
-            let format_label = format.map(crate::ui::i18n::labels::file_format_label);
+            let format_label = recent_entry_format_label(format);
             let row_group: SharedString = format!("welcome-recent-{ix}").into();
 
             div()
                 .id(("welcome-recent-row", ix))
                 .group(row_group.clone())
                 .flex()
-                .items_center()
                 .justify_between()
                 .gap_2()
-                .px_3()
-                .py_1p5()
+                .pr_3()
                 .cursor_pointer()
                 .when(ix > 0, |el| el.border_t_1().border_color(theme.border.opacity(0.6)))
                 .hover(move |s| s.bg(hover_bg))
@@ -192,13 +177,17 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                 })
                 .child(
                     div()
+                        .id(("welcome-recent-item", ix))
                         .flex()
                         .items_center()
                         .gap_2()
                         .min_w_0()
                         .flex_1()
-                        .child(Icon::new(IconName::Binary).size(px(14.0)).text_color(theme.muted_foreground))
-                        .child(div().text_sm().font_medium().text_color(theme.foreground).truncate().child(file_name))
+                        .pl_3()
+                        .py_1p5()
+                        .tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
+                        .child(Icon::new(IconName::Binary).size(px(14.0)).flex_shrink_0().text_color(theme.muted_foreground))
+                        .child(div().min_w_0().text_sm().font_medium().text_color(theme.foreground).truncate().child(file_name))
                         .when_some(format_label, |el, label| {
                             el.child(
                                 div()
@@ -211,13 +200,13 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
                                     .text_color(theme.muted_foreground)
                                     .child(label),
                             )
-                        })
-                        .when(!parent_display.is_empty(), |el| {
-                            el.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(parent_display))
                         }),
                 )
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .py_1p5()
                         .flex_shrink_0()
                         .invisible()
                         .group_hover(row_group, |s| s.visible())
@@ -326,23 +315,24 @@ pub(crate) fn render_welcome_screen(recent_files: &[RecentFileEntry], cx: &Conte
 
 #[cfg(test)]
 mod tests {
-    use super::format_recent_entry_display;
+    use super::{recent_entry_file_name, recent_entry_format_label};
+    use crate::core::format::FileFormat;
+    use crate::ui::i18n::labels::file_format_label;
     use std::path::Path;
 
     #[test]
-    fn test_format_recent_entry_display_shortens_home_prefix() {
-        let home = Path::new("/home/alice");
-        assert_eq!(
-            format_recent_entry_display(Path::new("/home/alice/firmware/boot.bin"), Some(home)),
-            ("boot.bin".to_string(), "~/firmware".to_string())
-        );
-        assert_eq!(
-            format_recent_entry_display(Path::new("/home/alice/dump.hex"), Some(home)),
-            ("dump.hex".to_string(), "~".to_string())
-        );
-        assert_eq!(
-            format_recent_entry_display(Path::new("/var/tmp/test.bin"), Some(home)),
-            ("test.bin".to_string(), "/var/tmp".to_string())
-        );
+    fn test_recent_entry_file_name() {
+        assert_eq!(recent_entry_file_name(Path::new("/home/alice/firmware/boot.bin")), "boot.bin");
+        assert_eq!(recent_entry_file_name(Path::new("dump.hex")), "dump.hex");
+        assert_eq!(recent_entry_file_name(Path::new("/")), "/");
+    }
+
+    #[test]
+    fn test_recent_entry_format_label_omits_binary() {
+        assert_eq!(recent_entry_format_label(None), None);
+        assert_eq!(recent_entry_format_label(Some(FileFormat::Binary)), None);
+        for format in [FileFormat::IntelHex, FileFormat::MotorolaSrec, FileFormat::HexOrMot, FileFormat::Base64] {
+            assert_eq!(recent_entry_format_label(Some(format)), Some(file_format_label(format)));
+        }
     }
 }
