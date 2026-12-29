@@ -88,6 +88,7 @@ pub struct Document {
     changes: UnsavedChanges,
     last_saved_version: usize,
     read_only: bool,
+    backed_by_file: bool,
     pub address_map: AddressMap,
     pub format: FileFormat,
     pub format_options: HexFormatOptions,
@@ -103,6 +104,7 @@ impl Document {
             changes: UnsavedChanges::new(),
             last_saved_version: 0,
             read_only: false,
+            backed_by_file: false,
             address_map: AddressMap::default(),
             format: FileFormat::Binary,
             format_options: HexFormatOptions::default(),
@@ -260,6 +262,16 @@ impl Document {
     pub fn toggle_read_only(&mut self) -> bool {
         self.read_only = !self.read_only;
         self.read_only
+    }
+
+    /// Returns whether this document is backed by a file on disk (used for automatic bookmark persistence).
+    pub fn is_backed_by_file(&self) -> bool {
+        self.backed_by_file
+    }
+
+    /// Updates whether this document is backed by a file on disk.
+    pub fn set_backed_by_file(&mut self, backed_by_file: bool) {
+        self.backed_by_file = backed_by_file;
     }
 
     /// Marks the document as saved, updating the last saved version and clearing tracked unsaved changes.
@@ -439,6 +451,17 @@ mod tests {
         assert!(!doc.is_read_only());
         assert!(doc.toggle_read_only());
         assert!(doc.is_read_only());
+    }
+
+    #[test]
+    fn test_backed_by_file_default_and_setter() {
+        let mut doc = Document::new(PathBuf::from("Untitled-1.bin"), Buffer::empty());
+        assert!(!doc.is_backed_by_file());
+        doc.set_backed_by_file(true);
+        assert!(doc.is_backed_by_file());
+
+        let ro_doc = Document::new_read_only(PathBuf::from("test.bin"), Buffer::empty());
+        assert!(!ro_doc.is_backed_by_file());
     }
 
     #[test]
