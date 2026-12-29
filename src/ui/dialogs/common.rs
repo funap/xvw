@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{h_flex, theme::Theme};
 use gpui_kit::prelude::*;
@@ -23,52 +25,66 @@ pub fn render_palette_empty_message(message: &str, theme: &Theme) -> AnyElement 
         .into_any_element()
 }
 
-/// Pure helper that renders text with fuzzy-matched characters highlighted in primary theme color.
-pub fn render_highlighted_text(text: &str, matches: &[usize], text_color: Hsla, highlight_color: Hsla, is_medium_weight: bool) -> AnyElement {
-    if matches.is_empty() {
-        return div()
-            .when(is_medium_weight, |el| el.font_weight(FontWeight::MEDIUM))
-            .text_color(text_color)
-            .child(text.to_string())
-            .into_any_element();
+/// Coalesces sorted UTF-8 byte offsets of matched character starts into minimal non-overlapping byte ranges.
+///
+/// Out-of-bounds, non-char-boundary, duplicate, and out-of-order offsets are safely skipped.
+pub fn build_highlight_ranges(text: &str, matches: &[usize]) -> Vec<Range<usize>> {
+    if text.is_empty() || matches.is_empty() {
+        return Vec::new();
     }
 
-    let mut match_iter = matches.iter().copied().peekable();
-    let mut spans: Vec<(String, bool)> = Vec::new();
-
-    for (byte_offset, ch) in text.char_indices() {
-        let is_matched = if let Some(&next_pos) = match_iter.peek() {
-            if next_pos == byte_offset {
-                match_iter.next();
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if let Some((last_str, last_matched)) = spans.last_mut()
-            && *last_matched == is_matched
-        {
-            last_str.push(ch);
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for &byte_offset in matches {
+        if byte_offset >= text.len() || !text.is_char_boundary(byte_offset) {
             continue;
         }
-        spans.push((ch.to_string(), is_matched));
+        let Some(ch) = text[byte_offset..].chars().next() else {
+            continue;
+        };
+        let end = byte_offset + ch.len_utf8();
+
+        if let Some(last) = ranges.last_mut() {
+            if byte_offset < last.start {
+                continue;
+            }
+            if byte_offset <= last.end {
+                last.end = last.end.max(end);
+                continue;
+            }
+        }
+        ranges.push(byte_offset..end);
     }
 
-    let children: Vec<AnyElement> = spans
-        .into_iter()
-        .map(|(chunk, is_matched)| {
-            div()
-                .when(!is_matched && is_medium_weight, |el| el.font_weight(FontWeight::MEDIUM))
-                .when(is_matched, |el| el.font_weight(FontWeight::BOLD).text_color(highlight_color))
-                .when(!is_matched, |el| el.text_color(text_color))
-                .child(chunk)
-                .into_any_element()
-        })
-        .collect();
+    ranges
+}
 
-    h_flex().items_center().children(children).into_any_element()
+/// Builds a `StyledText` element with fuzzy-matched character ranges highlighted in bold `highlight_color`.
+///
+/// Callers should apply the base text color and weight on the parent element so inherited styles
+/// remain accurate for `TextStyle::highlight` blending and truncation measurement.
+pub fn highlighted_styled_text(text: &str, matches: &[usize], highlight_color: Hsla) -> StyledText {
+    let ranges = build_highlight_ranges(text, matches);
+    let styled = StyledText::new(text.to_string());
+    if ranges.is_empty() {
+        return styled;
+    }
+
+    let style = HighlightStyle {
+        color: Some(highlight_color),
+        font_weight: Some(FontWeight::BOLD),
+        ..Default::default()
+    };
+    styled.with_highlights(ranges.into_iter().map(|range| (range, style)))
+}
+
+/// Pure helper that renders text with fuzzy-matched characters highlighted in primary theme color.
+pub fn render_highlighted_text(text: &str, matches: &[usize], text_color: Hsla, highlight_color: Hsla, is_medium_weight: bool) -> AnyElement {
+    div()
+        .min_w_0()
+        .when(is_medium_weight, |el| el.font_weight(FontWeight::MEDIUM))
+        .text_color(text_color)
+        .child(highlighted_styled_text(text, matches, highlight_color))
+        .into_any_element()
 }
 
 fn current_os() -> gpui_kit::OperatingSystem {
@@ -271,7 +287,35 @@ pub fn render_palette_footer_hints() -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_shortcut_to_keystroke;
+    use super::{build_highlight_ranges, parse_shortcut_to_keystroke};
+
+    #[test]
+    fn test_build_highlight_ranges_empty() {
+        assert!(build_highlight_ranges("", &[]).is_empty());
+        assert!(build_highlight_ranges("", &[0, 1]).is_empty());
+        assert!(build_highlight_ranges("hello", &[]).is_empty());
+    }
+
+    #[test]
+    fn test_build_highlight_ranges_ascii_coalesced_and_disjoint() {
+        assert_eq!(build_highlight_ranges("abcdef", &[0, 1, 2, 4, 5]), vec![0..3, 4..6]);
+        assert_eq!(build_highlight_ranges("abcdef", &[1, 3, 5]), vec![1..2, 3..4, 5..6]);
+    }
+
+    #[test]
+    fn test_build_highlight_ranges_multibyte_utf8() {
+        let text = "日本語🦀test";
+        // '日': 0..3, '本': 3..6, '語': 6..9, '🦀': 9..13, 't': 13..14, 'e': 14..15
+        assert_eq!(build_highlight_ranges(text, &[0, 3, 9, 13]), vec![0..6, 9..14]);
+        // Non-char-boundary offsets inside multi-byte chars are skipped safely.
+        assert_eq!(build_highlight_ranges(text, &[1, 2, 6, 10, 14]), vec![6..9, 14..15]);
+    }
+
+    #[test]
+    fn test_build_highlight_ranges_duplicates_oob_and_unsorted() {
+        let text = "abcd";
+        assert_eq!(build_highlight_ranges(text, &[0, 0, 2, 1, 2, 4, 99]), vec![0..1, 2..3]);
+    }
 
     #[test]
     fn test_parse_shortcut_to_keystroke() {

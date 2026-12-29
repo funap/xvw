@@ -12,7 +12,7 @@ use gpui_kit::*;
 use crate::core::format::FileFormat;
 use crate::core::fuzzy_scorer::{ItemFuzzyScorer, PreparedQuery, ScoredItemKey, compare_scored_items};
 use crate::service::scratch_service::ScratchEntry;
-use crate::ui::dialogs::common::{PALETTE_LIST_HEIGHT, PALETTE_WIDTH, render_highlighted_text, render_palette_empty_message, render_palette_footer_hints};
+use crate::ui::dialogs::common::{PALETTE_LIST_HEIGHT, PALETTE_WIDTH, highlighted_styled_text, render_palette_empty_message, render_palette_footer_hints};
 use crate::ui::icon::IconName;
 
 pub fn init(_cx: &mut App) {}
@@ -532,6 +532,74 @@ impl QuickOpenModal {
     }
 }
 
+fn render_file_row(
+    icon: IconName,
+    file_name: &str,
+    name_matches: &[usize],
+    path_detail: &str,
+    path_matches: &[usize],
+    badge: &str,
+    theme: &gpui_kit::component::theme::Theme,
+) -> AnyElement {
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .w_full()
+        .min_w_0()
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .overflow_hidden()
+                .child(Icon::new(icon).size(px(14.0)).flex_shrink_0().text_color(theme.muted_foreground))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w_full()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(highlighted_styled_text(file_name, name_matches, theme.primary)),
+                        )
+                        .when(!path_detail.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(highlighted_styled_text(path_detail, path_matches, theme.primary)),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_xs()
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .bg(theme.secondary)
+                .text_color(theme.muted_foreground)
+                .child(badge.to_string()),
+        )
+        .into_any_element()
+}
+
 impl Render for QuickOpenModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().clone();
@@ -566,39 +634,15 @@ impl Render for QuickOpenModal {
                         };
 
                         CommandItem::new().label(accessible_label).child(move |_window, _cx| {
-                            let name_elem = render_highlighted_text(&file_name, &name_matches, theme_clone.foreground, theme_clone.primary, true);
-                            let detail_elem = (!detail.is_empty())
-                                .then(|| render_highlighted_text(&detail, &detail_matches, theme_clone.muted_foreground, theme_clone.primary, false));
-
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .w_full()
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .overflow_hidden()
-                                        .child(Icon::new(IconName::Binary).size(px(14.0)).text_color(theme_clone.muted_foreground))
-                                        .child(div().flex_shrink_0().text_sm().child(name_elem))
-                                        .when_some(detail_elem, |el, d| {
-                                            el.child(div().min_w_0().overflow_hidden().text_xs().text_color(theme_clone.muted_foreground).child(d))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(theme_clone.secondary)
-                                        .text_color(theme_clone.muted_foreground)
-                                        .child(badge_recent.clone()),
-                                )
+                            render_file_row(
+                                IconName::Binary,
+                                &file_name,
+                                &name_matches,
+                                &detail,
+                                &detail_matches,
+                                &badge_recent,
+                                &theme_clone,
+                            )
                         })
                     }
                     QuickOpenItem::WorkspaceFile {
@@ -617,39 +661,7 @@ impl Render for QuickOpenModal {
                         let badge_file = badge_file.clone();
 
                         CommandItem::new().label(relative_path).child(move |_window, _cx| {
-                            let name_elem = render_highlighted_text(&file_name, &name_matches, theme_clone.foreground, theme_clone.primary, true);
-                            let path_elem = (!dir_path.is_empty())
-                                .then(|| render_highlighted_text(&dir_path, &path_matches, theme_clone.muted_foreground, theme_clone.primary, false));
-
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .w_full()
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .overflow_hidden()
-                                        .child(Icon::new(IconName::File).size(px(14.0)).text_color(theme_clone.muted_foreground))
-                                        .child(div().flex_shrink_0().text_sm().child(name_elem))
-                                        .when_some(path_elem, |el, p| {
-                                            el.child(div().min_w_0().overflow_hidden().text_xs().text_color(theme_clone.muted_foreground).child(p))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(theme_clone.secondary)
-                                        .text_color(theme_clone.muted_foreground)
-                                        .child(badge_file.clone()),
-                                )
+                            render_file_row(IconName::File, &file_name, &name_matches, &dir_path, &path_matches, &badge_file, &theme_clone)
                         })
                     }
                     QuickOpenItem::Note {
@@ -672,35 +684,15 @@ impl Render for QuickOpenModal {
 
                         let display_title = crate::ui::i18n::labels::scratch_entry_title(&entry);
                         CommandItem::new().label(display_title.clone()).child(move |_window, _cx| {
-                            let title_element = render_highlighted_text(&display_title, &title_matches, theme_clone.foreground, theme_clone.primary, true);
-                            let filename_element = if filename_matches.is_empty() {
-                                div()
-                                    .text_xs()
-                                    .text_color(theme_clone.muted_foreground)
-                                    .child(format!("({})", entry.filename))
-                                    .into_any_element()
-                            } else {
-                                h_flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(theme_clone.muted_foreground)
-                                    .child("(")
-                                    .child(render_highlighted_text(
-                                        &entry.filename,
-                                        &filename_matches,
-                                        theme_clone.muted_foreground,
-                                        theme_clone.primary,
-                                        false,
-                                    ))
-                                    .child(")")
-                                    .into_any_element()
-                            };
+                            let filename_label = format!("({})", entry.filename);
+                            let shifted_filename_matches: Vec<usize> = filename_matches.iter().filter_map(|&idx| idx.checked_add(1)).collect();
 
                             h_flex()
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
                                 .w_full()
+                                .min_w_0()
                                 .child(
                                     h_flex()
                                         .flex_1()
@@ -708,22 +700,53 @@ impl Render for QuickOpenModal {
                                         .items_center()
                                         .gap_2()
                                         .overflow_hidden()
-                                        .child(Icon::new(IconName::FileText).size(px(14.0)).text_color(theme_clone.muted_foreground))
-                                        .child(div().text_sm().child(title_element))
-                                        .child(filename_element)
-                                        .when_some(target_name_opt.as_ref(), |el, target_name| {
-                                            el.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px_1()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .bg(theme_clone.secondary)
-                                                    .text_xs()
-                                                    .text_color(theme_clone.primary)
-                                                    .child(target_name.clone()),
-                                            )
-                                        }),
+                                        .child(
+                                            Icon::new(IconName::FileText)
+                                                .size(px(14.0))
+                                                .flex_shrink_0()
+                                                .text_color(theme_clone.muted_foreground),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap_2()
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .max_w_full()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme_clone.foreground)
+                                                        .truncate()
+                                                        .child(highlighted_styled_text(&display_title, &title_matches, theme_clone.primary)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .text_xs()
+                                                        .text_color(theme_clone.muted_foreground)
+                                                        .truncate()
+                                                        .child(highlighted_styled_text(&filename_label, &shifted_filename_matches, theme_clone.primary)),
+                                                )
+                                                .when_some(target_name_opt.as_ref(), |el, target_name| {
+                                                    el.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .max_w(px(160.0))
+                                                            .px_1()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .bg(theme_clone.secondary)
+                                                            .text_xs()
+                                                            .text_color(theme_clone.primary)
+                                                            .truncate()
+                                                            .child(target_name.clone()),
+                                                    )
+                                                }),
+                                        ),
                                 )
                                 .child(
                                     h_flex()
@@ -731,10 +754,17 @@ impl Render for QuickOpenModal {
                                         .items_center()
                                         .gap_2()
                                         .when(!rel_time.is_empty(), |el| {
-                                            el.child(div().text_xs().text_color(theme_clone.muted_foreground).child(rel_time.clone()))
+                                            el.child(
+                                                div()
+                                                    .whitespace_nowrap()
+                                                    .text_xs()
+                                                    .text_color(theme_clone.muted_foreground)
+                                                    .child(rel_time.clone()),
+                                            )
                                         })
                                         .child(
                                             div()
+                                                .whitespace_nowrap()
                                                 .text_xs()
                                                 .px_1p5()
                                                 .py_0p5()
@@ -761,6 +791,7 @@ impl Render for QuickOpenModal {
                                 .justify_between()
                                 .gap_2()
                                 .w_full()
+                                .min_w_0()
                                 .child(
                                     h_flex()
                                         .flex_1()
@@ -768,9 +799,11 @@ impl Render for QuickOpenModal {
                                         .items_center()
                                         .gap_2()
                                         .overflow_hidden()
-                                        .child(Icon::new(IconName::Plus).size(px(14.0)).text_color(theme_clone.primary))
+                                        .child(Icon::new(IconName::Plus).size(px(14.0)).flex_shrink_0().text_color(theme_clone.primary))
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .text_sm()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme_clone.primary)
@@ -781,6 +814,7 @@ impl Render for QuickOpenModal {
                                 .child(
                                     div()
                                         .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_xs()
                                         .px_1p5()
                                         .py_0p5()
