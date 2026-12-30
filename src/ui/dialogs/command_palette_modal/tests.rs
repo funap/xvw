@@ -330,3 +330,239 @@ fn test_english_alias_tie_breaking_and_disabled_priority() {
     assert_eq!(undo_hits[0].title, "編集: 元に戻す");
     assert!(!undo_hits[0].is_executable);
 }
+
+fn make_palette_item(index: usize, is_executable: bool, has_english_title: bool) -> super::CommandPaletteItem {
+    super::CommandPaletteItem {
+        command_index: index,
+        category: if has_english_title { "編集" } else { "Edit" }.to_string(),
+        label: format!("Item {index}"),
+        title: format!("Edit: Item {index}"),
+        english_title: has_english_title.then(|| format!("Edit: Item {index}")),
+        shortcut: None,
+        is_executable,
+        score: if is_executable { 1 } else { 0 },
+        title_matches: Vec::new(),
+        english_title_matches: Vec::new(),
+    }
+}
+
+fn assert_row_strictly_visible(row_heights: &[f32], target: usize, scroll_y: f32, viewport_height: f32, context: &str) {
+    let top: f32 = row_heights[..target].iter().sum();
+    let bottom = top + row_heights[target];
+    let screen_top = top + scroll_y;
+    let screen_bottom = bottom + scroll_y;
+    assert!(
+        screen_top >= -1e-3 && screen_bottom <= viewport_height + 1e-3,
+        "{context}: row {target} [{screen_top}, {screen_bottom}] out of viewport [0, {viewport_height}] (scroll_y={scroll_y})"
+    );
+}
+
+#[test]
+fn test_row_heights_and_container_height_snapping() {
+    use super::{compute_list_container_height, compute_row_heights, item_row_height_px, snap_to_device_pixel};
+    use crate::ui::dialogs::common::PALETTE_LIST_HEIGHT;
+
+    let en_item = make_palette_item(0, true, false);
+    let ja_item = make_palette_item(1, true, true);
+    let mixed = vec![en_item.clone(), ja_item.clone()];
+
+    assert_eq!(item_row_height_px(&en_item, 16.0), 36.0);
+    assert_eq!(item_row_height_px(&ja_item, 16.0), 54.0);
+
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let heights = compute_row_heights(&mixed, 16.0, scale);
+        assert_eq!(heights.len(), 2);
+        assert_eq!(heights[0], snap_to_device_pixel(36.0, scale));
+        assert_eq!(heights[1], snap_to_device_pixel(54.0, scale));
+        assert!(heights[1] > heights[0]);
+
+        let expected_pad = snap_to_device_pixel(4.0, scale);
+        let container_h = compute_list_container_height(&heights, 16.0, scale);
+        assert!((container_h - (heights[0] + heights[1] + expected_pad * 2.0)).abs() < 1e-4);
+    }
+
+    // Invalid scale factor falls back to rounding cleanly
+    assert_eq!(snap_to_device_pixel(36.4, 0.0), 36.0);
+    assert_eq!(snap_to_device_pixel(36.6, f32::NAN), 37.0);
+
+    // Large lists cap at PALETTE_LIST_HEIGHT
+    let many: Vec<_> = (0..50).map(|i| make_palette_item(i, true, true)).collect();
+    let many_heights = compute_row_heights(&many, 16.0, 1.0);
+    assert_eq!(compute_list_container_height(&many_heights, 16.0, 1.0), PALETTE_LIST_HEIGHT);
+}
+
+#[test]
+fn test_first_enabled_and_step_executable_index() {
+    use super::{first_enabled_index, step_executable_index};
+
+    // Empty list
+    assert_eq!(first_enabled_index(&[]), None);
+    assert_eq!(step_executable_index(&[], None, 1), None);
+    assert_eq!(step_executable_index(&[], None, -1), None);
+
+    // All disabled
+    let all_disabled: Vec<_> = (0..5).map(|i| make_palette_item(i, false, true)).collect();
+    assert_eq!(first_enabled_index(&all_disabled), None);
+    assert_eq!(step_executable_index(&all_disabled, None, 1), None);
+    assert_eq!(step_executable_index(&all_disabled, Some(0), -1), None);
+
+    // Single enabled item returns itself on Up and Down so caller can scroll it back into view
+    let mut single_enabled: Vec<_> = (0..10).map(|i| make_palette_item(i, false, false)).collect();
+    single_enabled[6].is_executable = true;
+    assert_eq!(first_enabled_index(&single_enabled), Some(6));
+    assert_eq!(step_executable_index(&single_enabled, Some(6), -1), Some(6));
+    assert_eq!(step_executable_index(&single_enabled, Some(6), 1), Some(6));
+
+    // Leading disabled block (0..5), large middle disabled block (10..50), trailing disabled block (55..60)
+    let items: Vec<_> = (0..60)
+        .map(|i| {
+            let enabled = (5..10).contains(&i) || (50..55).contains(&i);
+            make_palette_item(i, enabled, false)
+        })
+        .collect();
+
+    assert_eq!(first_enabled_index(&items), Some(5));
+    // Wrap Up from first enabled skips trailing disabled items (55..60)
+    assert_eq!(step_executable_index(&items, Some(5), -1), Some(54));
+    // Step Up across middle disabled block (10..50)
+    assert_eq!(step_executable_index(&items, Some(50), -1), Some(9));
+    // Step Down across middle disabled block (10..50)
+    assert_eq!(step_executable_index(&items, Some(9), 1), Some(50));
+    // Wrap Down from last enabled skips leading disabled items (0..5)
+    assert_eq!(step_executable_index(&items, Some(54), 1), Some(5));
+}
+
+#[test]
+fn test_page_executable_index_handles_mixed_heights_and_disabled_blocks() {
+    use super::{compute_row_heights, page_executable_index};
+
+    // Alternating 1-line (36px) and 2-line (54px) rows, viewport = 180px
+    let mut items: Vec<_> = (0..40).map(|i| make_palette_item(i, true, i % 2 == 1)).collect();
+    for item in &mut items[10..25] {
+        item.is_executable = false;
+    }
+    let heights = compute_row_heights(&items, 16.0, 1.0);
+    let viewport = 180.0;
+
+    // Starting at 0: rows 1..=4 sum to 54+36+54+36 = 180 -> lands on 4
+    assert_eq!(page_executable_index(&items, &heights, Some(0), viewport, 1), Some(4));
+
+    // Stepping down into the disabled block [10..25) picks the last executable row before it (9)
+    assert_eq!(page_executable_index(&items, &heights, Some(8), viewport, 1), Some(9));
+
+    // From 9, the entire page span is inside disabled [10..25), so it advances to first executable below (25)
+    assert_eq!(page_executable_index(&items, &heights, Some(9), viewport, 1), Some(25));
+
+    // Stepping up from 25 skips disabled [10..25) and lands on 9
+    assert_eq!(page_executable_index(&items, &heights, Some(25), viewport, -1), Some(9));
+
+    // Clamps without wrapping at start and end
+    assert_eq!(page_executable_index(&items, &heights, Some(0), viewport, -1), Some(0));
+    assert_eq!(page_executable_index(&items, &heights, Some(39), viewport, 1), Some(39));
+}
+
+#[test]
+fn test_full_navigation_visibility_and_zero_drift_real_locales() {
+    use super::{
+        LIST_PADDING_REM, compute_row_heights, first_enabled_index, nearest_scroll_offset, page_executable_index, snap_to_device_pixel, step_executable_index,
+    };
+    use crate::settings::language::{LOCALE_EN, LOCALE_JA};
+    use crate::ui::dialogs::common::PALETTE_LIST_HEIGHT;
+
+    let rem_size = 16.0;
+    let scale = 1.0;
+    let pad = snap_to_device_pixel(rem_size * LIST_PADDING_REM, scale);
+    let viewport_height = PALETTE_LIST_HEIGHT - pad * 2.0;
+
+    let scenarios = [
+        ("ja_default", LOCALE_JA, MenuEditorState::default()),
+        (
+            "ja_has_doc",
+            LOCALE_JA,
+            MenuEditorState {
+                has_doc: true,
+                has_non_empty_doc: true,
+                ..Default::default()
+            },
+        ),
+        ("en_default", LOCALE_EN, MenuEditorState::default()),
+        (
+            "en_has_doc",
+            LOCALE_EN,
+            MenuEditorState {
+                has_doc: true,
+                has_non_empty_doc: true,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (name, locale, state) in scenarios {
+        let commands = crate::ui::menus::application_palette_commands_for_locale_with_scratches(locale, &[]);
+        let items = filter_commands(&commands, "", &state);
+        let row_heights = compute_row_heights(&items, rem_size, scale);
+        let executable_count = items.iter().filter(|i| i.is_executable).count();
+        assert!(executable_count > 1, "{name} should have multiple executable commands");
+
+        let mut selected = first_enabled_index(&items).expect("first executable");
+        let mut scroll_y = nearest_scroll_offset(&row_heights, selected, 0.0, viewport_height);
+        assert_row_strictly_visible(&row_heights, selected, scroll_y, viewport_height, name);
+
+        // Walk UP through every single executable item (starting from wrap at top down to bottom and back to top)
+        for step in 0..=executable_count {
+            selected = step_executable_index(&items, Some(selected), -1).expect("next up");
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            let ctx = format!("{name} up#{step}");
+            assert_row_strictly_visible(&row_heights, selected, scroll_y, viewport_height, &ctx);
+
+            // Simulate repeated idle redraws (e.g., 500ms cursor blink): row heights and scroll offset must not drift
+            let idle_scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_eq!(idle_scroll_y, scroll_y, "{ctx}: scroll offset drifted on idle redraw");
+        }
+
+        // Walk DOWN through every executable item
+        for step in 0..=executable_count {
+            selected = step_executable_index(&items, Some(selected), 1).expect("next down");
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_row_strictly_visible(&row_heights, selected, scroll_y, viewport_height, &format!("{name} down#{step}"));
+        }
+
+        // PageDown to bottom then PageUp to top
+        for _ in 0..40 {
+            let next = page_executable_index(&items, &row_heights, Some(selected), viewport_height, 1).expect("page down");
+            selected = next;
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_row_strictly_visible(&row_heights, selected, scroll_y, viewport_height, &format!("{name} page_down"));
+        }
+        for _ in 0..40 {
+            let next = page_executable_index(&items, &row_heights, Some(selected), viewport_height, -1).expect("page up");
+            selected = next;
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_row_strictly_visible(&row_heights, selected, scroll_y, viewport_height, &format!("{name} page_up"));
+        }
+    }
+}
+
+#[test]
+fn test_leading_disabled_and_single_enabled_scroll_recovery() {
+    use super::{compute_row_heights, first_enabled_index, nearest_scroll_offset, step_executable_index};
+
+    let viewport_height = 312.0;
+
+    // Leading items 0..16 disabled, row 16 enabled (2-line JA height = 54px -> origin = 864px)
+    let leading_disabled: Vec<_> = (0..25).map(|i| make_palette_item(i, i >= 16, true)).collect();
+    let heights = compute_row_heights(&leading_disabled, 16.0, 1.0);
+    let initial = first_enabled_index(&leading_disabled).unwrap();
+    assert_eq!(initial, 16);
+    let scroll_y = nearest_scroll_offset(&heights, initial, 0.0, viewport_height);
+    assert_row_strictly_visible(&heights, initial, scroll_y, viewport_height, "leading_disabled");
+
+    // Single enabled item at index 20, scrolled away to top (0.0) by mouse wheel, then pressing Up reveals it
+    let mut single: Vec<_> = (0..25).map(|i| make_palette_item(i, false, true)).collect();
+    single[20].is_executable = true;
+    let single_heights = compute_row_heights(&single, 16.0, 1.0);
+    let next = step_executable_index(&single, Some(20), -1).unwrap();
+    assert_eq!(next, 20);
+    let recovered_scroll_y = nearest_scroll_offset(&single_heights, next, 0.0, viewport_height);
+    assert_row_strictly_visible(&single_heights, next, recovered_scroll_y, viewport_height, "single_enabled_recovery");
+}

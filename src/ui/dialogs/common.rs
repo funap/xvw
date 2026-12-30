@@ -77,16 +77,6 @@ pub fn highlighted_styled_text(text: &str, matches: &[usize], highlight_color: H
     styled.with_highlights(ranges.into_iter().map(|range| (range, style)))
 }
 
-/// Pure helper that renders text with fuzzy-matched characters highlighted in primary theme color.
-pub fn render_highlighted_text(text: &str, matches: &[usize], text_color: Hsla, highlight_color: Hsla, is_medium_weight: bool) -> AnyElement {
-    div()
-        .min_w_0()
-        .when(is_medium_weight, |el| el.font_weight(FontWeight::MEDIUM))
-        .text_color(text_color)
-        .child(highlighted_styled_text(text, matches, highlight_color))
-        .into_any_element()
-}
-
 fn current_os() -> gpui_kit::OperatingSystem {
     #[cfg(target_os = "macos")]
     {
