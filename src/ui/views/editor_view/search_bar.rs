@@ -1,6 +1,7 @@
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
 use crate::core::search::{SearchMode, TextSearchFlags};
+use crate::settings::SearchSettings;
 use crate::settings::language::Language;
 use crate::ui::components::EventInterceptionExt;
 use crate::ui::icon::IconName;
@@ -181,6 +182,7 @@ pub struct SearchBar {
     suppress_replace_history_reset: bool,
     debounce_task: Option<Task<()>>,
     _language_subscription: Subscription,
+    _search_settings_subscription: Subscription,
 }
 
 impl EventEmitter<SearchBarEvent> for SearchBar {}
@@ -253,12 +255,25 @@ impl SearchBar {
             cx.notify();
         });
 
+        let _search_settings_subscription = cx.observe_global::<SearchSettings>(|this, cx| {
+            if this.mode != SearchMode::Text || this.input.read(cx).value().is_empty() {
+                let case_insensitive = SearchSettings::case_insensitive_from(cx);
+                if this.flags.case_insensitive != case_insensitive {
+                    this.flags.case_insensitive = case_insensitive;
+                    cx.notify();
+                }
+            }
+        });
+
         Self {
             focus_handle,
             input,
             replace_input,
             mode: SearchMode::Hex,
-            flags: TextSearchFlags::default(),
+            flags: TextSearchFlags {
+                case_insensitive: SearchSettings::case_insensitive_from(cx),
+                ..TextSearchFlags::default()
+            },
             replace_visible: false,
             is_read_only: false,
             match_status: SearchMatchStatus::None,
@@ -270,6 +285,7 @@ impl SearchBar {
             suppress_replace_history_reset: false,
             debounce_task: None,
             _language_subscription,
+            _search_settings_subscription,
         }
     }
 
@@ -458,8 +474,19 @@ impl SearchBar {
         cx.notify();
     }
 
+    pub fn sync_case_sensitivity_from_settings(&mut self, cx: &mut Context<Self>) {
+        let case_insensitive = SearchSettings::case_insensitive_from(cx);
+        if self.flags.case_insensitive != case_insensitive {
+            self.flags.case_insensitive = case_insensitive;
+            self.debounce_task = None;
+            self.wrapped_notice = None;
+            cx.notify();
+        }
+    }
+
     fn toggle_case_insensitive(&mut self, cx: &mut Context<Self>) {
         self.flags.case_insensitive = !self.flags.case_insensitive;
+        SearchSettings::persist_case_insensitive(self.flags.case_insensitive, cx);
         self.debounce_task = None;
         self.wrapped_notice = None;
         let query = self.input.read(cx).value().to_string();

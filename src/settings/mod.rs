@@ -132,6 +132,22 @@ where
     .sanitized())
 }
 
+pub const DEFAULT_SEARCH_CASE_SENSITIVE: bool = true;
+
+fn deserialize_search_settings<'de, D>(deserializer: D) -> Result<SearchSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let Some(table) = value.as_table() else {
+        return Ok(SearchSettings::default());
+    };
+    let d = SearchSettings::default();
+    Ok(SearchSettings {
+        case_sensitive: table_field_or(table, "case_sensitive", d.case_sensitive),
+    })
+}
+
 fn deserialize_bytes_per_row<'de, D>(deserializer: D) -> Result<usize, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -235,6 +251,8 @@ pub struct Settings {
     pub diff_html_export: DiffHtmlExportSettings,
     #[serde(default, deserialize_with = "deserialize_yara_settings")]
     pub yara: YaraSettings,
+    #[serde(default, deserialize_with = "deserialize_search_settings")]
+    pub search: SearchSettings,
 }
 
 pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
@@ -323,6 +341,48 @@ impl ScratchpadSettings {
     }
 }
 
+/// Search options persisted as last-used values between launches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchSettings {
+    pub case_sensitive: bool,
+}
+
+impl gpui_kit::Global for SearchSettings {}
+
+impl Default for SearchSettings {
+    fn default() -> Self {
+        Self {
+            case_sensitive: DEFAULT_SEARCH_CASE_SENSITIVE,
+        }
+    }
+}
+
+impl SearchSettings {
+    /// Returns whether text search should match case-insensitively.
+    pub fn is_case_insensitive(&self) -> bool {
+        !self.case_sensitive
+    }
+
+    /// Returns the persisted case-insensitive flag from the application global,
+    /// falling back to the default when the global is not initialized.
+    pub fn case_insensitive_from(cx: &App) -> bool {
+        cx.try_global::<Self>().map(Self::is_case_insensitive).unwrap_or(!DEFAULT_SEARCH_CASE_SENSITIVE)
+    }
+
+    /// Updates the persisted case-sensitivity global from a `case_insensitive` flag
+    /// and schedules a background settings save when the value changed.
+    pub fn persist_case_insensitive(case_insensitive: bool, cx: &mut App) {
+        let case_sensitive = !case_insensitive;
+        if cx.has_global::<Self>() && cx.global::<Self>().case_sensitive != case_sensitive {
+            cx.update_global::<Self, _>(|settings, _| {
+                settings.case_sensitive = case_sensitive;
+            });
+            save_current(cx);
+        }
+    }
+}
+
 fn default_bytes_per_row() -> usize {
     DEFAULT_BYTES_PER_ROW
 }
@@ -396,6 +456,7 @@ impl Default for Settings {
             scratchpad: ScratchpadSettings::default(),
             diff_html_export: DiffHtmlExportSettings::default(),
             yara: YaraSettings::default(),
+            search: SearchSettings::default(),
         }
     }
 }
@@ -471,6 +532,7 @@ impl Settings {
             scratchpad: cx.try_global::<ScratchpadSettings>().cloned().unwrap_or_default(),
             diff_html_export: cx.try_global::<DiffHtmlExportSettings>().cloned().unwrap_or_default(),
             yara: cx.try_global::<YaraSettings>().cloned().unwrap_or_default(),
+            search: cx.try_global::<SearchSettings>().copied().unwrap_or_default(),
         }
     }
 
@@ -735,6 +797,7 @@ mod tests {
                 inject_file_ext_vars: false,
                 disk_cache_max_mb: 512,
             },
+            search: SearchSettings { case_sensitive: false },
         };
 
         settings.save_to(&file.path).expect("save settings");
@@ -824,6 +887,7 @@ mod tests {
         assert_eq!(settings.structure_yaml_sha_threshold, DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD);
         assert!(settings.structure_yaml_include_offsets);
         assert_eq!(settings.hex_case, HexCase::Lower);
+        assert!(settings.search.case_sensitive);
     }
 
     #[test]
@@ -1344,5 +1408,69 @@ disk_cache_max_mb = 99999
         assert!(loaded_invalid.yara.relaxed_re_syntax);
         assert!(loaded_invalid.yara.inject_file_ext_vars);
         assert_eq!(loaded_invalid.yara.disk_cache_max_mb, crate::core::yara::MAX_YARA_DISK_CACHE_MAX_MB);
+    }
+
+    #[test]
+    fn search_settings_persist_and_fall_back_on_invalid() {
+        let defaults = SearchSettings::default();
+        assert!(defaults.case_sensitive);
+        assert!(!defaults.is_case_insensitive());
+
+        let file = TestSettingsFile::new("search-roundtrip");
+        let insensitive = Settings {
+            search: SearchSettings { case_sensitive: false },
+            ..Settings::default()
+        };
+        insensitive.save_to(&file.path).expect("save search settings");
+        let toml_false = fs::read_to_string(&file.path).expect("read saved settings");
+        assert!(toml_false.contains("[search]"));
+        assert!(toml_false.contains("case_sensitive = false"));
+        let loaded_false = Settings::load_from(&file.path).expect("load search settings");
+        assert!(!loaded_false.search.case_sensitive);
+        assert!(loaded_false.search.is_case_insensitive());
+
+        let sensitive = Settings {
+            search: SearchSettings { case_sensitive: true },
+            ..Settings::default()
+        };
+        sensitive.save_to(&file.path).expect("save search settings");
+        let toml_true = fs::read_to_string(&file.path).expect("read saved settings");
+        assert!(toml_true.contains("[search]"));
+        assert!(toml_true.contains("case_sensitive = true"));
+        let loaded_true = Settings::load_from(&file.path).expect("load search settings");
+        assert!(loaded_true.search.case_sensitive);
+
+        let empty = TestSettingsFile::new("search-empty");
+        fs::write(&empty.path, "[search]\n").expect("write empty search section");
+        let loaded_empty = Settings::load_from(&empty.path).expect("load empty search section");
+        assert!(loaded_empty.search.case_sensitive);
+
+        let invalid_field = TestSettingsFile::new("search-invalid-field");
+        fs::write(
+            &invalid_field.path,
+            r#"
+light_theme = "Nord Light"
+
+[search]
+case_sensitive = "yes"
+"#,
+        )
+        .expect("write invalid search field");
+        let loaded_invalid_field = Settings::load_from(&invalid_field.path).expect("load invalid search field");
+        assert_eq!(loaded_invalid_field.light_theme, "Nord Light");
+        assert!(loaded_invalid_field.search.case_sensitive);
+
+        let non_table = TestSettingsFile::new("search-non-table");
+        fs::write(
+            &non_table.path,
+            r#"
+light_theme = "Solarized Light"
+search = "invalid"
+"#,
+        )
+        .expect("write non-table search setting");
+        let loaded_non_table = Settings::load_from(&non_table.path).expect("load non-table search setting");
+        assert_eq!(loaded_non_table.light_theme, "Solarized Light");
+        assert!(loaded_non_table.search.case_sensitive);
     }
 }

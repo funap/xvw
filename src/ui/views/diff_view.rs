@@ -1318,6 +1318,9 @@ impl DiffView {
         if !self.is_search_visible {
             self.is_search_visible = true;
             self.is_goto_visible = false;
+            self.search_bar.update(cx, |bar, cx| {
+                bar.sync_case_sensitivity_from_settings(cx);
+            });
             if !self.prefill_search_from_selection(window, cx) {
                 let (query, mode, flags) = {
                     let bar = self.search_bar.read(cx);
@@ -1356,6 +1359,7 @@ impl DiffView {
             self.is_search_visible = true;
             self.is_goto_visible = false;
             self.search_bar.update(cx, |bar, cx| {
+                bar.sync_case_sensitivity_from_settings(cx);
                 bar.set_replace_visible(true, cx);
             });
             let prefilled = self.prefill_search_from_selection(window, cx);

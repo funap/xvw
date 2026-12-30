@@ -2,6 +2,7 @@ use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
 use crate::core::search::{SearchMode, SearchParseError, TextSearchFlags, compile_search};
+use crate::settings::SearchSettings;
 use crate::settings::appearance::Appearance;
 use crate::settings::language::Language;
 use crate::ui::icon::IconName;
@@ -257,6 +258,7 @@ pub struct SearchPanel {
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
     _language_subscription: Subscription,
+    _search_settings_subscription: Subscription,
 }
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
@@ -323,13 +325,26 @@ impl SearchPanel {
             cx.notify();
         });
 
+        let search_settings_sub = cx.observe_global::<SearchSettings>(|this, cx| {
+            if this.mode != SearchMode::Text || (!this.is_searching && this.results.is_empty() && this.last_query.is_empty()) {
+                let case_insensitive = SearchSettings::case_insensitive_from(cx);
+                if this.flags.case_insensitive != case_insensitive {
+                    this.flags.case_insensitive = case_insensitive;
+                    cx.notify();
+                }
+            }
+        });
+
         let mut this = Self {
             editor: None,
             focus_handle,
             table_state,
             input,
             mode: SearchMode::Hex,
-            flags: TextSearchFlags::default(),
+            flags: TextSearchFlags {
+                case_insensitive: SearchSettings::case_insensitive_from(cx),
+                ..TextSearchFlags::default()
+            },
             is_searching: false,
             results: Vec::new(),
             is_truncated: false,
@@ -346,6 +361,7 @@ impl SearchPanel {
             _editor_subscription: None,
             _hex_case_subscription: hex_case_sub,
             _language_subscription: language_sub,
+            _search_settings_subscription: search_settings_sub,
         };
 
         this.set_editor(editor, cx);
@@ -413,6 +429,7 @@ impl SearchPanel {
         self.error_message = None;
         self.search_content_state = None;
         self.needs_editor_sync = false;
+        self.flags.case_insensitive = SearchSettings::case_insensitive_from(cx);
         self.sync_table_state(cx);
 
         if let Some(ed) = &editor {
@@ -446,6 +463,7 @@ impl SearchPanel {
 
     fn toggle_case_insensitive(&mut self, cx: &mut Context<Self>) {
         self.flags.case_insensitive = !self.flags.case_insensitive;
+        SearchSettings::persist_case_insensitive(self.flags.case_insensitive, cx);
         self.error_message = None;
         if (!self.last_query.is_empty() || self.is_searching) && !self.input.read(cx).value().trim().is_empty() {
             self.trigger_search(cx);
