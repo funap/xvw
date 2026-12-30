@@ -9,8 +9,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::core::fuzzy_matcher::FuzzyMatcher;
+#[cfg(test)]
+pub(crate) use crate::ui::dialogs::common::nearest_scroll_offset;
+pub(crate) use crate::ui::dialogs::common::snap_to_device_pixel;
 use crate::ui::dialogs::common::{
-    PALETTE_LIST_HEIGHT, PALETTE_WIDTH, highlighted_styled_text, render_palette_empty_message, render_palette_footer_hints, render_shortcut_badge,
+    PALETTE_LIST_HEIGHT, PALETTE_LIST_PADDING_REM, PALETTE_SINGLE_LINE_ROW_REM, PALETTE_WIDTH, compute_palette_list_height, highlighted_styled_text,
+    page_selectable_index, render_palette_empty_message, render_palette_footer_hints, render_shortcut_badge, step_selectable_index,
 };
 use crate::ui::icon::IconName;
 use crate::ui::menus::{MenuEditorState, PaletteCommand};
@@ -18,9 +22,9 @@ use crate::ui::menus::{MenuEditorState, PaletteCommand};
 actions!(command_palette, [SelectUp, SelectDown, PageUp, PageDown, Confirm, Cancel]);
 
 const CONTEXT: &str = "CommandPalette";
-const SINGLE_LINE_ROW_REM: f32 = 2.25;
+const SINGLE_LINE_ROW_REM: f32 = PALETTE_SINGLE_LINE_ROW_REM;
 const TWO_LINE_ROW_REM: f32 = 3.375;
-const LIST_PADDING_REM: f32 = 0.25;
+pub(crate) const LIST_PADDING_REM: f32 = PALETTE_LIST_PADDING_REM;
 
 /// Registers keybindings for the command palette modal context.
 pub fn init(cx: &mut App) {
@@ -161,13 +165,6 @@ pub(crate) fn item_row_height_px(item: &CommandPaletteItem, rem_size: f32) -> f3
     }
 }
 
-pub(crate) fn snap_to_device_pixel(value: f32, scale_factor: f32) -> f32 {
-    if scale_factor <= 0.0 || !scale_factor.is_finite() {
-        return value.round();
-    }
-    (value * scale_factor).round() / scale_factor
-}
-
 pub(crate) fn compute_row_heights(items: &[CommandPaletteItem], rem_size: f32, scale_factor: f32) -> Vec<f32> {
     items
         .iter()
@@ -176,9 +173,7 @@ pub(crate) fn compute_row_heights(items: &[CommandPaletteItem], rem_size: f32, s
 }
 
 pub(crate) fn compute_list_container_height(row_heights: &[f32], rem_size: f32, scale_factor: f32) -> f32 {
-    let pad = snap_to_device_pixel(rem_size * LIST_PADDING_REM, scale_factor);
-    let total = row_heights.iter().sum::<f32>() + pad * 2.0;
-    total.min(PALETTE_LIST_HEIGHT)
+    compute_palette_list_height(row_heights, rem_size, scale_factor)
 }
 
 pub(crate) fn first_enabled_index(items: &[CommandPaletteItem]) -> Option<usize> {
@@ -186,19 +181,7 @@ pub(crate) fn first_enabled_index(items: &[CommandPaletteItem]) -> Option<usize>
 }
 
 pub(crate) fn step_executable_index(items: &[CommandPaletteItem], current: Option<usize>, step: isize) -> Option<usize> {
-    let len = items.len();
-    if len == 0 || step == 0 {
-        return None;
-    }
-
-    let mut idx = current.unwrap_or_else(|| if step >= 0 { len.saturating_sub(1) } else { 0 }).min(len - 1);
-    for _ in 0..len {
-        idx = (idx as isize + step).rem_euclid(len as isize) as usize;
-        if items[idx].is_executable {
-            return Some(idx);
-        }
-    }
-    None
+    step_selectable_index(items.len(), current, step, |idx| items[idx].is_executable)
 }
 
 pub(crate) fn page_executable_index(
@@ -208,82 +191,9 @@ pub(crate) fn page_executable_index(
     viewport_height: f32,
     direction: isize,
 ) -> Option<usize> {
-    let len = items.len();
-    if len == 0 || direction == 0 {
-        return None;
-    }
-
-    let start = match current {
-        Some(idx) if idx < len => idx,
-        _ => return first_enabled_index(items),
-    };
-
-    let target_distance = viewport_height.max(0.0);
-    let mut distance = 0.0;
-    let mut candidate = start;
-
-    if direction > 0 {
-        let mut cursor = start;
-        while cursor + 1 < len {
-            cursor += 1;
-            distance += row_heights.get(cursor).copied().unwrap_or(0.0);
-            if items[cursor].is_executable {
-                candidate = cursor;
-            }
-            if distance >= target_distance {
-                break;
-            }
-        }
-        if !items[candidate].is_executable {
-            // If no executable row fell within the page span, continue to the next executable row below.
-            candidate = (start + 1..len).find(|&i| items[i].is_executable).unwrap_or(start);
-        }
-        // If we stopped inside a disabled block past candidate, advance to the last executable row only if none further.
-        if candidate == start {
-            candidate = (start + 1..len).find(|&i| items[i].is_executable).unwrap_or(start);
-        }
-    } else {
-        let mut cursor = start;
-        while cursor > 0 {
-            cursor -= 1;
-            distance += row_heights.get(cursor).copied().unwrap_or(0.0);
-            if items[cursor].is_executable {
-                candidate = cursor;
-            }
-            if distance >= target_distance {
-                break;
-            }
-        }
-        if candidate == start || !items[candidate].is_executable {
-            candidate = (0..start).rev().find(|&i| items[i].is_executable).unwrap_or(start);
-        }
-    }
-
-    items.get(candidate).is_some_and(|item| item.is_executable).then_some(candidate)
-}
-
-#[cfg(test)]
-pub(crate) fn nearest_scroll_offset(row_heights: &[f32], target: usize, current_scroll_y: f32, viewport_height: f32) -> f32 {
-    if target >= row_heights.len() {
-        return current_scroll_y;
-    }
-
-    let mut top = 0.0;
-    for &h in &row_heights[..target] {
-        top += h;
-    }
-    let bottom = top + row_heights[target];
-    let total: f32 = row_heights.iter().sum();
-
-    let mut scroll_y = current_scroll_y;
-    if top + scroll_y < 0.0 {
-        scroll_y = -top;
-    } else if bottom + scroll_y > viewport_height {
-        scroll_y = viewport_height - bottom;
-    }
-
-    let min_scroll = (viewport_height - total).min(0.0);
-    scroll_y.clamp(min_scroll, 0.0)
+    page_selectable_index(row_heights, current, viewport_height, direction, |idx| {
+        items.get(idx).is_some_and(|item| item.is_executable)
+    })
 }
 
 pub struct CommandPaletteModal {

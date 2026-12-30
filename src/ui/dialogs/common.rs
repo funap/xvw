@@ -11,6 +11,130 @@ pub const PALETTE_WIDTH: f32 = 580.0;
 /// Standard fixed height in pixels for the scrollable results list in top-level palettes.
 pub const PALETTE_LIST_HEIGHT: f32 = 320.0;
 
+/// Standard single-line row height in rem units for top-level palettes (36px at 16px rem).
+pub const PALETTE_SINGLE_LINE_ROW_REM: f32 = 2.25;
+
+/// Standard vertical/horizontal list inset padding in rem units (`p_1()`, 4px at 16px rem).
+pub const PALETTE_LIST_PADDING_REM: f32 = 0.25;
+
+/// Snaps a logical pixel value to the nearest device pixel for `scale_factor`.
+pub(crate) fn snap_to_device_pixel(value: f32, scale_factor: f32) -> f32 {
+    if scale_factor <= 0.0 || !scale_factor.is_finite() {
+        return value.round();
+    }
+    (value * scale_factor).round() / scale_factor
+}
+
+/// Computes the list container height capped at [`PALETTE_LIST_HEIGHT`], including snapped top/bottom padding.
+pub(crate) fn compute_palette_list_height(row_heights: &[f32], rem_size: f32, scale_factor: f32) -> f32 {
+    let pad = snap_to_device_pixel(rem_size * PALETTE_LIST_PADDING_REM, scale_factor);
+    let total = row_heights.iter().sum::<f32>() + pad * 2.0;
+    total.min(PALETTE_LIST_HEIGHT)
+}
+
+/// Steps through selectable indices by `step`, wrapping around `0..len` and skipping non-selectable items.
+pub(crate) fn step_selectable_index(len: usize, current: Option<usize>, step: isize, is_selectable: impl Fn(usize) -> bool) -> Option<usize> {
+    if len == 0 || step == 0 {
+        return None;
+    }
+
+    let mut idx = current.unwrap_or_else(|| if step >= 0 { len.saturating_sub(1) } else { 0 }).min(len - 1);
+    for _ in 0..len {
+        idx = (idx as isize + step).rem_euclid(len as isize) as usize;
+        if is_selectable(idx) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Moves selection by one `viewport_height` span using actual per-row heights, skipping non-selectable items and clamping at the ends.
+pub(crate) fn page_selectable_index(
+    row_heights: &[f32],
+    current: Option<usize>,
+    viewport_height: f32,
+    direction: isize,
+    is_selectable: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let len = row_heights.len();
+    if len == 0 || direction == 0 {
+        return None;
+    }
+
+    let start = match current {
+        Some(idx) if idx < len => idx,
+        _ => {
+            return if direction > 0 {
+                (0..len).find(|&i| is_selectable(i))
+            } else {
+                (0..len).rev().find(|&i| is_selectable(i))
+            };
+        }
+    };
+
+    let target_distance = viewport_height.max(0.0);
+    let mut distance = 0.0;
+    let mut candidate = start;
+
+    if direction > 0 {
+        let mut cursor = start;
+        while cursor + 1 < len {
+            cursor += 1;
+            distance += row_heights.get(cursor).copied().unwrap_or(0.0);
+            if is_selectable(cursor) {
+                candidate = cursor;
+            }
+            if distance >= target_distance {
+                break;
+            }
+        }
+        if candidate == start || !is_selectable(candidate) {
+            candidate = (start + 1..len).find(|&i| is_selectable(i)).unwrap_or(start);
+        }
+    } else {
+        let mut cursor = start;
+        while cursor > 0 {
+            cursor -= 1;
+            distance += row_heights.get(cursor).copied().unwrap_or(0.0);
+            if is_selectable(cursor) {
+                candidate = cursor;
+            }
+            if distance >= target_distance {
+                break;
+            }
+        }
+        if candidate == start || !is_selectable(candidate) {
+            candidate = (0..start).rev().find(|&i| is_selectable(i)).unwrap_or(start);
+        }
+    }
+
+    is_selectable(candidate).then_some(candidate)
+}
+
+#[cfg(test)]
+pub(crate) fn nearest_scroll_offset(row_heights: &[f32], target: usize, current_scroll_y: f32, viewport_height: f32) -> f32 {
+    if target >= row_heights.len() {
+        return current_scroll_y;
+    }
+
+    let mut top = 0.0;
+    for &h in &row_heights[..target] {
+        top += h;
+    }
+    let bottom = top + row_heights[target];
+    let total: f32 = row_heights.iter().sum();
+
+    let mut scroll_y = current_scroll_y;
+    if top + scroll_y < 0.0 {
+        scroll_y = -top;
+    } else if bottom + scroll_y > viewport_height {
+        scroll_y = viewport_height - bottom;
+    }
+
+    let min_scroll = (viewport_height - total).min(0.0);
+    scroll_y.clamp(min_scroll, 0.0)
+}
+
 /// Creates a standardized empty message centered in the fixed-height palette list area.
 pub fn render_palette_empty_message(message: &str, theme: &Theme) -> AnyElement {
     div()
