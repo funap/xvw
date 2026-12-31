@@ -287,3 +287,17 @@ fn test_matches_settings_filter() {
         "inline JavaScript"
     ));
 }
+
+#[test]
+fn test_validate_panel_max_results() {
+    use super::validate_panel_max_results;
+
+    assert_eq!(validate_panel_max_results("1"), Ok(1));
+    assert_eq!(validate_panel_max_results(" 10000 "), Ok(10_000));
+    assert_eq!(validate_panel_max_results("1000000"), Ok(1_000_000));
+    assert!(validate_panel_max_results("0").is_err());
+    assert!(validate_panel_max_results("1000001").is_err());
+    assert!(validate_panel_max_results("-1").is_err());
+    assert!(validate_panel_max_results("abc").is_err());
+    assert!(validate_panel_max_results("").is_err());
+}

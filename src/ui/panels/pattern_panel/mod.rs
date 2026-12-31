@@ -1357,24 +1357,11 @@ impl Render for PatternPanel {
                     .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
             )
             .when(breaks_truncated, |el| {
-                el.child(
-                    h_flex()
-                        .px_2()
-                        .py_1()
-                        .gap_1p5()
-                        .items_center()
-                        .bg(theme.warning.opacity(0.16))
-                        .border_b_1()
-                        .border_color(theme.warning.opacity(0.4))
-                        .child(Icon::new(IconName::TriangleAlert).size(px(13.0)).text_color(theme.warning))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .text_color(theme.foreground)
-                                .child(t!("panel.pattern.breaks_truncated_warning", limit = MAX_PATTERN_LINE_BREAKS).into_owned()),
-                        ),
-                )
+                el.child(crate::ui::panels::panel_warning_banner(
+                    t!("panel.pattern.breaks_truncated_warning", limit = MAX_PATTERN_LINE_BREAKS).into_owned(),
+                    &theme,
+                    None,
+                ))
             })
             .when_some(new_rule_form, |el, form| el.child(form))
             .child(

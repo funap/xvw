@@ -150,6 +150,7 @@ fn test_state_cache_separates_algorithms_evicts_lru_and_clears_editor() {
         results_id,
         rows: Arc::default(),
         is_truncated: false,
+        scan_max_results: crate::settings::DEFAULT_COMPRESSION_MAX_RESULTS,
         selected_index: None,
         scan_signature: Some(ScanSignature {
             content_state: results_id as usize,
@@ -192,6 +193,13 @@ fn test_state_cache_separates_algorithms_evicts_lru_and_clears_editor() {
 fn test_compression_panel_key_context_predicate() {
     let event = CompressionPanelEvent::FocusEditor;
     assert!(matches!(event, CompressionPanelEvent::FocusEditor));
+
+    let settings_event = CompressionPanelEvent::OpenSettings(crate::ui::views::settings_view::SettingsTarget::CompressionMaxResults);
+    assert!(matches!(
+        settings_event,
+        CompressionPanelEvent::OpenSettings(crate::ui::views::settings_view::SettingsTarget::CompressionMaxResults)
+    ));
+    assert!(format!("{settings_event:?}").contains("CompressionMaxResults"));
 
     let parent_ctx = KeyContext::try_from("CompressionPanel").unwrap();
     let child_ctx = KeyContext::try_from("DataTable").unwrap();

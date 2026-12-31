@@ -1,6 +1,12 @@
 use crate::ui::icon::IconName;
-use gpui_kit::component::{Icon, StyledExt as _, h_flex, theme::Theme, v_flex};
-use gpui_kit::{AnyElement, Div, Hsla, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::component::{
+    Icon, Sizable as _, Size, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    theme::Theme,
+    v_flex,
+};
+use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, Hsla, ParentElement, SharedString, Styled, Window, div, px};
 
 /// Returns the header text color based on the focus state.
 /// When focused, it returns `theme.foreground`. When not focused, it returns `theme.muted_foreground`.
@@ -100,4 +106,40 @@ pub fn panel_section_header(label: impl Into<SharedString>, theme: &Theme) -> Di
         .font_semibold()
         .text_color(theme.muted_foreground)
         .child(label.into())
+}
+
+/// Creates a standardized warning notice banner for panel bodies (e.g., truncated result limits).
+pub fn panel_warning_banner(message: impl Into<SharedString>, theme: &Theme, action: Option<AnyElement>) -> Div {
+    let mut bar = h_flex()
+        .w_full()
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .gap_1p5()
+        .items_center()
+        .bg(theme.warning.opacity(0.16))
+        .border_b_1()
+        .border_color(theme.warning.opacity(0.4))
+        .child(Icon::new(IconName::TriangleAlert).size(px(13.0)).flex_shrink_0().text_color(theme.warning))
+        .child(div().flex_1().min_w_0().text_xs().text_color(theme.foreground).child(message.into()));
+
+    if let Some(act) = action {
+        bar = bar.child(div().flex_shrink_0().child(act));
+    }
+
+    bar
+}
+
+/// Creates a standardized compact settings-jump icon button for panel warning banners.
+pub fn panel_banner_settings_button(
+    id: impl Into<ElementId>,
+    tooltip: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .icon(IconName::Settings)
+        .ghost()
+        .with_size(Size::XSmall)
+        .tooltip(tooltip.into())
+        .on_click(on_click)
 }

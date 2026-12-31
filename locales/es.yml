@@ -838,7 +838,7 @@ settings:
   unit_rows: "filas"
   reset_dialog:
     title: "Restablecer todos los ajustes"
-    message: "¿Restaurar las preferencias de idioma, tema, editor, coloración de bytes, análisis de estructura, exportación HTML de diferencias y YARA a sus valores predeterminados?"
+    message: "¿Restaurar las preferencias de idioma, tema, editor, coloración de bytes, búsqueda y escaneo, análisis de estructura, exportación HTML de diferencias y YARA a sus valores predeterminados?"
   validation:
     font_family_empty: "La familia de fuente no puede estar vacía"
     enter_number: "Introduce un número (%{min}–%{max})"
@@ -848,6 +848,7 @@ settings:
   section:
     appearance: "APARIENCIA"
     editor: "EDITOR"
+    search_scan: "BÚSQUEDA Y ESCANEO"
     structure: "ANÁLISIS DE ESTRUCTURA"
     diff_html: "EXPORTACIÓN HTML DE DIFERENCIAS"
     yara: "YARA"
@@ -893,6 +894,16 @@ settings:
   unsaved_markers:
     label: "Marcadores de cambios sin guardar"
     description: "Resalta ediciones sin guardar con barras laterales, subrayados y marcas en la barra de desplazamiento"
+  scan_limits:
+    search_max_results:
+      label: "Máximo de resultados de búsqueda"
+      description: "Máximo de coincidencias mostradas en el panel Buscar (1–1,000,000)"
+    strings_max_results:
+      label: "Máximo de cadenas"
+      description: "Máximo de entradas mostradas en el panel Cadenas (1–1,000,000)"
+    compression_max_results:
+      label: "Máximo de flujos comprimidos"
+      description: "Máximo de flujos mostrados en el panel Compresión (1–1,000,000)"
   yaml_sha_threshold:
     label: "Umbral SHA de YAML"
     description: "Longitud en bytes a partir de la cual la exportación YAML resume bytes sin procesar como SHA-256 (0 desactiva)"
@@ -1044,6 +1055,7 @@ panel:
     cancel_scan: "Cancelar escaneo"
     cancel_search: "Cancelar búsqueda"
     error_badge: "Error"
+    open_limit_settings_tooltip: "Abrir configuración de límite de resultados"
   pattern:
     header: "Patrones"
     filter_placeholder: "Filtrar patrones..."
@@ -1454,6 +1466,7 @@ panel:
     clear_cache_tooltip_with_size: "Limpiar caché de compilación (%{size})"
     cache_cleared: "Caché de compilación de YARA limpiada"
     open_settings: "Abrir configuración"
+    open_timeout_settings_tooltip: "Abrir configuración de tiempo de espera"
     rules_title: "Reglas"
     all_on: "Activar todo"
     all_off: "Desactivar todo"

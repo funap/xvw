@@ -110,6 +110,7 @@ impl AppState {
         cx.set_global(settings.diff_html_export.clone());
         cx.set_global(settings.yara.clone());
         cx.set_global(settings.search);
+        cx.set_global(settings.scan_limits);
     }
 
     pub fn global(cx: &App) -> &Self {

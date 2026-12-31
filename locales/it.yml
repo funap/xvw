@@ -838,7 +838,7 @@ settings:
   unit_rows: "righe"
   reset_dialog:
     title: "Ripristina tutte le impostazioni"
-    message: "Ripristinare le preferenze di Lingua, Tema, Editor, Colorazione byte, Analisi struttura, Esportazione Diff HTML e YARA ai loro valori predefiniti?"
+    message: "Ripristinare le preferenze di Lingua, Tema, Editor, Colorazione byte, Ricerca e scansione, Analisi struttura, Esportazione Diff HTML e YARA ai loro valori predefiniti?"
   validation:
     font_family_empty: "La famiglia di font non può essere vuota"
     enter_number: "Inserisci un numero (%{min}–%{max})"
@@ -848,6 +848,7 @@ settings:
   section:
     appearance: "ASPETTO"
     editor: "EDITOR"
+    search_scan: "RICERCA E SCANSIONE"
     structure: "ANALISI STRUTTURA"
     diff_html: "ESPORTAZIONE DIFF HTML"
     yara: "YARA"
@@ -893,6 +894,16 @@ settings:
   unsaved_markers:
     label: "Indicatori modifiche non salvate"
     description: "Evidenzia le modifiche non salvate con barre laterali in stile git-diff, sottolineature e segni nella barra di scorrimento"
+  scan_limits:
+    search_max_results:
+      label: "Risultati massimi di ricerca"
+      description: "Numero massimo di corrispondenze mostrate nel pannello Ricerca (1–1,000,000)"
+    strings_max_results:
+      label: "Stringhe massime"
+      description: "Numero massimo di voci mostrate nel pannello Stringhe (1–1,000,000)"
+    compression_max_results:
+      label: "Flussi compressi massimi"
+      description: "Numero massimo di flussi mostrati nel pannello Compressione (1–1,000,000)"
   yaml_sha_threshold:
     label: "Soglia SHA YAML"
     description: "Lunghezza in byte oltre la quale l'esportazione YAML riassume i byte grezzi come SHA-256 (0 disabilita)"
@@ -1044,6 +1055,7 @@ panel:
     cancel_scan: "Annulla scansione"
     cancel_search: "Annulla ricerca"
     error_badge: "Errore"
+    open_limit_settings_tooltip: "Apri impostazione limite risultati"
   pattern:
     header: "Pattern"
     filter_placeholder: "Filtra pattern..."
@@ -1454,6 +1466,7 @@ panel:
     clear_cache_tooltip_with_size: "Svuota la cache di compilazione (%{size})"
     cache_cleared: "Cache di compilazione YARA svuotata"
     open_settings: "Apri impostazioni"
+    open_timeout_settings_tooltip: "Apri impostazione timeout scansione"
     rules_title: "Regole"
     all_on: "Attiva tutto"
     all_off: "Disattiva tutto"

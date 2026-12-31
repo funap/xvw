@@ -330,6 +330,9 @@ impl Workspace {
                 crate::ui::panels::search_panel::SearchPanelEvent::FocusEditor => {
                     this.restore_editor_focus(window, cx);
                 }
+                crate::ui::panels::search_panel::SearchPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(Some(*target), window, cx);
+                }
             },
         )
         .detach();
@@ -348,6 +351,9 @@ impl Workspace {
                 }
                 crate::ui::panels::strings_panel::StringsPanelEvent::FocusEditor => {
                     this.restore_editor_focus(window, cx);
+                }
+                crate::ui::panels::strings_panel::StringsPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(Some(*target), window, cx);
                 }
             },
         )
@@ -376,6 +382,9 @@ impl Workspace {
                 } => {
                     this.open_decompressed_document(*algorithm, source_path, *address, buffer.clone(), window, cx);
                 }
+                crate::ui::panels::compression_panel::CompressionPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(Some(*target), window, cx);
+                }
             },
         )
         .detach();
@@ -395,8 +404,8 @@ impl Workspace {
                 crate::ui::panels::yara_panel::YaraPanelEvent::FocusEditor => {
                     this.restore_editor_focus(window, cx);
                 }
-                crate::ui::panels::yara_panel::YaraPanelEvent::OpenSettings => {
-                    this.open_settings_view(window, cx);
+                crate::ui::panels::yara_panel::YaraPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(*target, window, cx);
                 }
             },
         )

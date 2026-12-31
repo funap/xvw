@@ -34,7 +34,7 @@ struct CopyValue {
 }
 
 const CONTEXT: &str = "StringsPanel";
-pub const MAX_STRING_RESULTS: usize = 10_000;
+pub const MAX_STRING_RESULTS: usize = crate::settings::DEFAULT_STRINGS_MAX_RESULTS;
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -119,6 +119,7 @@ struct CachedStringsState {
     results: Arc<[StringMatch]>,
     cell_meta: Arc<[StringCellMeta]>,
     is_truncated: bool,
+    scan_max_results: usize,
     selected_index: Option<usize>,
     has_scanned: bool,
     scan_signature: Option<ScanSignature>,
@@ -129,6 +130,7 @@ struct CachedStringsState {
 pub enum StringsPanelEvent {
     NavigateTo { offset: usize, len: usize },
     FocusEditor,
+    OpenSettings(crate::ui::views::settings_view::SettingsTarget),
 }
 
 #[inline]
@@ -378,6 +380,7 @@ pub struct StringsPanel {
     results_id: u64,
     next_results_id: u64,
     pub is_truncated: bool,
+    scan_max_results: usize,
     pub selected_index: Option<usize>,
     pub has_scanned: bool,
     pub scan_task: Option<Task<()>>,
@@ -493,6 +496,7 @@ impl StringsPanel {
             results_id: 0,
             next_results_id: 1,
             is_truncated: false,
+            scan_max_results: MAX_STRING_RESULTS,
             selected_index: None,
             has_scanned: false,
             scan_task: None,
@@ -557,6 +561,7 @@ impl StringsPanel {
                 results: std::mem::take(&mut self.results),
                 cell_meta: std::mem::take(&mut self.cell_meta),
                 is_truncated: self.is_truncated,
+                scan_max_results: self.scan_max_results,
                 selected_index: self.selected_index,
                 has_scanned: self.has_scanned,
                 scan_signature: self.scan_signature,
@@ -579,6 +584,7 @@ impl StringsPanel {
         self.results = cached.results;
         self.cell_meta = cached.cell_meta;
         self.is_truncated = cached.is_truncated;
+        self.scan_max_results = cached.scan_max_results;
         self.selected_index = cached.selected_index;
         self.has_scanned = cached.has_scanned;
         self.scan_min_length = cached.scan_min_length;
@@ -645,11 +651,13 @@ impl StringsPanel {
         };
 
         self.is_scanning = true;
+        let max_results = crate::settings::ScanLimitsSettings::strings_max_results_from(cx);
+        self.scan_max_results = max_results;
         let task = cx.spawn(async move |this, cx| {
             let (results, cell_meta, is_truncated) = cx
                 .background_executor()
                 .spawn(async move {
-                    let (results, is_truncated) = find_strings_segmented_limited(buffer_data.data(), &segment_ranges, encoding, min_length, MAX_STRING_RESULTS);
+                    let (results, is_truncated) = find_strings_segmented_limited(buffer_data.data(), &segment_ranges, encoding, min_length, max_results);
                     let cell_meta = build_string_cell_meta(&results);
                     (Arc::from(results), cell_meta, is_truncated)
                 })
@@ -906,12 +914,12 @@ impl Render for StringsPanel {
         } else if self.has_scanned {
             let text = if is_filtered {
                 if self.is_truncated {
-                    format!("{visible_count}/{MAX_STRING_RESULTS}+")
+                    format!("{visible_count}/{}+", self.scan_max_results)
                 } else {
                     format!("{visible_count}/{total_count}")
                 }
             } else if self.is_truncated {
-                format!("{MAX_STRING_RESULTS}+")
+                format!("{}+", self.scan_max_results)
             } else {
                 total_count.to_string()
             };
@@ -995,17 +1003,21 @@ impl Render for StringsPanel {
             .child(div().w_full().min_w_0().child(scan_button));
 
         let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
-            div()
-                .w_full()
-                .px_2()
-                .py_1()
-                .bg(theme.secondary)
-                .border_b_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .truncate()
-                .child(t!("panel.strings.truncated_notice", max = MAX_STRING_RESULTS).into_owned())
+            let settings_btn = crate::ui::panels::panel_banner_settings_button(
+                "strings-truncation-settings",
+                t!("panel.common.open_limit_settings_tooltip").into_owned(),
+                cx.listener(|_, _, _, cx| {
+                    cx.emit(StringsPanelEvent::OpenSettings(
+                        crate::ui::views::settings_view::SettingsTarget::StringsMaxResults,
+                    ));
+                }),
+            )
+            .into_any_element();
+            crate::ui::panels::panel_warning_banner(
+                t!("panel.strings.truncated_notice", max = self.scan_max_results).into_owned(),
+                theme,
+                Some(settings_btn),
+            )
         });
 
         let filter_controls = (self.has_scanned && !self.is_scanning && !self.results.is_empty()).then(|| {
@@ -1286,6 +1298,10 @@ mod tests {
     fn test_strings_panel_event_focus_editor() {
         let event = super::StringsPanelEvent::FocusEditor;
         assert_eq!(event, super::StringsPanelEvent::FocusEditor);
+        assert_eq!(
+            super::StringsPanelEvent::OpenSettings(crate::ui::views::settings_view::SettingsTarget::StringsMaxResults),
+            super::StringsPanelEvent::OpenSettings(crate::ui::views::settings_view::SettingsTarget::StringsMaxResults),
+        );
 
         let parent_ctx = gpui_kit::KeyContext::try_from("StringsPanel").unwrap();
         let child_ctx = gpui_kit::KeyContext::try_from("DataTable").unwrap();
