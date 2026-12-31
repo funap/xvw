@@ -1,21 +1,41 @@
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use autocorrect::ignorer::Ignorer;
-use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::base::ScrollBounce;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{ActiveTheme as _, Icon, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::core::format::FileFormat;
 use crate::core::fuzzy_scorer::{ItemFuzzyScorer, PreparedQuery, ScoredItemKey, compare_scored_items};
 use crate::service::scratch_service::ScratchEntry;
-use crate::ui::dialogs::common::{PALETTE_LIST_HEIGHT, PALETTE_WIDTH, highlighted_styled_text, render_palette_empty_message, render_palette_footer_hints};
+use crate::ui::dialogs::common::{
+    PALETTE_LIST_HEIGHT, PALETTE_LIST_PADDING_REM, PALETTE_SINGLE_LINE_ROW_REM, PALETTE_WIDTH, compute_palette_list_height, highlighted_styled_text,
+    page_selectable_index, render_palette_empty_message, render_palette_footer_hints, snap_to_device_pixel, step_selectable_index,
+};
 use crate::ui::icon::IconName;
 
-pub fn init(_cx: &mut App) {}
+actions!(quick_open, [SelectUp, SelectDown, PageUp, PageDown, Confirm, Cancel]);
+
+const CONTEXT: &str = "QuickOpen";
+
+/// Registers keybindings for the quick open modal context.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", SelectUp, Some(CONTEXT)),
+        KeyBinding::new("down", SelectDown, Some(CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(CONTEXT)),
+        KeyBinding::new("enter", Confirm, Some(CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+    ]);
+}
 
 const IGNORED_DIR_NAMES: &[&str] = &[
     ".git",
@@ -441,27 +461,67 @@ pub fn format_relative_time(time: SystemTime) -> String {
         rust_i18n::t!("dialog.quick_open.time_recently").into_owned()
     }
 }
+pub(crate) fn compute_quick_open_row_heights(count: usize, rem_size: f32, scale_factor: f32) -> Vec<f32> {
+    vec![snap_to_device_pixel(rem_size * PALETTE_SINGLE_LINE_ROW_REM, scale_factor); count]
+}
+
+pub(crate) fn clamp_selection_for_len(current: Option<usize>, len: usize) -> Option<usize> {
+    if len == 0 { None } else { Some(current.map_or(0, |idx| idx.min(len - 1))) }
+}
+
 pub struct QuickOpenModal {
-    pub command_state: Entity<CommandState>,
+    focus_handle: FocusHandle,
+    query_input: Entity<InputState>,
+    scroll_handle: VirtualListScrollHandle,
     all_candidates: Vec<QuickOpenCandidate>,
     filtered_items: Vec<QuickOpenItem>,
+    selected_index: Option<usize>,
+    row_heights: Vec<f32>,
+    row_sizes: Rc<Vec<Size<Pixels>>>,
+    row_sizes_key: Option<(Pixels, f32)>,
+    row_sizes_dirty: bool,
+    last_mouse_position: Option<Point<Pixels>>,
     query: String,
     is_loading: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<QuickOpenEvent> for QuickOpenModal {}
 
+impl Focusable for QuickOpenModal {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.query_input.focus_handle(cx)
+    }
+}
+
 impl QuickOpenModal {
     pub fn new(candidates: Vec<QuickOpenCandidate>, is_loading: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let command_state = cx.new(|cx| CommandState::new(window, cx));
+        let placeholder = rust_i18n::t!("dialog.quick_open.placeholder").into_owned();
+        let query_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(&query_input, window, |this, input, event: &InputEvent, _window, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = input.read(cx).value();
+                this.update_query(query.as_ref(), cx);
+            }
+        });
         let filtered_items = filter_items(&candidates, "");
+        let selected_index = clamp_selection_for_len(None, filtered_items.len());
 
         Self {
-            command_state,
+            focus_handle: cx.focus_handle(),
+            query_input,
+            scroll_handle: VirtualListScrollHandle::new(),
             all_candidates: candidates,
             filtered_items,
+            selected_index,
+            row_heights: Vec::new(),
+            row_sizes: Rc::new(Vec::new()),
+            row_sizes_key: None,
+            row_sizes_dirty: true,
+            last_mouse_position: None,
             query: String::new(),
             is_loading,
+            _subscriptions: vec![subscription],
         }
     }
 
@@ -474,6 +534,8 @@ impl QuickOpenModal {
         }
         self.all_candidates.extend(new_candidates);
         self.filtered_items = filter_items(&self.all_candidates, &self.query);
+        self.selected_index = clamp_selection_for_len(self.selected_index, self.filtered_items.len());
+        self.row_sizes_dirty = true;
         cx.notify();
     }
 
@@ -487,9 +549,7 @@ impl QuickOpenModal {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.command_state.update(cx, |state, cx| {
-            state.focus(window, cx);
-        });
+        self.query_input.focus_handle(cx).focus(window, cx);
     }
 
     pub fn update_query(&mut self, query: &str, cx: &mut Context<Self>) {
@@ -498,6 +558,9 @@ impl QuickOpenModal {
         }
         self.query = query.to_string();
         self.filtered_items = filter_items(&self.all_candidates, query);
+        self.selected_index = clamp_selection_for_len(None, self.filtered_items.len());
+        self.row_sizes_dirty = true;
+        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
 
@@ -530,8 +593,326 @@ impl QuickOpenModal {
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(QuickOpenEvent::Cancel);
     }
+
+    fn ensure_row_sizes(&mut self, window: &Window) {
+        let rem_size = window.rem_size();
+        let scale_factor = window.scale_factor();
+        let key = (rem_size, scale_factor);
+        if !self.row_sizes_dirty && self.row_sizes_key == Some(key) {
+            return;
+        }
+
+        let row_height = window.pixel_snap(px(rem_size.as_f32() * PALETTE_SINGLE_LINE_ROW_REM));
+        let count = self.filtered_items.len();
+
+        self.row_heights = vec![row_height.as_f32(); count];
+        self.row_sizes = Rc::new(vec![size(px(0.0), row_height); count]);
+        self.row_sizes_key = Some(key);
+        self.row_sizes_dirty = false;
+
+        if let Some(selected) = self.selected_index {
+            self.scroll_handle.scroll_to_item(selected, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn select_by(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(next) = step_selectable_index(self.filtered_items.len(), self.selected_index, step, |_| true) else {
+            return;
+        };
+        self.selected_index = Some(next);
+        // Always scroll even when `next` equals the prior index so a single item scrolled off-screen is revealed.
+        self.scroll_handle.scroll_to_item(next, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn page_by(&mut self, direction: isize, window: &Window, cx: &mut Context<Self>) {
+        let rem_px = window.rem_size().as_f32();
+        let scale_factor = window.scale_factor();
+        let pad = window.pixel_snap(px(rem_px * PALETTE_LIST_PADDING_REM)).as_f32();
+
+        let fallback_heights;
+        let row_heights: &[f32] = if self.row_sizes_dirty || self.row_heights.len() != self.filtered_items.len() {
+            fallback_heights = compute_quick_open_row_heights(self.filtered_items.len(), rem_px, scale_factor);
+            &fallback_heights
+        } else {
+            &self.row_heights
+        };
+
+        let bounds_height = self.scroll_handle.base_handle().bounds().size.height.as_f32();
+        let viewport_height = if bounds_height > 0.0 {
+            (bounds_height - pad * 2.0).max(0.0)
+        } else {
+            (PALETTE_LIST_HEIGHT - pad * 2.0).max(0.0)
+        };
+
+        let Some(next) = page_selectable_index(row_heights, self.selected_index, viewport_height, direction, |_| true) else {
+            return;
+        };
+        self.selected_index = Some(next);
+        self.scroll_handle.scroll_to_item(next, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn on_action_select_up(&mut self, _: &SelectUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.select_by(-1, cx);
+    }
+
+    fn on_action_select_down(&mut self, _: &SelectDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.select_by(1, cx);
+    }
+
+    fn on_action_page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_by(-1, window, cx);
+    }
+
+    fn on_action_page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_by(1, window, cx);
+    }
+
+    fn on_action_confirm(&mut self, _: &Confirm, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row_ix) = self.selected_index {
+            self.confirm_index(row_ix, cx);
+        }
+    }
+
+    fn on_action_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.query_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+            self.update_query("", cx);
+            return;
+        }
+        self.cancel(cx);
+    }
+
+    fn on_row_mouse_move(&mut self, row_ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.last_mouse_position == Some(position) {
+            return;
+        }
+        self.last_mouse_position = Some(position);
+
+        if row_ix < self.filtered_items.len() && self.selected_index != Some(row_ix) {
+            self.selected_index = Some(row_ix);
+            cx.notify();
+        }
+    }
+
+    fn render_row(&self, row_ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.filtered_items.get(row_ix) else {
+            return div().into_any_element();
+        };
+
+        let theme = cx.theme();
+        let is_selected = self.selected_index == Some(row_ix);
+        let row_height = self
+            .row_sizes
+            .get(row_ix)
+            .map(|s| s.height)
+            .unwrap_or_else(|| window.pixel_snap(px(window.rem_size().as_f32() * PALETTE_SINGLE_LINE_ROW_REM)));
+
+        let content = match item {
+            QuickOpenItem::RecentFile {
+                file_name,
+                detail,
+                name_matches,
+                detail_matches,
+                ..
+            } => {
+                let badge_recent = rust_i18n::t!("dialog.quick_open.badge_recent").into_owned();
+                render_file_row(
+                    IconName::Binary,
+                    file_name,
+                    name_matches,
+                    detail,
+                    detail_matches,
+                    &badge_recent,
+                    is_selected,
+                    theme,
+                )
+            }
+            QuickOpenItem::WorkspaceFile {
+                file_name,
+                dir_path,
+                name_matches,
+                path_matches,
+                ..
+            } => {
+                let badge_file = rust_i18n::t!("dialog.quick_open.badge_file").into_owned();
+                render_file_row(IconName::File, file_name, name_matches, dir_path, path_matches, &badge_file, is_selected, theme)
+            }
+            QuickOpenItem::Note {
+                entry,
+                title_matches,
+                filename_matches,
+                ..
+            } => {
+                let badge_note = rust_i18n::t!("dialog.quick_open.badge_note").into_owned();
+                let rel_time = entry.modified.map(format_relative_time).unwrap_or_default();
+                let target_name_opt = entry
+                    .target_file
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string());
+                let display_title = crate::ui::i18n::labels::scratch_entry_title(entry);
+                let filename_label = format!("({})", entry.filename);
+                let shifted_filename_matches: Vec<usize> = filename_matches.iter().filter_map(|&idx| idx.checked_add(1)).collect();
+                let title_color = if is_selected { theme.accent_foreground } else { theme.foreground };
+
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(Icon::new(IconName::FileText).size(px(14.0)).flex_shrink_0().text_color(theme.muted_foreground))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .max_w_full()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(title_color)
+                                            .truncate()
+                                            .child(highlighted_styled_text(&display_title, title_matches, theme.primary)),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(highlighted_styled_text(&filename_label, &shifted_filename_matches, theme.primary)),
+                                    )
+                                    .when_some(target_name_opt.as_ref(), |el, target_name| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .max_w(px(160.0))
+                                                .px_1()
+                                                .py_0p5()
+                                                .rounded_md()
+                                                .bg(theme.secondary)
+                                                .text_xs()
+                                                .text_color(theme.primary)
+                                                .truncate()
+                                                .child(target_name.clone()),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .when(!rel_time.is_empty(), |el| {
+                                el.child(div().whitespace_nowrap().text_xs().text_color(theme.muted_foreground).child(rel_time))
+                            })
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(theme.secondary)
+                                    .text_color(theme.muted_foreground)
+                                    .child(badge_note),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            QuickOpenItem::NewNote { query } => {
+                let badge_new = rust_i18n::t!("dialog.quick_open.badge_new").into_owned();
+                let label = if query.is_empty() {
+                    rust_i18n::t!("dialog.quick_open.create_note").into_owned()
+                } else {
+                    rust_i18n::t!("dialog.quick_open.create_note_named", query = query).into_owned()
+                };
+
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(Icon::new(IconName::Plus).size(px(14.0)).flex_shrink_0().text_color(theme.primary))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.primary)
+                                    .truncate()
+                                    .child(label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(theme.secondary)
+                            .text_color(theme.primary)
+                            .child(badge_new),
+                    )
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .id(("quick-open-row", row_ix))
+            .role(Role::ListBoxOption)
+            .aria_selected(is_selected)
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .h(row_height)
+            .px_2()
+            .rounded(theme.radius)
+            .overflow_hidden()
+            .cursor_default()
+            .when(is_selected, |el| el.bg(theme.accent).text_color(theme.accent_foreground))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                this.on_row_mouse_move(row_ix, event.position, cx);
+            }))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.confirm_index(row_ix, cx);
+            }))
+            .child(content)
+            .into_any_element()
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_file_row(
     icon: IconName,
     file_name: &str,
@@ -539,8 +920,11 @@ fn render_file_row(
     path_detail: &str,
     path_matches: &[usize],
     badge: &str,
+    is_selected: bool,
     theme: &gpui_kit::component::theme::Theme,
 ) -> AnyElement {
+    let name_color = if is_selected { theme.accent_foreground } else { theme.foreground };
+
     h_flex()
         .items_center()
         .justify_between()
@@ -568,7 +952,7 @@ fn render_file_row(
                                 .max_w_full()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.foreground)
+                                .text_color(name_color)
                                 .truncate()
                                 .child(highlighted_styled_text(file_name, name_matches, theme.primary)),
                         )
@@ -601,234 +985,10 @@ fn render_file_row(
 }
 
 impl Render for QuickOpenModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = cx.entity().clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_row_sizes(window);
+
         let theme = cx.theme().clone();
-        let badge_recent = rust_i18n::t!("dialog.quick_open.badge_recent").into_owned();
-        let badge_file = rust_i18n::t!("dialog.quick_open.badge_file").into_owned();
-        let badge_note = rust_i18n::t!("dialog.quick_open.badge_note").into_owned();
-        let badge_new = rust_i18n::t!("dialog.quick_open.badge_new").into_owned();
-
-        let items: Vec<CommandItem> = self
-            .filtered_items
-            .iter()
-            .map(|item| {
-                let theme_clone = theme.clone();
-                match item {
-                    QuickOpenItem::RecentFile {
-                        file_name,
-                        detail,
-                        name_matches,
-                        detail_matches,
-                        ..
-                    } => {
-                        let file_name = file_name.clone();
-                        let detail = detail.clone();
-                        let name_matches = name_matches.clone();
-                        let detail_matches = detail_matches.clone();
-                        let badge_recent = badge_recent.clone();
-                        let accessible_label = if detail.is_empty() {
-                            file_name.clone()
-                        } else {
-                            format!("{detail}/{file_name}")
-                        };
-
-                        CommandItem::new().label(accessible_label).child(move |_window, _cx| {
-                            render_file_row(
-                                IconName::Binary,
-                                &file_name,
-                                &name_matches,
-                                &detail,
-                                &detail_matches,
-                                &badge_recent,
-                                &theme_clone,
-                            )
-                        })
-                    }
-                    QuickOpenItem::WorkspaceFile {
-                        file_name,
-                        relative_path,
-                        dir_path,
-                        name_matches,
-                        path_matches,
-                        ..
-                    } => {
-                        let file_name = file_name.clone();
-                        let relative_path = relative_path.clone();
-                        let dir_path = dir_path.clone();
-                        let name_matches = name_matches.clone();
-                        let path_matches = path_matches.clone();
-                        let badge_file = badge_file.clone();
-
-                        CommandItem::new().label(relative_path).child(move |_window, _cx| {
-                            render_file_row(IconName::File, &file_name, &name_matches, &dir_path, &path_matches, &badge_file, &theme_clone)
-                        })
-                    }
-                    QuickOpenItem::Note {
-                        entry,
-                        title_matches,
-                        filename_matches,
-                        ..
-                    } => {
-                        let entry = entry.clone();
-                        let title_matches = title_matches.clone();
-                        let filename_matches = filename_matches.clone();
-                        let badge_note = badge_note.clone();
-                        let rel_time = entry.modified.map(format_relative_time).unwrap_or_default();
-                        let target_name_opt = entry
-                            .target_file
-                            .as_ref()
-                            .and_then(|p| p.file_name())
-                            .and_then(|n| n.to_str())
-                            .map(|s| s.to_string());
-
-                        let display_title = crate::ui::i18n::labels::scratch_entry_title(&entry);
-                        CommandItem::new().label(display_title.clone()).child(move |_window, _cx| {
-                            let filename_label = format!("({})", entry.filename);
-                            let shifted_filename_matches: Vec<usize> = filename_matches.iter().filter_map(|&idx| idx.checked_add(1)).collect();
-
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .w_full()
-                                .min_w_0()
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .overflow_hidden()
-                                        .child(
-                                            Icon::new(IconName::FileText)
-                                                .size(px(14.0))
-                                                .flex_shrink_0()
-                                                .text_color(theme_clone.muted_foreground),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .items_center()
-                                                .gap_2()
-                                                .overflow_hidden()
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .max_w_full()
-                                                        .text_sm()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme_clone.foreground)
-                                                        .truncate()
-                                                        .child(highlighted_styled_text(&display_title, &title_matches, theme_clone.primary)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .text_xs()
-                                                        .text_color(theme_clone.muted_foreground)
-                                                        .truncate()
-                                                        .child(highlighted_styled_text(&filename_label, &shifted_filename_matches, theme_clone.primary)),
-                                                )
-                                                .when_some(target_name_opt.as_ref(), |el, target_name| {
-                                                    el.child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .max_w(px(160.0))
-                                                            .px_1()
-                                                            .py_0p5()
-                                                            .rounded_md()
-                                                            .bg(theme_clone.secondary)
-                                                            .text_xs()
-                                                            .text_color(theme_clone.primary)
-                                                            .truncate()
-                                                            .child(target_name.clone()),
-                                                    )
-                                                }),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .when(!rel_time.is_empty(), |el| {
-                                            el.child(
-                                                div()
-                                                    .whitespace_nowrap()
-                                                    .text_xs()
-                                                    .text_color(theme_clone.muted_foreground)
-                                                    .child(rel_time.clone()),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_xs()
-                                                .px_1p5()
-                                                .py_0p5()
-                                                .rounded_sm()
-                                                .bg(theme_clone.secondary)
-                                                .text_color(theme_clone.muted_foreground)
-                                                .child(badge_note.clone()),
-                                        ),
-                                )
-                        })
-                    }
-                    QuickOpenItem::NewNote { query } => {
-                        let query = query.clone();
-                        let badge_new = badge_new.clone();
-                        let label = if query.is_empty() {
-                            rust_i18n::t!("dialog.quick_open.create_note").into_owned()
-                        } else {
-                            rust_i18n::t!("dialog.quick_open.create_note_named", query = query).into_owned()
-                        };
-
-                        CommandItem::new().label(label.clone()).child(move |_window, _cx| {
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .w_full()
-                                .min_w_0()
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .overflow_hidden()
-                                        .child(Icon::new(IconName::Plus).size(px(14.0)).flex_shrink_0().text_color(theme_clone.primary))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_sm()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme_clone.primary)
-                                                .truncate()
-                                                .child(label.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .text_xs()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(theme_clone.secondary)
-                                        .text_color(theme_clone.primary)
-                                        .child(badge_new.clone()),
-                                )
-                        })
-                    }
-                }
-            })
-            .collect();
-
         let count = self.filtered_items.len();
         let count_label = if count == 1 {
             rust_i18n::t!("dialog.quick_open.count_one").into_owned()
@@ -836,10 +996,35 @@ impl Render for QuickOpenModal {
             rust_i18n::t!("dialog.quick_open.count_other", count = count).into_owned()
         };
         let is_loading = self.is_loading;
-        let footer_theme = theme.clone();
-        let view_for_query = view.clone();
-        let view_for_confirm = view.clone();
-        let view_for_cancel = view;
+
+        let list_section = if self.filtered_items.is_empty() {
+            div()
+                .w_full()
+                .h(px(PALETTE_LIST_HEIGHT))
+                .child(render_palette_empty_message(&rust_i18n::t!("dialog.quick_open.empty"), &theme))
+                .into_any_element()
+        } else {
+            let list_height = compute_palette_list_height(&self.row_heights, window.rem_size().as_f32(), window.scale_factor());
+            let row_sizes = self.row_sizes.clone();
+            v_flex()
+                .id("quick-open-list-container")
+                .role(Role::ListBox)
+                .relative()
+                .w_full()
+                .h(px(list_height))
+                .overflow_hidden()
+                .child(
+                    v_virtual_list(cx.entity(), "quick-open-list", row_sizes, |this, visible_range, window, cx| {
+                        visible_range.map(|row_ix| this.render_row(row_ix, window, cx)).collect::<Vec<_>>()
+                    })
+                    .p_1()
+                    .with_sizing_behavior(ListSizingBehavior::Auto)
+                    .track_scroll(&self.scroll_handle)
+                    .map(|list| ScrollBounce::new("quick-open-scroll-bounce", &self.scroll_handle, list)),
+                )
+                .child(Scrollbar::vertical(&self.scroll_handle))
+                .into_any_element()
+        };
 
         div()
             .occlude()
@@ -847,48 +1032,56 @@ impl Render for QuickOpenModal {
                 cx.stop_propagation();
             })
             .child(
-                Command::new(&self.command_state)
+                v_flex()
+                    .id("quick-open")
+                    .key_context(CONTEXT)
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::on_action_select_up))
+                    .on_action(cx.listener(Self::on_action_select_down))
+                    .on_action(cx.listener(Self::on_action_page_up))
+                    .on_action(cx.listener(Self::on_action_page_down))
+                    .on_action(cx.listener(Self::on_action_confirm))
+                    .on_action(cx.listener(Self::on_action_cancel))
                     .w(px(PALETTE_WIDTH))
-                    .max_h(px(PALETTE_LIST_HEIGHT))
-                    .searchable(true)
-                    .filterable(false)
-                    .placeholder(rust_i18n::t!("dialog.quick_open.placeholder").into_owned())
-                    .items(items)
-                    .empty(move |_state, _window, cx| render_palette_empty_message(&rust_i18n::t!("dialog.quick_open.empty"), cx.theme()))
-                    .footer(move |_state, _window, _cx| {
+                    .overflow_hidden()
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div().flex_none().px_3().border_b_1().border_color(theme.border).child(
+                            Input::new(&self.query_input)
+                                .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                                .appearance(false)
+                                .p_0(),
+                        ),
+                    )
+                    .child(list_section)
+                    .child(
                         h_flex()
+                            .flex_none()
                             .items_center()
                             .justify_between()
                             .w_full()
+                            .px_3()
+                            .py_1p5()
+                            .border_t_1()
+                            .border_color(theme.border)
                             .text_xs()
-                            .text_color(footer_theme.muted_foreground)
+                            .text_color(theme.muted_foreground)
                             .child(h_flex().items_center().gap_3().child(render_palette_footer_hints()).when(is_loading, |el| {
                                 el.child(
                                     h_flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_color(footer_theme.primary)
+                                        .text_color(theme.primary)
                                         .child(Icon::new(IconName::LoaderCircle).size(px(12.0)))
                                         .child(rust_i18n::t!("dialog.quick_open.scanning").into_owned()),
                                 )
                             }))
-                            .child(count_label.clone())
-                    })
-                    .on_query(move |query, _window, cx| {
-                        view_for_query.update(cx, |this, cx| {
-                            this.update_query(query, cx);
-                        });
-                    })
-                    .on_confirm(move |index_path, _window, cx| {
-                        view_for_confirm.update(cx, |this, cx| {
-                            this.confirm_index(index_path.row, cx);
-                        });
-                    })
-                    .on_cancel(move |_window, cx| {
-                        view_for_cancel.update(cx, |this, cx| {
-                            this.cancel(cx);
-                        });
-                    }),
+                            .child(count_label),
+                    ),
             )
     }
 }
@@ -1362,5 +1555,113 @@ pub(crate) mod tests {
             "/other/dir"
         );
         assert_eq!(recent_file_detail(&outside, &outside, None, None).replace('\\', "/"), "/other/dir");
+    }
+
+    #[test]
+    fn test_quick_open_row_heights_and_container_height_snapping() {
+        use super::compute_quick_open_row_heights;
+        use crate::ui::dialogs::common::{PALETTE_LIST_HEIGHT, PALETTE_LIST_PADDING_REM, compute_palette_list_height, snap_to_device_pixel};
+
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let heights = compute_quick_open_row_heights(3, 16.0, scale);
+            assert_eq!(heights.len(), 3);
+            let expected_row = snap_to_device_pixel(36.0, scale);
+            assert!(heights.iter().all(|&h| h == expected_row));
+
+            let expected_pad = snap_to_device_pixel(16.0 * PALETTE_LIST_PADDING_REM, scale);
+            let container_h = compute_palette_list_height(&heights, 16.0, scale);
+            assert!((container_h - (expected_row * 3.0 + expected_pad * 2.0)).abs() < 1e-4);
+        }
+
+        // Large lists cap at PALETTE_LIST_HEIGHT
+        let many_heights = compute_quick_open_row_heights(60, 16.0, 1.0);
+        assert_eq!(compute_palette_list_height(&many_heights, 16.0, 1.0), PALETTE_LIST_HEIGHT);
+    }
+
+    #[test]
+    fn test_clamp_selection_for_len() {
+        use super::clamp_selection_for_len;
+
+        assert_eq!(clamp_selection_for_len(None, 0), None);
+        assert_eq!(clamp_selection_for_len(Some(0), 0), None);
+        assert_eq!(clamp_selection_for_len(Some(5), 0), None);
+
+        assert_eq!(clamp_selection_for_len(None, 10), Some(0));
+        // Preserves in-bounds selection when async candidates append
+        assert_eq!(clamp_selection_for_len(Some(4), 10), Some(4));
+        assert_eq!(clamp_selection_for_len(Some(4), 25), Some(4));
+        // Clamps out-of-bounds selection when filtered list shrinks
+        assert_eq!(clamp_selection_for_len(Some(9), 3), Some(2));
+    }
+
+    #[test]
+    fn test_quick_open_navigation_visibility_and_zero_drift() {
+        use super::{clamp_selection_for_len, compute_quick_open_row_heights};
+        use crate::ui::dialogs::common::{
+            PALETTE_LIST_HEIGHT, PALETTE_LIST_PADDING_REM, nearest_scroll_offset, page_selectable_index, snap_to_device_pixel, step_selectable_index,
+        };
+
+        let assert_visible = |row_heights: &[f32], target: usize, scroll_y: f32, viewport_height: f32, ctx: &str| {
+            let top: f32 = row_heights[..target].iter().sum();
+            let bottom = top + row_heights[target];
+            let screen_top = top + scroll_y;
+            let screen_bottom = bottom + scroll_y;
+            assert!(
+                screen_top >= -1e-3 && screen_bottom <= viewport_height + 1e-3,
+                "{ctx}: row {target} [{screen_top}, {screen_bottom}] out of viewport [0, {viewport_height}] (scroll_y={scroll_y})"
+            );
+        };
+
+        let rem_size = 16.0;
+        let scale = 1.0;
+        let pad = snap_to_device_pixel(rem_size * PALETTE_LIST_PADDING_REM, scale);
+        let viewport_height = PALETTE_LIST_HEIGHT - pad * 2.0;
+
+        let count = 60;
+        let row_heights = compute_quick_open_row_heights(count, rem_size, scale);
+        let mut selected = clamp_selection_for_len(None, count).expect("initial selection");
+        let mut scroll_y = nearest_scroll_offset(&row_heights, selected, 0.0, viewport_height);
+        assert_visible(&row_heights, selected, scroll_y, viewport_height, "initial");
+
+        // Walk UP through all 60 items (starting with wrap from 0 -> 59)
+        for step in 0..=count {
+            selected = step_selectable_index(count, Some(selected), -1, |_| true).expect("step up");
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            let ctx = format!("up#{step}");
+            assert_visible(&row_heights, selected, scroll_y, viewport_height, &ctx);
+
+            // Simulate repeated idle redraws (e.g. 500ms caret blink): zero drift
+            let idle_scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_eq!(idle_scroll_y, scroll_y, "{ctx}: scroll offset drifted on idle redraw");
+        }
+
+        // Walk DOWN through all 60 items
+        for step in 0..=count {
+            selected = step_selectable_index(count, Some(selected), 1, |_| true).expect("step down");
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_visible(&row_heights, selected, scroll_y, viewport_height, &format!("down#{step}"));
+        }
+
+        // PageDown to bottom then PageUp to top
+        for _ in 0..20 {
+            selected = page_selectable_index(&row_heights, Some(selected), viewport_height, 1, |_| true).expect("page down");
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_visible(&row_heights, selected, scroll_y, viewport_height, "page_down");
+        }
+        assert_eq!(selected, count - 1);
+
+        for _ in 0..20 {
+            selected = page_selectable_index(&row_heights, Some(selected), viewport_height, -1, |_| true).expect("page up");
+            scroll_y = nearest_scroll_offset(&row_heights, selected, scroll_y, viewport_height);
+            assert_visible(&row_heights, selected, scroll_y, viewport_height, "page_up");
+        }
+        assert_eq!(selected, 0);
+
+        // Wheel away while a single item is selected, then press Up to recover it into view
+        let single_heights = compute_quick_open_row_heights(1, rem_size, scale);
+        let recovered = step_selectable_index(1, Some(0), -1, |_| true).expect("single item");
+        assert_eq!(recovered, 0);
+        let recovered_scroll = nearest_scroll_offset(&single_heights, recovered, -100.0, viewport_height);
+        assert_visible(&single_heights, recovered, recovered_scroll, viewport_height, "single_recovery");
     }
 }
