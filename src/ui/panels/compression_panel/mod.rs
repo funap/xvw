@@ -20,6 +20,7 @@ use crate::ui::i18n::labels::{compression_algorithm_description, compression_alg
 use crate::ui::icon::IconName;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{ColumnSort, DataTable, TableEvent, TableState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -111,6 +112,7 @@ pub struct CompressionPanel {
     decompress_generation: usize,
     scan_signature: Option<ScanSignature>,
     cached_states: CompressionStateCache,
+    orientation: crate::core::panel_layout::PanelOrientation,
     _table_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
@@ -198,6 +200,7 @@ impl CompressionPanel {
             decompress_generation: 0,
             scan_signature: None,
             cached_states: CompressionStateCache::new(MAX_CACHED_STATES),
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _table_subscription: Some(table_subscription),
             _editor_subscription: None,
             _hex_case_subscription: hex_case_subscription,
@@ -206,6 +209,13 @@ impl CompressionPanel {
 
         this.set_editor(editor, cx);
         this
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
+        }
     }
 
     /// Selects the active compression algorithm before scanning, preserving per-(editor, algorithm) cached results.
@@ -775,21 +785,14 @@ impl Render for CompressionPanel {
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.reset_results(cx);
             }));
-        let header = crate::ui::panels::panel_header_for(
-            crate::core::panel_layout::PanelId::Compression,
-            t!("panel.compression.header").into_owned(),
-            is_focused,
-            &theme,
-            badge,
-            Some(actions.into_any_element()),
-        );
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
 
         let scan_button = if self.is_scanning {
             Button::new("cancel-compression-scan")
                 .label(t!("panel.common.cancel_scan").into_owned())
                 .danger()
                 .with_size(Size::Small)
-                .w_full()
+                .when(!is_horizontal, |b| b.w_full())
                 .tooltip(t!("panel.compression.cancel_scan_tooltip", algo = self.algorithm.tag()).into_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_scan(cx);
@@ -800,7 +803,7 @@ impl Render for CompressionPanel {
                 .icon(IconName::Search)
                 .primary()
                 .with_size(Size::Small)
-                .w_full()
+                .when(!is_horizontal, |b| b.w_full())
                 .tooltip(t!("panel.compression.search_tooltip", algo = self.algorithm.tag()).into_owned())
                 .disabled(!has_editor || self.is_decompressing)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -808,13 +811,46 @@ impl Render for CompressionPanel {
                 }))
         };
 
-        let scan_controls = v_flex()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(self.render_algorithm_selector(&theme, controls_disabled, cx))
-            .child(div().w_full().min_w_0().child(scan_button));
+        let algo_selector = self.render_algorithm_selector(&theme, controls_disabled, cx);
+        let (header_opt, scan_controls): (Option<AnyElement>, AnyElement) = if is_horizontal {
+            let bar = h_flex()
+                .id("compression-horizontal-toolbar")
+                .w_full()
+                .px_2()
+                .py_1p5()
+                .gap_1p5()
+                .items_center()
+                .flex_shrink_0()
+                .bg(theme.sidebar)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().flex_shrink_0().child(algo_selector))
+                .child(div().flex_shrink_0().child(scan_button))
+                .child(div().flex_1())
+                .when_some(badge, |el, b| el.child(div().flex_shrink_0().child(b)))
+                .child(div().flex_shrink_0().child(actions))
+                .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Compression, cx))
+                .into_any_element();
+            (None, bar)
+        } else {
+            let header = crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Compression,
+                t!("panel.compression.header").into_owned(),
+                is_focused,
+                &theme,
+                badge,
+                Some(actions.into_any_element()),
+            );
+            let controls = v_flex()
+                .p_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(algo_selector)
+                .child(div().w_full().min_w_0().child(scan_button))
+                .into_any_element();
+            (Some(header), controls)
+        };
 
         let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
             let settings_btn = crate::ui::panels::panel_banner_settings_button(
@@ -916,7 +952,7 @@ impl Render for CompressionPanel {
             .on_action(cx.listener(Self::copy_preview))
             .on_action(cx.listener(Self::decompress_entry))
             .on_action(cx.listener(Self::clear_results))
-            .child(header)
+            .children(header_opt)
             .child(scan_controls)
             .children(truncation_notice)
             .child(body)

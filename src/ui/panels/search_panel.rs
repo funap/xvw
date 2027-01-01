@@ -8,7 +8,7 @@ use crate::settings::language::Language;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState};
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, StyledExt, WindowExt as _, h_flex, v_flex};
@@ -255,6 +255,7 @@ pub struct SearchPanel {
     search_content_state: Option<(usize, usize)>,
     is_panel_active: bool,
     needs_editor_sync: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     _table_subscription: Option<Subscription>,
     _input_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
@@ -359,6 +360,7 @@ impl SearchPanel {
             search_content_state: None,
             is_panel_active: true,
             needs_editor_sync: false,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _table_subscription: Some(table_subscription),
             _input_subscription: Some(input_sub),
             _editor_subscription: None,
@@ -369,6 +371,13 @@ impl SearchPanel {
 
         this.set_editor(editor, cx);
         this
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
+        }
     }
 
     fn current_content_state(&self, cx: &App) -> Option<(usize, usize)> {
@@ -845,15 +854,6 @@ impl Render for SearchPanel {
                 this.clear_results(cx);
             }));
 
-        let header = crate::ui::panels::panel_header_for(
-            crate::core::panel_layout::PanelId::Search,
-            t!("panel.search.header").into_owned(),
-            is_focused,
-            theme,
-            badge,
-            Some(actions.into_any_element()),
-        );
-
         let action_button = if self.is_searching {
             Button::new("cancel_scan_btn")
                 .label(t!("common.cancel").into_owned())
@@ -874,96 +874,123 @@ impl Render for SearchPanel {
                 }))
         };
 
-        // Search controls: Mode toggle + Text options + Search Input + Scan/Cancel Button
-        let search_controls = v_flex()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+
+        let mode_toggles = h_flex()
+            .gap_1()
+            .items_center()
+            .when(!is_horizontal, |el| el.flex_wrap())
+            .flex_shrink_0()
             .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .flex_wrap()
-                    .child(
-                        if self.mode == SearchMode::Hex {
-                            Button::new("mode_hex")
-                                .label(t!("panel.search.mode_hex").into_owned())
-                                .primary()
-                                .with_size(Size::XSmall)
-                        } else {
-                            Button::new("mode_hex")
-                                .label(t!("panel.search.mode_hex").into_owned())
-                                .ghost()
-                                .with_size(Size::XSmall)
-                        }
-                        .tooltip(t!("panel.search.mode_hex_tooltip").into_owned())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.set_mode(SearchMode::Hex, window, cx);
-                        })),
-                    )
-                    .child(
-                        if self.mode == SearchMode::Text {
-                            Button::new("mode_text")
-                                .label(t!("panel.search.mode_text").into_owned())
-                                .primary()
-                                .with_size(Size::XSmall)
-                        } else {
-                            Button::new("mode_text")
-                                .label(t!("panel.search.mode_text").into_owned())
-                                .ghost()
-                                .with_size(Size::XSmall)
-                        }
-                        .tooltip(t!("panel.search.mode_text_tooltip").into_owned())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.set_mode(SearchMode::Text, window, cx);
-                        })),
-                    )
-                    .when(self.mode == SearchMode::Text, |el| {
-                        let match_case = !self.flags.case_insensitive;
-                        let regex_enabled = self.flags.regex;
-                        el.child(div().w(px(6.0)))
-                            .child(
-                                if match_case {
-                                    Button::new("panel_match_case").label("Aa").primary().with_size(Size::XSmall)
-                                } else {
-                                    Button::new("panel_match_case").label("Aa").ghost().with_size(Size::XSmall)
-                                }
-                                .tooltip(if match_case {
-                                    t!("panel.search.match_case_on").into_owned()
-                                } else {
-                                    t!("panel.search.match_case_off").into_owned()
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_case_insensitive(cx);
-                                })),
-                            )
-                            .child(
-                                if regex_enabled {
-                                    Button::new("panel_regex").label(".*").primary().with_size(Size::XSmall)
-                                } else {
-                                    Button::new("panel_regex").label(".*").ghost().with_size(Size::XSmall)
-                                }
-                                .tooltip(t!("panel.search.regex_tooltip").into_owned())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_regex(cx);
-                                })),
-                            )
-                    }),
+                if self.mode == SearchMode::Hex {
+                    Button::new("mode_hex")
+                        .label(t!("panel.search.mode_hex").into_owned())
+                        .primary()
+                        .with_size(Size::XSmall)
+                } else {
+                    Button::new("mode_hex")
+                        .label(t!("panel.search.mode_hex").into_owned())
+                        .ghost()
+                        .with_size(Size::XSmall)
+                }
+                .tooltip(t!("panel.search.mode_hex_tooltip").into_owned())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_mode(SearchMode::Hex, window, cx);
+                })),
             )
             .child(
-                h_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .items_center()
+                if self.mode == SearchMode::Text {
+                    Button::new("mode_text")
+                        .label(t!("panel.search.mode_text").into_owned())
+                        .primary()
+                        .with_size(Size::XSmall)
+                } else {
+                    Button::new("mode_text")
+                        .label(t!("panel.search.mode_text").into_owned())
+                        .ghost()
+                        .with_size(Size::XSmall)
+                }
+                .tooltip(t!("panel.search.mode_text_tooltip").into_owned())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_mode(SearchMode::Text, window, cx);
+                })),
+            )
+            .when(self.mode == SearchMode::Text, |el| {
+                let match_case = !self.flags.case_insensitive;
+                let regex_enabled = self.flags.regex;
+                el.child(div().w(px(4.0)))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.input).prefix(IconName::Search).cleanable(true).with_size(Size::Small)),
+                        if match_case {
+                            Button::new("panel_match_case").label("Aa").primary().with_size(Size::XSmall)
+                        } else {
+                            Button::new("panel_match_case").label("Aa").ghost().with_size(Size::XSmall)
+                        }
+                        .tooltip(if match_case {
+                            t!("panel.search.match_case_on").into_owned()
+                        } else {
+                            t!("panel.search.match_case_off").into_owned()
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_case_insensitive(cx);
+                        })),
                     )
-                    .child(action_button),
+                    .child(
+                        if regex_enabled {
+                            Button::new("panel_regex").label(".*").primary().with_size(Size::XSmall)
+                        } else {
+                            Button::new("panel_regex").label(".*").ghost().with_size(Size::XSmall)
+                        }
+                        .tooltip(t!("panel.search.regex_tooltip").into_owned())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_regex(cx);
+                        })),
+                    )
+            });
+
+        let search_input = div()
+            .flex_1()
+            .min_w_0()
+            .child(Input::new(&self.input).prefix(IconName::Search).cleanable(true).with_size(Size::Small));
+
+        let (header_opt, search_controls): (Option<AnyElement>, AnyElement) = if is_horizontal {
+            let bar = h_flex()
+                .id("search-horizontal-toolbar")
+                .w_full()
+                .px_2()
+                .py_1p5()
+                .gap_1p5()
+                .items_center()
+                .flex_shrink_0()
+                .bg(theme.sidebar)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(mode_toggles)
+                .child(search_input)
+                .child(div().flex_shrink_0().child(action_button))
+                .when_some(badge, |el, b| el.child(div().flex_shrink_0().child(b)))
+                .child(div().flex_shrink_0().child(actions))
+                .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Search, cx))
+                .into_any_element();
+            (None, bar)
+        } else {
+            let header = crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Search,
+                t!("panel.search.header").into_owned(),
+                is_focused,
+                theme,
+                badge,
+                Some(actions.into_any_element()),
             );
+            let controls = v_flex()
+                .p_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(mode_toggles)
+                .child(h_flex().w_full().gap_1p5().items_center().child(search_input).child(action_button))
+                .into_any_element();
+            (Some(header), controls)
+        };
 
         let is_stale = !self.is_searching && self.is_results_stale(cx);
         let stale_notice = is_stale.then(|| {
@@ -1107,7 +1134,7 @@ impl Render for SearchPanel {
             .on_action(cx.listener(Self::copy_address))
             .on_action(cx.listener(Self::copy_value))
             .on_action(cx.listener(Self::copy_text))
-            .child(header)
+            .children(header_opt)
             .child(search_controls)
             .child(body)
     }

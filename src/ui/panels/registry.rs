@@ -174,6 +174,13 @@ impl PanelRegistry {
     pub fn sync_active_states(&self, layout: &PanelLayoutSettings, cx: &mut App) {
         self.search_panel.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Search), cx);
+            panel.set_orientation(layout.dock_of(PanelId::Search).orientation(), cx);
+        });
+        self.strings_panel.update(cx, |panel, cx| {
+            panel.set_orientation(layout.dock_of(PanelId::Strings).orientation(), cx);
+        });
+        self.compression_panel.update(cx, |panel, cx| {
+            panel.set_orientation(layout.dock_of(PanelId::Compression).orientation(), cx);
         });
         self.struct_tree.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Structure), cx);

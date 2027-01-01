@@ -8,7 +8,7 @@ use crate::settings::language::Language;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputState, NumberInput};
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::theme::Theme;
@@ -389,6 +389,7 @@ pub struct StringsPanel {
     scan_signature: Option<ScanSignature>,
     scan_min_length: Option<usize>,
     cached_states: HashMap<EntityId, CachedStringsState>,
+    orientation: crate::core::panel_layout::PanelOrientation,
     _table_subscription: Option<Subscription>,
     _input_subscription: Option<Subscription>,
     _filter_subscription: Option<Subscription>,
@@ -504,6 +505,7 @@ impl StringsPanel {
             scan_signature: None,
             scan_min_length: None,
             cached_states: HashMap::new(),
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             sort_column: None,
             _table_subscription: Some(table_subscription),
             _input_subscription: Some(input_subscription),
@@ -515,6 +517,13 @@ impl StringsPanel {
 
         this.set_editor(editor, cx);
         this
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
+        }
     }
 
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
@@ -940,21 +949,14 @@ impl Render for StringsPanel {
                 this.sync_selection_to_filter(cx);
                 cx.notify();
             }));
-        let header = crate::ui::panels::panel_header_for(
-            crate::core::panel_layout::PanelId::Strings,
-            t!("panel.strings.header").into_owned(),
-            is_focused,
-            theme,
-            badge,
-            Some(actions.into_any_element()),
-        );
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
 
         let scan_button = if self.is_scanning {
             Button::new("cancel-strings-scan")
                 .label(t!("panel.common.cancel_scan").into_owned())
                 .danger()
                 .with_size(Size::Small)
-                .w_full()
+                .when(!is_horizontal, |b| b.w_full())
                 .tooltip(t!("panel.strings.cancel_tooltip").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.invalidate_scan();
@@ -967,7 +969,7 @@ impl Render for StringsPanel {
                 .icon(IconName::Search)
                 .primary()
                 .with_size(Size::Small)
-                .w_full()
+                .when(!is_horizontal, |b| b.w_full())
                 .disabled(!has_editor || !minimum_length_is_valid)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.trigger_scan(cx);
@@ -975,11 +977,10 @@ impl Render for StringsPanel {
         };
 
         let min_chars_row = h_flex()
-            .w_full()
-            .flex_wrap()
-            .justify_between()
+            .when(!is_horizontal, |el| el.w_full().flex_wrap().justify_between())
+            .flex_shrink_0()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .child(
                 div()
                     .text_xs()
@@ -989,20 +990,69 @@ impl Render for StringsPanel {
                     .child(t!("panel.strings.min_chars").into_owned()),
             )
             .child(
-                div().w_24().child(
+                div().w(px(72.0)).child(
                     NumberInput::new(&self.min_length_input)
                         .with_size(Size::Small)
                         .disabled(!has_editor || self.is_scanning),
                 ),
             );
 
-        let scan_controls = v_flex()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(min_chars_row)
-            .child(div().w_full().min_w_0().child(scan_button));
+        let has_filter = self.has_scanned && !self.is_scanning && !self.results.is_empty();
+        let filter_input = Input::new(&self.filter_input).prefix(IconName::Search).cleanable(true).with_size(Size::Small);
+
+        let (header_opt, scan_controls, filter_controls): (Option<AnyElement>, AnyElement, Option<AnyElement>) = if is_horizontal {
+            let bar = h_flex()
+                .id("strings-horizontal-toolbar")
+                .w_full()
+                .px_2()
+                .py_1p5()
+                .gap_1p5()
+                .items_center()
+                .flex_shrink_0()
+                .bg(theme.sidebar)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(min_chars_row)
+                .child(div().flex_shrink_0().child(scan_button))
+                .when(has_filter, |el| {
+                    el.child(div().w_px().h_4().mx_0p5().flex_shrink_0().bg(theme.border))
+                        .child(div().flex_1().min_w_0().child(filter_input))
+                })
+                .when(!has_filter, |el| el.child(div().flex_1()))
+                .when_some(badge, |el, b| el.child(div().flex_shrink_0().child(b)))
+                .child(div().flex_shrink_0().child(actions))
+                .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Strings, cx))
+                .into_any_element();
+            (None, bar, None)
+        } else {
+            let header = crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Strings,
+                t!("panel.strings.header").into_owned(),
+                is_focused,
+                theme,
+                badge,
+                Some(actions.into_any_element()),
+            );
+            let controls = v_flex()
+                .p_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(min_chars_row)
+                .child(div().w_full().min_w_0().child(scan_button))
+                .into_any_element();
+            let filter = has_filter.then(|| {
+                h_flex()
+                    .w_full()
+                    .p_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().min_w_0().child(filter_input))
+                    .into_any_element()
+            });
+            (Some(header), controls, filter)
+        };
 
         let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
             let settings_btn = crate::ui::panels::panel_banner_settings_button(
@@ -1019,15 +1069,6 @@ impl Render for StringsPanel {
                 t!("panel.strings.truncated_notice", max = self.scan_max_results).into_owned(),
                 theme,
                 Some(settings_btn),
-            )
-        });
-
-        let filter_controls = (self.has_scanned && !self.is_scanning && !self.results.is_empty()).then(|| {
-            h_flex().w_full().p_2().items_center().border_b_1().border_color(theme.border).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.filter_input).prefix(IconName::Search).cleanable(true).with_size(Size::Small)),
             )
         });
 
@@ -1133,7 +1174,7 @@ impl Render for StringsPanel {
             .on_action(cx.listener(Self::copy_address))
             .on_action(cx.listener(Self::copy_value))
             .on_action(cx.listener(Self::clear_results))
-            .child(header)
+            .children(header_opt)
             .child(scan_controls)
             .children(truncation_notice)
             .children(filter_controls)

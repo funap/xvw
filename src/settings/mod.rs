@@ -9,11 +9,7 @@ use crate::core::encoding::Encoding;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOrder, DisplayRadix, HexCase};
 use crate::core::recent_history::{FileHistory, RecentFileEntry};
-#[allow(unused_imports)]
-pub use crate::core::panel_layout::{
-    DEFAULT_BOTTOM_DOCK_HEIGHT, DEFAULT_LEFT_DOCK_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, DockArea, DockState, MAX_BOTTOM_DOCK_HEIGHT, MAX_LEFT_DOCK_WIDTH,
-    MAX_RIGHT_DOCK_WIDTH, MIN_BOTTOM_DOCK_HEIGHT, MIN_LEFT_DOCK_WIDTH, MIN_RIGHT_DOCK_WIDTH, PanelId, PanelLayoutSettings, PanelOrientation,
-};
+pub use crate::core::panel_layout::PanelLayoutSettings;
 pub use crate::core::scratch::ScratchpadMode;
 use crate::core::structure::DefinitionHistory;
 pub use crate::core::structure::{DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS, DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD, MAX_STRUCTURE_YAML_SHA_THRESHOLD};
@@ -873,6 +869,7 @@ mod tests {
                 last_open_file: Some(PathBuf::from("/tmp/saved_scratch.md")),
             },
             panel_layout: {
+                use crate::core::panel_layout::{DockArea, PanelId};
                 let mut layout = PanelLayoutSettings::default();
                 layout.move_panel(PanelId::Search, DockArea::Bottom, None);
                 layout.move_panel(PanelId::Inspector, DockArea::Right, Some(0));
