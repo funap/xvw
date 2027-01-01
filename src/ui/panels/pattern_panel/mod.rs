@@ -1104,9 +1104,11 @@ impl Render for PatternPanel {
             ))
         };
 
-        let new_rule_form = self.form_draft.as_ref().filter(|d| d.editing_rule_id.is_none()).map(|draft| {
-            self.render_editor_form(draft, &collection.groups, cx).into_any_element()
-        });
+        let new_rule_form = self
+            .form_draft
+            .as_ref()
+            .filter(|d| d.editing_rule_id.is_none())
+            .map(|draft| self.render_editor_form(draft, &collection.groups, cx).into_any_element());
 
         let mut list_content = v_flex().w_full().min_w_0();
 
@@ -1403,7 +1405,13 @@ impl Render for PatternPanel {
                 .items_center()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().flex_1().max_w(px(320.0)).min_w(px(140.0)).child(Input::new(&self.filter_input).xsmall().cleanable(true)))
+                .child(
+                    div()
+                        .flex_1()
+                        .max_w(px(320.0))
+                        .min_w(px(140.0))
+                        .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
+                )
                 .child(div().flex_1())
                 .when_some(bar_switch_opt, |el, sw| el.child(sw))
                 .when_some(bar_badge_opt, |el, b| el.child(div().flex_shrink_0().child(b)));
@@ -1442,11 +1450,7 @@ impl Render for PatternPanel {
                 list_scroll.into_any_element()
             };
 
-            let rail = crate::ui::panels::panel_action_rail(
-                crate::core::panel_layout::PanelId::Patterns,
-                &theme,
-                rail_actions_opt.unwrap_or_default(),
-            );
+            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Patterns, &theme, rail_actions_opt.unwrap_or_default());
 
             root.child(
                 h_flex()

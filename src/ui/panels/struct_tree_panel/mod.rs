@@ -2162,39 +2162,40 @@ impl Render for StructTreePanel {
             );
 
         if is_horizontal {
-            let compact_pills = h_flex()
-                .p_0p5()
-                .rounded_md()
-                .bg(theme.muted)
-                .items_center()
-                .flex_shrink_0()
-                .gap_0p5()
-                .children(StructureMode::ALL.into_iter().map(|mode| {
-                    let is_active = self.mode == mode;
-                    let pill_id = match mode {
-                        StructureMode::Kaitai => "seg_struct_mode_kaitai",
-                        StructureMode::Protobuf => "seg_struct_mode_protobuf",
-                    };
-                    let tooltip_text = mode.description();
-                    div()
-                        .id(pill_id)
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .text_xs()
-                        .whitespace_nowrap()
-                        .cursor_pointer()
-                        .when(is_active, |el| el.bg(theme.background).text_color(theme.foreground).font_semibold().shadow_xs())
-                        .when(!is_active, |el| el.text_color(theme.muted_foreground).hover(|h| h.text_color(theme.foreground)))
-                        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
-                        .child(mode.label())
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_mode(mode, cx);
-                            }),
-                        )
-                }));
+            let compact_pills =
+                h_flex()
+                    .p_0p5()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap_0p5()
+                    .children(StructureMode::ALL.into_iter().map(|mode| {
+                        let is_active = self.mode == mode;
+                        let pill_id = match mode {
+                            StructureMode::Kaitai => "seg_struct_mode_kaitai",
+                            StructureMode::Protobuf => "seg_struct_mode_protobuf",
+                        };
+                        let tooltip_text = mode.description();
+                        div()
+                            .id(pill_id)
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .when(is_active, |el| el.bg(theme.background).text_color(theme.foreground).font_semibold().shadow_xs())
+                            .when(!is_active, |el| el.text_color(theme.muted_foreground).hover(|h| h.text_color(theme.foreground)))
+                            .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+                            .child(mode.label())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_mode(mode, cx);
+                                }),
+                            )
+                    }));
 
             let mut top_bar = h_flex()
                 .w_full()
@@ -2367,14 +2368,16 @@ impl Render for StructTreePanel {
                                     let mut menu = menu.action_context(context_focus.clone());
                                     for (fqdn, label) in &top_level_items {
                                         let is_active = active_root.as_deref() == Some(fqdn.as_str());
-                                        menu = menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
+                                        menu =
+                                            menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
                                     }
                                     if !top_level_items.is_empty() && !nested_items.is_empty() {
                                         menu = menu.separator();
                                     }
                                     for (fqdn, label) in &nested_items {
                                         let is_active = active_root.as_deref() == Some(fqdn.as_str());
-                                        menu = menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
+                                        menu =
+                                            menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
                                     }
                                     menu
                                 }),
@@ -2565,7 +2568,12 @@ impl Render for StructTreePanel {
                                         .w_full()
                                         .overflow_hidden()
                                         .bg(theme.secondary)
-                                        .child(div().h_full().w(relative(progress)).bg(if is_finalizing { theme.warning } else { theme.progress_bar })),
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(progress))
+                                                .bg(if is_finalizing { theme.warning } else { theme.progress_bar }),
+                                        ),
                                 )
                                 .child(
                                     h_flex()
@@ -2711,7 +2719,12 @@ impl Render for StructTreePanel {
                             .w_full()
                             .overflow_hidden()
                             .bg(theme.secondary)
-                            .child(div().h_full().w(relative(progress)).bg(if is_finalizing { theme.warning } else { theme.progress_bar })),
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(progress))
+                                    .bg(if is_finalizing { theme.warning } else { theme.progress_bar }),
+                            ),
                     )
                     .child(
                         h_flex()

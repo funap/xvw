@@ -1357,15 +1357,21 @@ impl YaraPanel {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        div().text_xs().font_semibold().flex_shrink_0().text_color(theme.foreground).whitespace_nowrap().child(
-                            t!(
-                                "panel.yara.results_summary",
-                                rules = result.rules.len(),
-                                matches = total_matches,
-                                elapsed = format_elapsed(result.elapsed_ms)
-                            )
-                            .into_owned(),
-                        ),
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .flex_shrink_0()
+                            .text_color(theme.foreground)
+                            .whitespace_nowrap()
+                            .child(
+                                t!(
+                                    "panel.yara.results_summary",
+                                    rules = result.rules.len(),
+                                    matches = total_matches,
+                                    elapsed = format_elapsed(result.elapsed_ms)
+                                )
+                                .into_owned(),
+                            ),
                     )
                     .child(div().flex_1().min_w(px(120.0)).max_w(px(280.0)).child(result_filter))
                     .child(div().flex_shrink_0().child(sort_btn)),
@@ -1919,7 +1925,15 @@ impl Render for YaraPanel {
                     .min_w_0()
                     .min_h_0()
                     .child(left_col)
-                    .child(v_flex().flex_1().min_w_0().h_full().min_h_0().overflow_hidden().child(self.render_results_section(cx)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.render_results_section(cx)),
+                    )
                     .child(rail),
             )
         } else {

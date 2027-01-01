@@ -847,7 +847,12 @@ impl Render for BookmarkPanel {
                         .bg(theme.secondary.opacity(0.65))
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(div().w(px(200.0)).min_w(px(120.0)).child(Input::new(&self.filter_input).xsmall().cleanable(true)))
+                        .child(
+                            div()
+                                .w(px(200.0))
+                                .min_w(px(120.0))
+                                .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
+                        )
                         .child(chips_row)
                         .child(filter_actions)
                         .when_some(badge_for_bar, |el, b| el.child(div().flex_shrink_0().child(b)))
@@ -917,12 +922,16 @@ impl Render for BookmarkPanel {
                 for pair in visible_bookmarks.chunks(2) {
                     let mut row = h_flex().w_full().items_start().gap_1p5();
                     for &(item, is_hidden) in pair {
-                        row = row.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.render_bookmark_item(item, &theme, &address_map, hex_case, is_hidden, is_focused, window, cx)),
-                        );
+                        row = row.child(div().flex_1().min_w_0().child(self.render_bookmark_item(
+                            item,
+                            &theme,
+                            &address_map,
+                            hex_case,
+                            is_hidden,
+                            is_focused,
+                            window,
+                            cx,
+                        )));
                     }
                     if pair.len() == 1 {
                         row = row.child(div().flex_1().min_w_0());
@@ -953,25 +962,13 @@ impl Render for BookmarkPanel {
             .on_action(cx.listener(Self::dismiss));
 
         if is_horizontal {
-            let rail = crate::ui::panels::panel_action_rail(
-                crate::core::panel_layout::PanelId::Bookmarks,
-                &theme,
-                rail_actions_opt.unwrap_or_default(),
-            );
+            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Bookmarks, &theme, rail_actions_opt.unwrap_or_default());
             root.child(
                 h_flex()
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .children(filter_toolbar)
-                            .child(body),
-                    )
+                    .child(v_flex().flex_1().min_w_0().min_h_0().overflow_hidden().children(filter_toolbar).child(body))
                     .child(rail),
             )
         } else {

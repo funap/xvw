@@ -543,7 +543,12 @@ impl Render for ScratchpadView {
         let switcher_tooltip = if let Some(ref tt) = target_file_tooltip {
             tt.clone()
         } else if is_horizontal_docked {
-            format!("{} ({}) — {}", title_str, filename_str, t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut))
+            format!(
+                "{} ({}) — {}",
+                title_str,
+                filename_str,
+                t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut)
+            )
         } else {
             t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut).into_owned()
         };
