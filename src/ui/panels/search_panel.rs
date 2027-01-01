@@ -957,7 +957,7 @@ impl Render for SearchPanel {
                 .id("search-horizontal-toolbar")
                 .w_full()
                 .px_2()
-                .py_1p5()
+                .py_1()
                 .gap_1p5()
                 .items_center()
                 .flex_shrink_0()
@@ -1044,7 +1044,8 @@ impl Render for SearchPanel {
         });
 
         let body = if !has_editor {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::Search,
                 t!("panel.common.no_active_file").into_owned(),
                 Some(t!("panel.search.no_active_file_desc").into_owned()),
@@ -1060,7 +1061,8 @@ impl Render for SearchPanel {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_search(cx);
                 }));
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::LoaderCircle,
                 t!("panel.search.searching_title").into_owned(),
                 Some(t!("panel.search.searching_desc").into_owned()),
@@ -1069,7 +1071,8 @@ impl Render for SearchPanel {
             )
             .into_any_element()
         } else if let Some(err) = &self.error_message {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::CircleAlert,
                 t!("panel.search.invalid_pattern_title").into_owned(),
                 Some(crate::ui::i18n::errors::format_search_parse_error(err)),
@@ -1088,7 +1091,8 @@ impl Render for SearchPanel {
                 .min_h_0()
                 .overflow_hidden()
                 .children(stale_notice)
-                .child(div().flex_1().min_h_0().w_full().child(crate::ui::panels::panel_empty_state(
+                .child(div().flex_1().min_h_0().w_full().child(crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
                     IconName::Search,
                     t!("panel.search.no_results_title").into_owned(),
                     Some(message),

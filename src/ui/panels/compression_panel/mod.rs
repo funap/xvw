@@ -811,13 +811,14 @@ impl Render for CompressionPanel {
                 }))
         };
 
+        let show_footer = !self.is_scanning && !self.rows.is_empty();
         let algo_selector = self.render_algorithm_selector(&theme, controls_disabled, cx);
         let (header_opt, scan_controls): (Option<AnyElement>, AnyElement) = if is_horizontal {
             let bar = h_flex()
                 .id("compression-horizontal-toolbar")
                 .w_full()
                 .px_2()
-                .py_1p5()
+                .py_1()
                 .gap_1p5()
                 .items_center()
                 .flex_shrink_0()
@@ -826,6 +827,26 @@ impl Render for CompressionPanel {
                 .border_color(theme.border)
                 .child(div().flex_shrink_0().child(algo_selector))
                 .child(div().flex_shrink_0().child(scan_button))
+                .when(show_footer, |el| {
+                    el.child(div().w_px().h_4().mx_0p5().flex_shrink_0().bg(theme.border)).child(
+                        div().flex_shrink_0().child(
+                            Button::new("open-decompressed-stream")
+                                .label(if self.is_decompressing {
+                                    t!("panel.compression.decompressing_btn").into_owned()
+                                } else {
+                                    t!("panel.compression.open_decompressed_btn").into_owned()
+                                })
+                                .icon(IconName::ExternalLink)
+                                .outline()
+                                .with_size(Size::XSmall)
+                                .tooltip(t!("panel.compression.open_decompressed_tooltip").into_owned())
+                                .disabled(!can_decompress_selected)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.decompress_selected(window, cx);
+                                })),
+                        ),
+                    )
+                })
                 .child(div().flex_1())
                 .when_some(badge, |el, b| el.child(div().flex_shrink_0().child(b)))
                 .child(div().flex_shrink_0().child(actions))
@@ -871,7 +892,8 @@ impl Render for CompressionPanel {
         });
 
         let body = if !has_editor {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::PackageSearch,
                 t!("panel.common.no_active_file").into_owned(),
                 Some(t!("panel.compression.no_active_file_desc").into_owned()),
@@ -887,7 +909,8 @@ impl Render for CompressionPanel {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_scan(cx);
                 }));
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::LoaderCircle,
                 t!("panel.compression.scanning_title", algo = self.algorithm.label()).into_owned(),
                 Some(compression_algorithm_scanning_hint(self.algorithm)),
@@ -897,7 +920,8 @@ impl Render for CompressionPanel {
             .into_any_element()
         } else if self.rows.is_empty() {
             if self.has_scanned {
-                crate::ui::panels::panel_empty_state(
+                crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
                     IconName::PackageSearch,
                     t!("panel.compression.not_found_title", algo = self.algorithm.label()).into_owned(),
                     Some(t!("panel.compression.not_found_desc", algo = self.algorithm.tag()).into_owned()),
@@ -906,7 +930,8 @@ impl Render for CompressionPanel {
                 )
                 .into_any_element()
             } else {
-                crate::ui::panels::panel_empty_state(
+                crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
                     IconName::PackageSearch,
                     t!("panel.common.ready_to_scan").into_owned(),
                     Some(t!("panel.compression.ready_desc", algo = self.algorithm.tag()).into_owned()),
@@ -929,8 +954,6 @@ impl Render for CompressionPanel {
                 }))
                 .into_any_element()
         };
-
-        let show_footer = !self.is_scanning && !self.rows.is_empty();
 
         crate::ui::panels::panel_container(is_focused, &theme)
             .key_context(CONTEXT)
@@ -956,7 +979,7 @@ impl Render for CompressionPanel {
             .child(scan_controls)
             .children(truncation_notice)
             .child(body)
-            .when(show_footer, |this| {
+            .when(show_footer && !is_horizontal, |this| {
                 let footer = h_flex()
                     .p_2()
                     .gap_2()

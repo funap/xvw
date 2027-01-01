@@ -1,5 +1,5 @@
 use crate::actions::{MovePanelToDock, ReorderPanelInDock, ResetPanelLayout, TogglePanelVisibility};
-use crate::core::panel_layout::{DockArea, PanelId, PanelLayoutSettings};
+use crate::core::panel_layout::{DockArea, PanelId, PanelLayoutSettings, PanelOrientation};
 use crate::ui::icon::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{
@@ -9,6 +9,7 @@ use gpui_kit::component::{
     theme::Theme,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
 /// Appends dock placement, reorder, visibility, and reset actions for `panel` to a popup menu.
@@ -137,7 +138,87 @@ pub fn panel_badge(count_or_text: impl Into<SharedString>, theme: &Theme) -> Div
         .child(count_or_text.into())
 }
 
-/// Creates a standardized empty / blank state layout for panels.
+/// Creates a slim vertical action rail placed on the right edge of a bottom-docked panel,
+/// preserving horizontal width while adding zero vertical height.
+pub fn panel_action_rail(panel: PanelId, theme: &Theme, actions: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    v_flex()
+        .id(("panel-action-rail", panel as u32))
+        .flex_shrink_0()
+        .h_full()
+        .px_1()
+        .py_1()
+        .gap_1()
+        .items_center()
+        .border_l_1()
+        .border_color(theme.border)
+        .bg(theme.sidebar)
+        .children(actions)
+        .context_menu(move |menu, _, cx| build_panel_dock_context_menu(menu, panel, cx))
+        .into_any_element()
+}
+
+/// Creates a standardized empty / blank state layout adapted to dock orientation.
+pub fn panel_empty_state_for(
+    orientation: PanelOrientation,
+    icon: IconName,
+    title: impl Into<SharedString>,
+    description: Option<impl Into<SharedString>>,
+    action: Option<AnyElement>,
+    theme: &Theme,
+) -> Div {
+    match orientation {
+        PanelOrientation::Vertical => {
+            let mut container = v_flex()
+                .size_full()
+                .pt_6()
+                .pb_3()
+                .items_center()
+                .px_4()
+                .gap_2()
+                .child(Icon::new(icon).size(px(28.0)).text_color(theme.muted_foreground))
+                .child(div().text_xs().font_medium().text_color(theme.foreground).child(title.into()));
+
+            if let Some(desc) = description {
+                container = container.child(div().text_xs().text_center().text_color(theme.muted_foreground).child(desc.into()));
+            }
+
+            if let Some(act) = action {
+                container = container.child(div().mt_2().w_full().child(act));
+            }
+
+            container
+        }
+        PanelOrientation::Horizontal => {
+            let mut text_col = v_flex()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_xs().font_medium().text_color(theme.foreground).child(title.into()));
+
+            if let Some(desc) = description {
+                text_col = text_col.child(div().text_xs().text_color(theme.muted_foreground).child(desc.into()));
+            }
+
+            let mut container = h_flex()
+                .size_full()
+                .min_h_0()
+                .px_4()
+                .py_2()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(Icon::new(icon).size(px(20.0)).flex_shrink_0().text_color(theme.muted_foreground))
+                .child(text_col);
+
+            if let Some(act) = action {
+                container = container.child(div().flex_shrink_0().ml_1().child(act));
+            }
+
+            container
+        }
+    }
+}
+
+/// Creates a standardized empty / blank state layout for vertical side panels.
 pub fn panel_empty_state(
     icon: IconName,
     title: impl Into<SharedString>,
@@ -145,24 +226,7 @@ pub fn panel_empty_state(
     action: Option<AnyElement>,
     theme: &Theme,
 ) -> Div {
-    let mut container = v_flex()
-        .size_full()
-        .pt_10()
-        .items_center()
-        .px_4()
-        .gap_2p5()
-        .child(Icon::new(icon).size(px(28.0)).text_color(theme.muted_foreground))
-        .child(div().text_xs().font_medium().text_color(theme.foreground).child(title.into()));
-
-    if let Some(desc) = description {
-        container = container.child(div().text_xs().text_center().text_color(theme.muted_foreground).child(desc.into()));
-    }
-
-    if let Some(act) = action {
-        container = container.child(div().mt_2().w_full().child(act));
-    }
-
-    container
+    panel_empty_state_for(PanelOrientation::Vertical, icon, title, description, action, theme)
 }
 
 /// Creates a standardized section header inside panel bodies.
@@ -171,6 +235,18 @@ pub fn panel_section_header(label: impl Into<SharedString>, theme: &Theme) -> Di
         .mt_3()
         .mb_1()
         .px_3()
+        .text_xs()
+        .font_semibold()
+        .text_color(theme.muted_foreground)
+        .child(label.into())
+}
+
+/// Creates a compact section header for multi-column bottom-dock layouts.
+pub fn panel_section_header_compact(label: impl Into<SharedString>, first: bool, theme: &Theme) -> Div {
+    div()
+        .when(!first, |d| d.mt_2())
+        .mb_0p5()
+        .px_2()
         .text_xs()
         .font_semibold()
         .text_color(theme.muted_foreground)

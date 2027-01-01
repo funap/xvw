@@ -1005,7 +1005,7 @@ impl Render for StringsPanel {
                 .id("strings-horizontal-toolbar")
                 .w_full()
                 .px_2()
-                .py_1p5()
+                .py_1()
                 .gap_1p5()
                 .items_center()
                 .flex_shrink_0()
@@ -1073,7 +1073,8 @@ impl Render for StringsPanel {
         });
 
         let body = if !has_editor {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::TextInitial,
                 t!("panel.common.no_active_file").into_owned(),
                 Some(t!("panel.strings.no_active_file_desc").into_owned()),
@@ -1091,7 +1092,8 @@ impl Render for StringsPanel {
                     this.sync_selection_to_filter(cx);
                     cx.notify();
                 }));
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::LoaderCircle,
                 t!("panel.strings.scanning_title").into_owned(),
                 Some(t!("panel.strings.scanning_desc").into_owned()),
@@ -1101,7 +1103,8 @@ impl Render for StringsPanel {
             .into_any_element()
         } else if self.results.is_empty() {
             if self.has_scanned {
-                crate::ui::panels::panel_empty_state(
+                crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
                     IconName::TextInitial,
                     t!("panel.strings.not_found_title").into_owned(),
                     Some(t!("panel.strings.not_found_desc").into_owned()),
@@ -1110,7 +1113,8 @@ impl Render for StringsPanel {
                 )
                 .into_any_element()
             } else {
-                crate::ui::panels::panel_empty_state(
+                crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
                     IconName::TextInitial,
                     t!("panel.common.ready_to_scan").into_owned(),
                     Some(t!("panel.strings.ready_desc").into_owned()),
@@ -1131,7 +1135,8 @@ impl Render for StringsPanel {
                     this.sync_selection_to_filter(cx);
                     cx.notify();
                 }));
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::Search,
                 t!("panel.strings.no_match_title").into_owned(),
                 Some(t!("panel.strings.no_match_desc").into_owned()),
