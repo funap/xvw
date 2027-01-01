@@ -2,27 +2,28 @@ use super::Workspace;
 use crate::actions::*;
 use crate::app_state::{AppState, InsertModeState};
 use crate::core::compression::CompressionAlgorithm;
-use crate::ui::panels::left_panel::LeftPanelTab;
+use crate::core::panel_layout::{DockArea, PanelId};
 use gpui_kit::component::{Root, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub(super) fn resolve_cli_panel(panel_name: &str) -> Option<(LeftPanelTab, Option<CompressionAlgorithm>)> {
+pub(super) fn resolve_cli_panel(panel_name: &str) -> Option<(PanelId, Option<CompressionAlgorithm>)> {
     match panel_name.to_lowercase().as_str() {
-        "files" => Some((LeftPanelTab::Files, None)),
-        "search" => Some((LeftPanelTab::Search, None)),
-        "strings" => Some((LeftPanelTab::Strings, None)),
-        "compression" => Some((LeftPanelTab::Compression, None)),
-        "zlib" => Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zlib))),
-        "gzip" => Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Gzip))),
-        "zstd" => Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zstd))),
-        "structure" => Some((LeftPanelTab::Structure, None)),
-        "inspector" => Some((LeftPanelTab::Inspector, None)),
-        "map" | "visual_map" => Some((LeftPanelTab::Map, None)),
-        "checksum" => Some((LeftPanelTab::Checksum, None)),
-        "bookmarks" => Some((LeftPanelTab::Bookmarks, None)),
-        "patterns" | "pattern" => Some((LeftPanelTab::Patterns, None)),
-        "yara" => Some((LeftPanelTab::Yara, None)),
+        "files" => Some((PanelId::Files, None)),
+        "search" => Some((PanelId::Search, None)),
+        "strings" => Some((PanelId::Strings, None)),
+        "compression" => Some((PanelId::Compression, None)),
+        "zlib" => Some((PanelId::Compression, Some(CompressionAlgorithm::Zlib))),
+        "gzip" => Some((PanelId::Compression, Some(CompressionAlgorithm::Gzip))),
+        "zstd" => Some((PanelId::Compression, Some(CompressionAlgorithm::Zstd))),
+        "structure" => Some((PanelId::Structure, None)),
+        "inspector" => Some((PanelId::Inspector, None)),
+        "map" | "visual_map" => Some((PanelId::Map, None)),
+        "checksum" => Some((PanelId::Checksum, None)),
+        "bookmarks" => Some((PanelId::Bookmarks, None)),
+        "patterns" | "pattern" => Some((PanelId::Patterns, None)),
+        "yara" => Some((PanelId::Yara, None)),
+        "scratchpad" | "scratch" => Some((PanelId::Scratchpad, None)),
         _ => None,
     }
 }
@@ -250,6 +251,39 @@ pub fn init(cx: &mut App) {
             workspace.on_action_toggle_left_panel(&ToggleLeftPanel, window, cx);
         });
     });
+    cx.on_action::<ToggleBottomPanel>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_toggle_bottom_panel(&ToggleBottomPanel, window, cx);
+        });
+    });
+    cx.on_action::<ToggleBottomPanelMaximized>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_toggle_bottom_panel_maximized(&ToggleBottomPanelMaximized, window, cx);
+        });
+    });
+    cx.on_action::<ResetPanelLayout>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_reset_panel_layout(&ResetPanelLayout, window, cx);
+        });
+    });
+    cx.on_action::<MovePanelToDock>(|action, cx| {
+        let action = action.clone();
+        defer_in_active_workspace(cx, move |workspace, window, cx| {
+            workspace.on_action_move_panel_to_dock(&action, window, cx);
+        });
+    });
+    cx.on_action::<ReorderPanelInDock>(|action, cx| {
+        let action = action.clone();
+        defer_in_active_workspace(cx, move |workspace, window, cx| {
+            workspace.on_action_reorder_panel_in_dock(&action, window, cx);
+        });
+    });
+    cx.on_action::<TogglePanelVisibility>(|action, cx| {
+        let action = action.clone();
+        defer_in_active_workspace(cx, move |workspace, window, cx| {
+            workspace.on_action_toggle_panel_visibility(&action, window, cx);
+        });
+    });
     cx.on_action::<ToggleSearchPanel>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_toggle_search_panel(&ToggleSearchPanel, window, cx);
@@ -419,6 +453,11 @@ pub fn init(cx: &mut App) {
     cx.on_action::<ShowYaraTab>(|_, cx| {
         defer_in_active_workspace(cx, |workspace, window, cx| {
             workspace.on_action_show_yara_tab(&ShowYaraTab, window, cx);
+        });
+    });
+    cx.on_action::<ShowScratchpadTab>(|_, cx| {
+        defer_in_active_workspace(cx, |workspace, window, cx| {
+            workspace.on_action_show_scratchpad_tab(&ShowScratchpadTab, window, cx);
         });
     });
     cx.on_action::<AddSelectionToPatterns>(|_, cx| {
@@ -604,10 +643,8 @@ impl Workspace {
                 let _ = window.update(cx, |_root, window, cx| {
                     workspace.update(cx, |workspace, cx| {
                         if let Some(folder_path) = args.folder_to_open.clone() {
-                            workspace.left_panel.update(cx, |p, cx| {
-                                p.file_tree.update(cx, |ft, cx| {
-                                    ft.set_root_path(folder_path, cx);
-                                });
+                            workspace.panels.file_tree.update(cx, |ft, cx| {
+                                ft.set_root_path(folder_path, cx);
                             });
                         }
                         if let Some((left_path, right_path)) = args.diff.clone() {
@@ -665,19 +702,16 @@ impl Workspace {
                             }
 
                             if let Some(panel_name) = panel_name
-                                && let Some((tab, compression_algorithm)) = resolve_cli_panel(&panel_name)
+                                && let Some((panel_id, compression_algorithm)) = resolve_cli_panel(&panel_name)
                             {
                                 let _ = window.update(|window, cx| {
                                     view.update(cx, |this, cx| {
-                                        this.left_panel.update(cx, |p, cx| {
-                                            p.set_tab(tab, cx);
-                                            if let Some(algorithm) = compression_algorithm {
-                                                p.compression_panel.update(cx, |cp, cx| {
-                                                    cp.set_algorithm(algorithm, cx);
-                                                });
-                                            }
-                                        });
-                                        this.set_left_panel_visible(true, window, cx);
+                                        if let Some(algorithm) = compression_algorithm {
+                                            this.panels.compression_panel.update(cx, |cp, cx| {
+                                                cp.set_algorithm(algorithm, cx);
+                                            });
+                                        }
+                                        this.activate_panel(panel_id, window, cx);
                                     });
                                 });
                             }
@@ -685,7 +719,7 @@ impl Workspace {
                             if args.sidebar == Some(false) || (args.diff.is_some() && args.sidebar != Some(true)) {
                                 let _ = window.update(|window, cx| {
                                     view.update(cx, |this, cx| {
-                                        this.set_left_panel_visible(false, window, cx);
+                                        this.set_dock_visible(DockArea::Left, false, window, cx);
                                     });
                                 });
                             }

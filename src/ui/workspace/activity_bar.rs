@@ -1,3 +1,4 @@
+use crate::core::panel_layout::{DockArea, PanelId, PanelLayoutSettings};
 use crate::ui::icon::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon};
@@ -8,161 +9,109 @@ use gpui_kit::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Activity {
-    Files = 0,
-    Search = 1,
-    Structure = 2,
-    Inspector = 3,
-    Map = 4,
-    Checksum = 5,
-    Bookmarks = 6,
-    Strings = 7,
-    Compression = 8,
-    Patterns = 9,
-    Yara = 10,
+pub enum RailKind {
+    LeftAndBottom,
+    Right,
 }
 
-/// Returns the descriptive tooltip label (including shortcut hints where defined) for an ActivityBar icon.
-pub(crate) fn activity_tooltip(activity: Activity, is_macos: bool) -> String {
-    match activity {
-        Activity::Files => rust_i18n::t!("activity_bar.files").into_owned(),
-        Activity::Search => rust_i18n::t!("activity_bar.search", shortcut = if is_macos { "⇧⌘F" } else { "Ctrl+Shift+F" }).into_owned(),
-        Activity::Strings => rust_i18n::t!("activity_bar.strings").into_owned(),
-        Activity::Compression => rust_i18n::t!("activity_bar.compression").into_owned(),
-        Activity::Structure => rust_i18n::t!("activity_bar.structure").into_owned(),
-        Activity::Inspector => rust_i18n::t!("activity_bar.inspector").into_owned(),
-        Activity::Map => rust_i18n::t!("activity_bar.map").into_owned(),
-        Activity::Checksum => rust_i18n::t!("activity_bar.checksum").into_owned(),
-        Activity::Bookmarks => rust_i18n::t!("activity_bar.bookmarks").into_owned(),
-        Activity::Patterns => rust_i18n::t!("activity_bar.patterns").into_owned(),
-        Activity::Yara => rust_i18n::t!("activity_bar.yara").into_owned(),
+/// Returns the icon associated with a dockable tool panel.
+pub fn panel_icon(panel: PanelId) -> IconName {
+    match panel {
+        PanelId::Files => IconName::Files,
+        PanelId::Search => IconName::Search,
+        PanelId::Strings => IconName::SearchText,
+        PanelId::Compression => IconName::PackageSearch,
+        PanelId::Yara => IconName::Yara,
+        PanelId::Structure => IconName::Braces,
+        PanelId::Inspector => IconName::Binary,
+        PanelId::Map => IconName::Map,
+        PanelId::Checksum => IconName::Hash,
+        PanelId::Bookmarks => IconName::Bookmark,
+        PanelId::Patterns => IconName::Highlighter,
+        PanelId::Scratchpad => IconName::BookOpen,
     }
 }
 
-pub(crate) fn settings_tooltip(is_macos: bool) -> String {
-    rust_i18n::t!("activity_bar.settings", shortcut = if is_macos { "⌘," } else { "Ctrl+," }).into_owned()
+/// Returns the descriptive tooltip label (including shortcut hints where defined) for a panel icon.
+pub fn panel_tooltip(panel: PanelId, is_macos: bool) -> String {
+    match panel {
+        PanelId::Files => rust_i18n::t!("activity_bar.files").into_owned(),
+        PanelId::Search => rust_i18n::t!("activity_bar.search", shortcut = if is_macos { "⇧⌘F" } else { "Ctrl+Shift+F" }).into_owned(),
+        PanelId::Strings => rust_i18n::t!("activity_bar.strings").into_owned(),
+        PanelId::Compression => rust_i18n::t!("activity_bar.compression").into_owned(),
+        PanelId::Structure => rust_i18n::t!("activity_bar.structure").into_owned(),
+        PanelId::Inspector => rust_i18n::t!("activity_bar.inspector").into_owned(),
+        PanelId::Map => rust_i18n::t!("activity_bar.map").into_owned(),
+        PanelId::Checksum => rust_i18n::t!("activity_bar.checksum").into_owned(),
+        PanelId::Bookmarks => rust_i18n::t!("activity_bar.bookmarks").into_owned(),
+        PanelId::Patterns => rust_i18n::t!("activity_bar.patterns").into_owned(),
+        PanelId::Yara => rust_i18n::t!("activity_bar.yara").into_owned(),
+        PanelId::Scratchpad => rust_i18n::t!("activity_bar.scratchpad").into_owned(),
+    }
 }
 
-pub enum ActivityBarEvent {
-    Select(Activity),
-    OpenSettings,
+/// Returns a concise display title for a panel (used in Bottom dock tabs and drag previews).
+pub fn panel_title(panel: PanelId) -> String {
+    match panel {
+        PanelId::Files => rust_i18n::t!("menu.view.panel_files").into_owned(),
+        PanelId::Search => rust_i18n::t!("menu.view.panel_search").into_owned(),
+        PanelId::Strings => rust_i18n::t!("menu.view.panel_strings").into_owned(),
+        PanelId::Compression => rust_i18n::t!("menu.view.panel_compression").into_owned(),
+        PanelId::Yara => rust_i18n::t!("menu.view.panel_yara").into_owned(),
+        PanelId::Structure => rust_i18n::t!("menu.view.panel_structure").into_owned(),
+        PanelId::Inspector => rust_i18n::t!("menu.view.panel_inspector").into_owned(),
+        PanelId::Map => rust_i18n::t!("menu.view.panel_visual_map").into_owned(),
+        PanelId::Checksum => rust_i18n::t!("menu.view.panel_checksum").into_owned(),
+        PanelId::Bookmarks => rust_i18n::t!("menu.view.panel_bookmarks").into_owned(),
+        PanelId::Patterns => rust_i18n::t!("menu.view.panel_patterns").into_owned(),
+        PanelId::Scratchpad => rust_i18n::t!("menu.view.panel_scratchpad").into_owned(),
+    }
 }
 
-pub struct ActivityBar {
-    pub active_activity: Option<Activity>,
+pub enum DockRailEvent {
+    TogglePanel(PanelId),
 }
 
-impl EventEmitter<ActivityBarEvent> for ActivityBar {}
+pub struct DockRail {
+    kind: RailKind,
+    layout: PanelLayoutSettings,
+}
 
-impl ActivityBar {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self {
-            active_activity: Some(Activity::Files),
-        }
+impl EventEmitter<DockRailEvent> for DockRail {}
+
+impl DockRail {
+    pub fn new(kind: RailKind, layout: PanelLayoutSettings, _cx: &mut Context<Self>) -> Self {
+        Self { kind, layout }
     }
 
-    pub fn set_activity(&mut self, activity: Option<Activity>, cx: &mut Context<Self>) {
-        if self.active_activity != activity {
-            self.active_activity = activity;
+    pub fn set_layout(&mut self, layout: PanelLayoutSettings, cx: &mut Context<Self>) {
+        if self.layout != layout {
+            self.layout = layout;
             cx.notify();
         }
     }
-}
 
-impl Render for ActivityBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_icon(&self, panel: PanelId, area: DockArea, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (bg_color, border_color, foreground_color, muted_color, hover_bg) = (
-            theme.sidebar,
-            theme.border,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.sidebar_accent.opacity(0.65),
-        );
-        let is_macos = cfg!(target_os = "macos");
-        let settings_tip: gpui_kit::SharedString = settings_tooltip(is_macos).into();
-
-        div()
-            .id("activity-bar")
-            .flex()
-            .flex_col()
-            .w(px(44.0))
-            .flex_shrink_0()
-            .h_full()
-            .bg(bg_color)
-            .border_r_1()
-            .border_color(border_color)
-            .items_center()
-            .py_2()
-            .justify_between()
-            .child(
-                div()
-                    .id("activity-bar-items")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .gap_1()
-                    .items_center()
-                    .child(self.render_icon(Activity::Files, IconName::Files, activity_tooltip(Activity::Files, is_macos), cx))
-                    .child(self.render_icon(Activity::Search, IconName::Search, activity_tooltip(Activity::Search, is_macos), cx))
-                    .child(self.render_icon(Activity::Strings, IconName::SearchText, activity_tooltip(Activity::Strings, is_macos), cx))
-                    .child(self.render_icon(
-                        Activity::Compression,
-                        IconName::PackageSearch,
-                        activity_tooltip(Activity::Compression, is_macos),
-                        cx,
-                    ))
-                    .child(self.render_icon(Activity::Yara, IconName::Yara, activity_tooltip(Activity::Yara, is_macos), cx))
-                    .child(self.render_icon(Activity::Structure, IconName::Braces, activity_tooltip(Activity::Structure, is_macos), cx))
-                    .child(self.render_icon(Activity::Inspector, IconName::Binary, activity_tooltip(Activity::Inspector, is_macos), cx))
-                    .child(self.render_icon(Activity::Map, IconName::Map, activity_tooltip(Activity::Map, is_macos), cx))
-                    .child(self.render_icon(Activity::Checksum, IconName::Hash, activity_tooltip(Activity::Checksum, is_macos), cx))
-                    .child(self.render_icon(Activity::Bookmarks, IconName::Bookmark, activity_tooltip(Activity::Bookmarks, is_macos), cx))
-                    .child(self.render_icon(Activity::Patterns, IconName::Highlighter, activity_tooltip(Activity::Patterns, is_macos), cx)),
-            )
-            .child(
-                div().pt_2().w_full().flex().justify_center().child(
-                    div()
-                        .id("activity-settings")
-                        .cursor_pointer()
-                        .w(px(34.0))
-                        .h(px(34.0))
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(muted_color)
-                        .hover(move |style| style.text_color(foreground_color).bg(hover_bg))
-                        .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(settings_tip.clone())).into())
-                        .on_click(cx.listener(move |_, _, _window, cx| {
-                            cx.emit(ActivityBarEvent::OpenSettings);
-                        }))
-                        .child(Icon::new(IconName::Settings).size(px(20.0))),
-                ),
-            )
-    }
-}
-
-impl ActivityBar {
-    fn render_icon(&self, activity: Activity, icon: IconName, tooltip: String, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let is_active = self.active_activity == Some(activity);
+        let is_active = self.layout.is_panel_visible(panel);
         let active_bg = theme.sidebar_accent.opacity(0.8);
         let hover_bg = theme.sidebar_accent.opacity(0.65);
-        let tooltip: gpui_kit::SharedString = tooltip.into();
+        let indicator_color = theme.sidebar_primary;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let is_macos = cfg!(target_os = "macos");
+        let tooltip: gpui_kit::SharedString = panel_tooltip(panel, is_macos).into();
+        let icon = panel_icon(panel);
 
         div()
-            .id(("activity", activity as u32))
+            .id(("dock-rail-item", panel as u32))
             .w_full()
             .flex()
             .items_center()
             .justify_center()
             .relative()
-            .when(is_active, |this| {
-                this.child(
+            .when(is_active, |this| match area {
+                DockArea::Left => this.child(
                     div()
                         .absolute()
                         .left_0()
@@ -170,12 +119,32 @@ impl ActivityBar {
                         .bottom(px(6.0))
                         .w(px(2.5))
                         .rounded_r_full()
-                        .bg(theme.sidebar_primary),
-                )
+                        .bg(indicator_color),
+                ),
+                DockArea::Bottom => this.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(8.0))
+                        .right(px(8.0))
+                        .h(px(2.5))
+                        .rounded_t_full()
+                        .bg(indicator_color),
+                ),
+                DockArea::Right => this.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(px(6.0))
+                        .bottom(px(6.0))
+                        .w(px(2.5))
+                        .rounded_l_full()
+                        .bg(indicator_color),
+                ),
             })
             .child(
                 div()
-                    .id(("activity-btn", activity as u32))
+                    .id(("dock-rail-btn", panel as u32))
                     .cursor_pointer()
                     .w(px(34.0))
                     .h(px(34.0))
@@ -183,45 +152,128 @@ impl ActivityBar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(if is_active { theme.foreground } else { theme.muted_foreground })
+                    .text_color(if is_active { fg } else { muted })
                     .when(is_active, |this| this.bg(active_bg))
-                    .hover(move |style| style.text_color(theme.foreground).bg(if is_active { active_bg } else { hover_bg }))
+                    .hover(move |style| style.text_color(fg).bg(if is_active { active_bg } else { hover_bg }))
                     .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
                     .on_click(cx.listener(move |_, _, _window, cx| {
-                        cx.emit(ActivityBarEvent::Select(activity));
+                        cx.emit(DockRailEvent::TogglePanel(panel));
                     }))
                     .child(Icon::new(icon).size(px(20.0))),
             )
     }
 }
 
+impl Render for DockRail {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg_color = theme.sidebar;
+        let border_color = theme.border;
+
+        match self.kind {
+            RailKind::LeftAndBottom => {
+                let left_panels = self.layout.left.panels.clone();
+                let bottom_panels = self.layout.bottom.panels.clone();
+                let has_bottom = !bottom_panels.is_empty();
+                let left_items: Vec<gpui_kit::AnyElement> = left_panels
+                    .into_iter()
+                    .map(|panel| self.render_icon(panel, DockArea::Left, cx).into_any_element())
+                    .collect();
+                let bottom_items: Vec<gpui_kit::AnyElement> = bottom_panels
+                    .into_iter()
+                    .map(|panel| self.render_icon(panel, DockArea::Bottom, cx).into_any_element())
+                    .collect();
+
+                div()
+                    .id("left-dock-rail")
+                    .flex()
+                    .flex_col()
+                    .w(px(44.0))
+                    .flex_shrink_0()
+                    .h_full()
+                    .bg(bg_color)
+                    .border_r_1()
+                    .border_color(border_color)
+                    .items_center()
+                    .py_2()
+                    .child(
+                        div()
+                            .id("left-dock-rail-items")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .gap_1()
+                            .items_center()
+                            .children(left_items),
+                    )
+                    .when(has_bottom, |el| {
+                        el.child(div().w(px(20.0)).h_px().my_1p5().flex_shrink_0().bg(border_color)).child(
+                            div()
+                                .id("bottom-dock-rail-items")
+                                .flex()
+                                .flex_col()
+                                .flex_shrink_0()
+                                .w_full()
+                                .gap_1()
+                                .items_center()
+                                .children(bottom_items),
+                        )
+                    })
+            }
+            RailKind::Right => {
+                let right_panels = self.layout.right.panels.clone();
+                let right_items: Vec<gpui_kit::AnyElement> = right_panels
+                    .into_iter()
+                    .map(|panel| self.render_icon(panel, DockArea::Right, cx).into_any_element())
+                    .collect();
+
+                div()
+                    .id("right-dock-rail")
+                    .flex()
+                    .flex_col()
+                    .w(px(44.0))
+                    .flex_shrink_0()
+                    .h_full()
+                    .bg(bg_color)
+                    .border_l_1()
+                    .border_color(border_color)
+                    .items_center()
+                    .py_2()
+                    .child(
+                        div()
+                            .id("right-dock-rail-items")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .gap_1()
+                            .items_center()
+                            .children(right_items),
+                    )
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Activity, activity_tooltip, settings_tooltip};
+    use super::{panel_title, panel_tooltip};
+    use crate::core::panel_layout::PanelId;
 
     #[test]
-    fn test_activity_tooltips_are_non_empty_and_platform_aware() {
-        let all = [
-            Activity::Files,
-            Activity::Search,
-            Activity::Strings,
-            Activity::Compression,
-            Activity::Yara,
-            Activity::Structure,
-            Activity::Inspector,
-            Activity::Map,
-            Activity::Checksum,
-            Activity::Bookmarks,
-            Activity::Patterns,
-        ];
-        for activity in all {
-            assert!(!activity_tooltip(activity, true).is_empty());
-            assert!(!activity_tooltip(activity, false).is_empty());
+    fn test_panel_tooltips_and_titles_are_non_empty_and_platform_aware() {
+        for panel in PanelId::ALL {
+            assert!(!panel_tooltip(panel, true).is_empty());
+            assert!(!panel_tooltip(panel, false).is_empty());
+            assert!(!panel_title(panel).is_empty());
         }
-        assert!(activity_tooltip(Activity::Search, true).contains("⌘"));
-        assert!(activity_tooltip(Activity::Search, false).contains("Ctrl"));
-        assert!(activity_tooltip(Activity::Compression, false).contains("Gzip"));
-        assert!(settings_tooltip(true).contains("⌘"));
-        assert!(settings_tooltip(false).contains("Ctrl"));
+        assert!(panel_tooltip(PanelId::Search, true).contains("⌘"));
+        assert!(panel_tooltip(PanelId::Search, false).contains("Ctrl"));
+        assert!(panel_tooltip(PanelId::Compression, false).contains("Gzip"));
     }
 }

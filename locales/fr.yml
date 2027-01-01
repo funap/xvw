@@ -58,7 +58,8 @@ status_bar:
   desc_hex_address: "adresse hex %{addr}"
   desc_dec_address: "adresse décimale %{addr}"
   find_ellipsis: "Rechercher..."
-  toggle_scratchpad: "Afficher/masquer le bloc-notes"
+  toggle_bottom_panel: "Afficher/masquer le panneau inférieur"
+  toggle_right_panel: "Afficher/masquer le panneau droit"
 
 errors:
   fill:
@@ -487,7 +488,8 @@ menu:
     title: "Affichage"
     command_palette: "Palette de commandes..."
     toggle_left_panel: "Afficher/Masquer le panneau gauche"
-    toggle_right_panel: "Afficher/Masquer le panneau droit (Bloc-notes)"
+    toggle_bottom_panel: "Afficher/Masquer le panneau inférieur"
+    toggle_right_panel: "Afficher/Masquer le panneau droit"
     focus_active_editor: "Focus sur l'éditeur actif"
     panels: "Panneaux"
     panel_files: "Fichiers"
@@ -501,6 +503,8 @@ menu:
     panel_bookmarks: "Signets"
     panel_patterns: "Correspondance de motifs"
     panel_yara: "Analyse YARA"
+    panel_scratchpad: "Bloc-notes"
+    reset_panel_layout: "Réinitialiser la disposition des panneaux"
     zoom_in: "Zoom avant"
     zoom_out: "Zoom arrière"
     reset_zoom: "Réinitialiser le zoom"
@@ -581,7 +585,8 @@ notification:
 
 title_bar:
   toggle_left_panel_tooltip: "Basculer le panneau gauche (%{shortcut})"
-  toggle_scratchpad_tooltip: "Basculer le bloc-notes (%{shortcut})"
+  toggle_bottom_panel_tooltip: "Basculer le panneau inférieur (%{shortcut})"
+  toggle_right_panel_tooltip: "Basculer le panneau droit (%{shortcut})"
   settings_tooltip: "Paramètres (%{shortcut})"
   about_tooltip: "À propos de xvw"
 
@@ -597,7 +602,18 @@ activity_bar:
   bookmarks: "Signets"
   patterns: "Correspondance de motifs"
   yara: "Analyse YARA"
-  settings: "Paramètres (%{shortcut})"
+  scratchpad: "Bloc-notes"
+  drop_left: "Gauche"
+  drop_bottom: "Bas"
+  drop_right: "Droite"
+  menu_move_left: "Déplacer à gauche"
+  menu_move_bottom: "Déplacer en bas"
+  menu_move_right: "Déplacer à droite"
+  menu_move_up: "Monter"
+  menu_move_down: "Descendre"
+  menu_show_panel: "Afficher le panneau"
+  menu_hide_panel: "Masquer le panneau"
+  menu_reset_layout: "Réinitialiser la disposition des panneaux"
 
 welcome:
   open_file: "Ouvrir un fichier..."
@@ -1025,6 +1041,11 @@ panel_labels:
     extended: "Étendu"
 
 panel:
+  dock:
+    maximize_tooltip: "Agrandir le panneau inférieur"
+    restore_tooltip: "Restaurer le panneau inférieur"
+    close_tooltip: "Fermer le panneau"
+    empty_hint: "Aucun panneau dans cette zone"
   common:
     no_active_file: "Aucun fichier actif"
     no_active_file_lower: "Aucun fichier actif"

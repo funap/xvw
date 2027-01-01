@@ -58,7 +58,8 @@ status_bar:
   desc_hex_address: "16進アドレス %{addr}"
   desc_dec_address: "10進アドレス %{addr}"
   find_ellipsis: "検索..."
-  toggle_scratchpad: "スクラッチパッドの切替"
+  toggle_bottom_panel: "ボトムパネルを切り替え"
+  toggle_right_panel: "右パネルを切り替え"
 
 errors:
   fill:
@@ -487,7 +488,8 @@ menu:
     title: "表示"
     command_palette: "コマンドパレット..."
     toggle_left_panel: "左パネルを切り替え"
-    toggle_right_panel: "右パネル（スクラッチパッド）を切り替え"
+    toggle_bottom_panel: "ボトムパネルを切り替え"
+    toggle_right_panel: "右パネルを切り替え"
     focus_active_editor: "アクティブエディタにフォーカス"
     panels: "パネル"
     panel_files: "ファイル"
@@ -501,6 +503,8 @@ menu:
     panel_bookmarks: "ブックマーク"
     panel_patterns: "パターンマッチング"
     panel_yara: "YARA スキャン"
+    panel_scratchpad: "スクラッチパッド"
+    reset_panel_layout: "パネル配置をリセット"
     zoom_in: "拡大"
     zoom_out: "縮小"
     reset_zoom: "ズームをリセット"
@@ -581,7 +585,8 @@ notification:
 
 title_bar:
   toggle_left_panel_tooltip: "左パネルを切り替え (%{shortcut})"
-  toggle_scratchpad_tooltip: "スクラッチパッドを切り替え (%{shortcut})"
+  toggle_bottom_panel_tooltip: "ボトムパネルを切り替え (%{shortcut})"
+  toggle_right_panel_tooltip: "右パネルを切り替え (%{shortcut})"
   settings_tooltip: "設定 (%{shortcut})"
   about_tooltip: "xvw について"
 
@@ -597,7 +602,18 @@ activity_bar:
   bookmarks: "ブックマーク"
   patterns: "パターンマッチング"
   yara: "YARA スキャン"
-  settings: "設定 (%{shortcut})"
+  scratchpad: "スクラッチパッド"
+  drop_left: "左"
+  drop_bottom: "下"
+  drop_right: "右"
+  menu_move_left: "左へ移動"
+  menu_move_bottom: "ボトムへ移動"
+  menu_move_right: "右へ移動"
+  menu_move_up: "上へ移動"
+  menu_move_down: "下へ移動"
+  menu_show_panel: "パネルを表示"
+  menu_hide_panel: "パネルを非表示"
+  menu_reset_layout: "パネル配置をリセット"
 
 welcome:
   open_file: "ファイルを開く..."
@@ -1025,6 +1041,11 @@ panel_labels:
     extended: "拡張"
 
 panel:
+  dock:
+    maximize_tooltip: "ボトムパネルを最大化"
+    restore_tooltip: "ボトムパネルを元のサイズに戻す"
+    close_tooltip: "パネルを閉じる"
+    empty_hint: "このドックにパネルはありません"
   common:
     no_active_file: "アクティブなファイルなし"
     no_active_file_lower: "アクティブなファイルがありません"

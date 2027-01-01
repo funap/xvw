@@ -164,9 +164,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", AddCustomBreak, Some(CONTEXT)),
         KeyBinding::new("shift-enter", RemoveCustomBreaksInRange, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-j", JoinLine, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-j", JoinLine, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-j", JoinLine, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-j", JoinLine, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-shift-backspace", ClearAllCustomBreaks, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]

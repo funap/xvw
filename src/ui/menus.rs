@@ -330,6 +330,7 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
         ToggleInsertMode => ("⌥⌘I", "Insert"),
         UnfoldBookmarkAtCursor => ("⇧⌘]", "Ctrl+Shift+]"),
         ToggleLeftPanel => ("⌘B", "Ctrl+B"),
+        ToggleBottomPanel => ("⌘J", "Ctrl+J"),
         ToggleRightPanel => ("⌥⌘B", "Alt+Ctrl+B"),
         FocusHexView => ("Esc", "Esc"),
         CommandPalette => ("⇧⌘P", "Ctrl+Shift+P"),
@@ -337,7 +338,7 @@ pub(crate) fn shortcut_for_action_type(type_id: TypeId) -> Option<&'static str> 
         ZoomOut => ("⌘-", "Ctrl+-"),
         ResetZoom => ("⌘0", "Ctrl+0"),
         AddCustomBreak => ("Enter", "Enter"),
-        JoinLine => ("⌘J", "Ctrl+J"),
+        JoinLine => ("⇧⌘J", "Ctrl+Shift+J"),
         ClearAllCustomBreaks => ("⇧⌘Backspace", "Ctrl+Shift+Backspace"),
         RemoveCustomBreaksInRange => ("⇧Enter", "Shift+Enter"),
         ToggleGoToAddress => ("⌘L", "Ctrl+L"),
@@ -1116,6 +1117,10 @@ fn build_view_menu(locale: &str) -> MenuDef {
                 crate::actions::ToggleLeftPanel,
             ),
             MenuItemDef::action(
+                rust_i18n::t!("menu.view.toggle_bottom_panel", locale = locale).into_owned(),
+                crate::actions::ToggleBottomPanel,
+            ),
+            MenuItemDef::action(
                 rust_i18n::t!("menu.view.toggle_right_panel", locale = locale).into_owned(),
                 crate::actions::ToggleRightPanel,
             ),
@@ -1168,6 +1173,15 @@ fn build_view_menu(locale: &str) -> MenuDef {
                         crate::actions::ShowPatternsTab,
                     ),
                     MenuItemDef::action(rust_i18n::t!("menu.view.panel_yara", locale = locale).into_owned(), crate::actions::ShowYaraTab),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.panel_scratchpad", locale = locale).into_owned(),
+                        crate::actions::ShowScratchpadTab,
+                    ),
+                    MenuItemDef::separator(),
+                    MenuItemDef::action(
+                        rust_i18n::t!("menu.view.reset_panel_layout", locale = locale).into_owned(),
+                        crate::actions::ResetPanelLayout,
+                    ),
                 ],
             ),
             MenuItemDef::separator(),
@@ -1500,7 +1514,7 @@ fn build_scratch_menu(locale: &str, recent_scratches: &[crate::service::scratch_
         items: vec![
             MenuItemDef::action(
                 rust_i18n::t!("menu.scratch.toggle_scratchpad_panel", locale = locale).into_owned(),
-                crate::actions::ToggleRightPanel,
+                crate::actions::ShowScratchpadTab,
             ),
             MenuItemDef::separator(),
             MenuItemDef::action(
@@ -1985,9 +1999,9 @@ mod tests {
             .find(|c| c.title == "View: Custom Line Breaks > Join Lines")
             .expect("Join Lines");
         #[cfg(target_os = "macos")]
-        assert_eq!(join_lines.shortcut.as_deref(), Some("⌘J"));
+        assert_eq!(join_lines.shortcut.as_deref(), Some("⇧⌘J"));
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(join_lines.shortcut.as_deref(), Some("Ctrl+J"));
+        assert_eq!(join_lines.shortcut.as_deref(), Some("Ctrl+Shift+J"));
 
         let reset_breaks = commands
             .iter()
@@ -2159,6 +2173,7 @@ mod tests {
             assert_eq!(shortcut_for_action::<SaveAs>(), Some("⇧⌘S"));
             assert_eq!(shortcut_for_action::<OpenSettings>(), Some("⌘,"));
             assert_eq!(shortcut_for_action::<LoadStructureDefinition>(), Some("⇧⌘K"));
+            assert_eq!(shortcut_for_action::<ToggleBottomPanel>(), Some("⌘J"));
             assert_eq!(shortcut_for_action::<ToggleRightPanel>(), Some("⌥⌘B"));
             assert_eq!(shortcut_for_action::<QuickOpen>(), Some("⌘P"));
             assert_eq!(shortcut_for_action::<ToggleScratchpadMode>(), Some("⌘E"));
@@ -2166,7 +2181,7 @@ mod tests {
             assert_eq!(shortcut_for_action::<GoToBeginning>(), Some("⌘Home"));
             assert_eq!(shortcut_for_action::<GoToEnd>(), Some("⌘End"));
             assert_eq!(shortcut_for_action::<UnfoldBookmarkAtCursor>(), Some("⇧⌘]"));
-            assert_eq!(shortcut_for_action::<JoinLine>(), Some("⌘J"));
+            assert_eq!(shortcut_for_action::<JoinLine>(), Some("⇧⌘J"));
             assert_eq!(shortcut_for_action::<ClearAllCustomBreaks>(), Some("⇧⌘Backspace"));
             assert_eq!(shortcut_for_action::<RemoveCustomBreaksInRange>(), Some("⇧Enter"));
             assert_eq!(shortcut_for_action::<NextUnsavedChange>(), Some("⌥F5"));
@@ -2176,6 +2191,7 @@ mod tests {
             assert_eq!(shortcut_for_action::<SaveAs>(), Some("Ctrl+Shift+S"));
             assert_eq!(shortcut_for_action::<OpenSettings>(), Some("Ctrl+,"));
             assert_eq!(shortcut_for_action::<LoadStructureDefinition>(), Some("Ctrl+Shift+K"));
+            assert_eq!(shortcut_for_action::<ToggleBottomPanel>(), Some("Ctrl+J"));
             assert_eq!(shortcut_for_action::<ToggleRightPanel>(), Some("Alt+Ctrl+B"));
             assert_eq!(shortcut_for_action::<QuickOpen>(), Some("Ctrl+P"));
             assert_eq!(shortcut_for_action::<ToggleScratchpadMode>(), Some("Ctrl+E"));
@@ -2183,7 +2199,7 @@ mod tests {
             assert_eq!(shortcut_for_action::<GoToBeginning>(), Some("Ctrl+Home"));
             assert_eq!(shortcut_for_action::<GoToEnd>(), Some("Ctrl+End"));
             assert_eq!(shortcut_for_action::<UnfoldBookmarkAtCursor>(), Some("Ctrl+Shift+]"));
-            assert_eq!(shortcut_for_action::<JoinLine>(), Some("Ctrl+J"));
+            assert_eq!(shortcut_for_action::<JoinLine>(), Some("Ctrl+Shift+J"));
             assert_eq!(shortcut_for_action::<ClearAllCustomBreaks>(), Some("Ctrl+Shift+Backspace"));
             assert_eq!(shortcut_for_action::<RemoveCustomBreaksInRange>(), Some("Shift+Enter"));
             assert_eq!(shortcut_for_action::<NextUnsavedChange>(), Some("Alt+F5"));

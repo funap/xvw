@@ -8,28 +8,14 @@ use super::Workspace;
 use crate::actions::*;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
+use crate::core::panel_layout::{DockArea, PanelId};
 use crate::ui::pane::{SplitDirection, TabContent};
-use crate::ui::panels::left_panel::LeftPanelTab;
-use crate::ui::workspace::activity_bar::Activity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScratchpadInsertMode {
     OffsetOnly,
     Text,
     HexBytes,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PanelActivityTransition {
-    pub(crate) target_tab: LeftPanelTab,
-    pub(crate) should_change_tab: bool,
-    pub(crate) should_open_panel: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PanelActivityToggleAction {
-    OpenOrSwitch(PanelActivityTransition),
-    Close,
 }
 
 #[derive(Clone)]
@@ -830,14 +816,14 @@ impl Workspace {
     }
 
     pub(crate) fn on_action_expand_all_structure(&mut self, _: &ExpandAllStructure, _: &mut Window, cx: &mut Context<Self>) {
-        let struct_tree = self.left_panel.read(cx).struct_tree.clone();
+        let struct_tree = self.panels.struct_tree.clone();
         struct_tree.update(cx, |panel, cx| {
             panel.expand_all(cx);
         });
     }
 
     pub(crate) fn on_action_collapse_all_structure(&mut self, _: &CollapseAllStructure, _: &mut Window, cx: &mut Context<Self>) {
-        let struct_tree = self.left_panel.read(cx).struct_tree.clone();
+        let struct_tree = self.panels.struct_tree.clone();
         struct_tree.update(cx, |panel, cx| {
             panel.collapse_all(cx);
         });
@@ -1170,9 +1156,9 @@ impl Workspace {
     pub(crate) fn create_new_scratchpad(&mut self, custom_title: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::service::ScratchService;
 
-        let current_path = self.scratchpad_panel.read(cx).file_path().to_path_buf();
+        let current_path = self.panels.scratchpad_panel.read(cx).file_path().to_path_buf();
         let (id, path) = if !current_path.exists() {
-            let id = self.scratchpad_panel.read(cx).id();
+            let id = self.panels.scratchpad_panel.read(cx).id();
             (id, current_path)
         } else {
             let open_ids: Vec<usize> = self.all_open_scratchpads(cx).iter().map(|sp| sp.read(cx).id()).collect();
@@ -1194,14 +1180,11 @@ impl Workspace {
             );
         }
 
-        self.scratchpad_panel.update(cx, |sp, cx| {
+        self.panels.scratchpad_panel.update(cx, |sp, cx| {
             sp.load_file(id, path, content, window, cx);
         });
         crate::ui::menus::update_application_menus(cx);
-        self.set_right_panel_visible(true, window, cx);
-        self.scratchpad_panel.update(cx, |sp, cx| {
-            sp.focus(window, cx);
-        });
+        self.activate_panel(PanelId::Scratchpad, window, cx);
         cx.notify();
     }
 
@@ -1269,17 +1252,14 @@ impl Workspace {
 
         let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let id = ScratchService::extract_id_from_filename(filename).unwrap_or_else(|| {
-            let open_ids = vec![self.scratchpad_panel.read(cx).id()];
+            let open_ids = vec![self.panels.scratchpad_panel.read(cx).id()];
             ScratchService::next_available_id(&open_ids)
         });
         let content = ScratchService::load_scratch(&path).unwrap_or_else(|_| DEFAULT_SCRATCHPAD_CONTENT.to_string());
-        self.scratchpad_panel.update(cx, |sp, cx| {
+        self.panels.scratchpad_panel.update(cx, |sp, cx| {
             sp.load_file(id, path, content, window, cx);
         });
-        self.set_right_panel_visible(true, window, cx);
-        self.scratchpad_panel.update(cx, |sp, cx| {
-            sp.focus(window, cx);
-        });
+        self.activate_panel(PanelId::Scratchpad, window, cx);
         cx.notify();
     }
 
@@ -1488,7 +1468,9 @@ impl Workspace {
         }
 
         if let Some(scratchpad) = self.any_scratchpad(cx) {
-            self.set_right_panel_visible(true, window, cx);
+            if scratchpad == self.panels.scratchpad_panel {
+                self.activate_panel(PanelId::Scratchpad, window, cx);
+            }
             scratchpad.update(cx, |sp, cx| {
                 sp.insert_text(&inserted_text, window, cx);
             });
@@ -1505,45 +1487,61 @@ impl Workspace {
     }
 
     pub(crate) fn on_action_open_visual_map(&mut self, _: &OpenVisualMap, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Map, window, cx);
+        self.activate_panel(PanelId::Map, window, cx);
     }
 
     pub(crate) fn on_action_toggle_left_panel(&mut self, _: &ToggleLeftPanel, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_left_panel_visible(!self.is_left_panel_visible, window, cx);
+        self.toggle_dock(DockArea::Left, window, cx);
+    }
+
+    pub(crate) fn on_action_toggle_bottom_panel(&mut self, _: &ToggleBottomPanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_dock(DockArea::Bottom, window, cx);
+    }
+
+    pub(crate) fn on_action_toggle_bottom_panel_maximized(&mut self, _: &ToggleBottomPanelMaximized, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_layout.toggle_dock_maximized(DockArea::Bottom) {
+            self.sync_panel_layout(true, false, cx);
+        }
     }
 
     pub(crate) fn on_action_toggle_right_panel(&mut self, _: &crate::actions::ToggleRightPanel, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_right_panel_visible {
-            self.update_scratchpad_for_active_file_if_untouched(window, cx);
-        }
-        self.set_right_panel_visible(!self.is_right_panel_visible, window, cx);
+        self.toggle_dock(DockArea::Right, window, cx);
+    }
+
+    pub(crate) fn on_action_reset_panel_layout(&mut self, _: &ResetPanelLayout, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_panel_layout(window, cx);
+    }
+
+    pub(crate) fn on_action_move_panel_to_dock(&mut self, action: &MovePanelToDock, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_panel_to_dock(action.panel, action.dock, None, window, cx);
+    }
+
+    pub(crate) fn on_action_reorder_panel_in_dock(&mut self, action: &ReorderPanelInDock, _window: &mut Window, cx: &mut Context<Self>) {
+        self.reorder_panel_in_dock(action.panel, action.delta, cx);
+    }
+
+    pub(crate) fn on_action_toggle_panel_visibility(&mut self, action: &TogglePanelVisibility, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_panel(action.panel, window, cx);
     }
 
     pub(crate) fn on_action_toggle_search_panel(&mut self, _: &crate::actions::ToggleSearchPanel, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_left_panel_visible || self.left_panel.read(cx).active_tab != LeftPanelTab::Search {
-            self.left_panel.update(cx, |p, cx| {
-                p.set_tab(LeftPanelTab::Search, cx);
-            });
-            self.set_left_panel_visible(true, window, cx);
-        }
-        let focus_handle = self.left_panel.read(cx).search_panel.read(cx).focus_handle(cx);
-        focus_handle.focus(window, cx);
+        self.activate_panel(PanelId::Search, window, cx);
     }
 
     pub(crate) fn on_action_show_files_tab(&mut self, _: &ShowFilesTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Files, window, cx);
+        self.activate_panel(PanelId::Files, window, cx);
     }
 
     pub(crate) fn on_action_show_search_tab(&mut self, _: &ShowSearchTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Search, window, cx);
+        self.activate_panel(PanelId::Search, window, cx);
     }
 
     pub(crate) fn on_action_show_strings_tab(&mut self, _: &ShowStringsTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Strings, window, cx);
+        self.activate_panel(PanelId::Strings, window, cx);
     }
 
     pub(crate) fn on_action_show_compression_tab(&mut self, _: &ShowCompressionTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Compression, window, cx);
+        self.activate_panel(PanelId::Compression, window, cx);
     }
 
     pub(crate) fn on_action_decompress_selection(&mut self, action: &DecompressSelection, window: &mut Window, cx: &mut Context<Self>) {
@@ -1611,27 +1609,31 @@ impl Workspace {
     }
 
     pub(crate) fn on_action_show_structure_tab(&mut self, _: &ShowStructureTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Structure, window, cx);
+        self.activate_panel(PanelId::Structure, window, cx);
     }
 
     pub(crate) fn on_action_show_inspector_tab(&mut self, _: &ShowInspectorTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Inspector, window, cx);
+        self.activate_panel(PanelId::Inspector, window, cx);
     }
 
     pub(crate) fn on_action_show_checksum_tab(&mut self, _: &ShowChecksumTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Checksum, window, cx);
+        self.activate_panel(PanelId::Checksum, window, cx);
     }
 
     pub(crate) fn on_action_show_bookmarks_tab(&mut self, _: &ShowBookmarksTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Bookmarks, window, cx);
+        self.activate_panel(PanelId::Bookmarks, window, cx);
     }
 
     pub(crate) fn on_action_show_patterns_tab(&mut self, _: &ShowPatternsTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Patterns, window, cx);
+        self.activate_panel(PanelId::Patterns, window, cx);
     }
 
     pub(crate) fn on_action_show_yara_tab(&mut self, _: &ShowYaraTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_activity(Activity::Yara, window, cx);
+        self.activate_panel(PanelId::Yara, window, cx);
+    }
+
+    pub(crate) fn on_action_show_scratchpad_tab(&mut self, _: &ShowScratchpadTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_panel(PanelId::Scratchpad, window, cx);
     }
 
     pub(crate) fn on_action_add_selection_to_patterns(&mut self, _: &AddSelectionToPatterns, window: &mut Window, cx: &mut Context<Self>) {
@@ -1651,81 +1653,11 @@ impl Workspace {
         if bytes.is_empty() {
             return;
         }
-        self.select_activity(Activity::Patterns, window, cx);
-        let pattern_panel = self.left_panel.read(cx).pattern_panel.clone();
+        self.activate_panel(PanelId::Patterns, window, cx);
+        let pattern_panel = self.panels.pattern_panel.clone();
         pattern_panel.update(cx, |panel, cx| {
             panel.start_new_pattern_from_bytes(&bytes, window, cx);
         });
-    }
-
-    pub(crate) fn activity_to_tab(activity: Activity) -> LeftPanelTab {
-        match activity {
-            Activity::Files => LeftPanelTab::Files,
-            Activity::Search => LeftPanelTab::Search,
-            Activity::Strings => LeftPanelTab::Strings,
-            Activity::Compression => LeftPanelTab::Compression,
-            Activity::Structure => LeftPanelTab::Structure,
-            Activity::Inspector => LeftPanelTab::Inspector,
-            Activity::Map => LeftPanelTab::Map,
-            Activity::Checksum => LeftPanelTab::Checksum,
-            Activity::Bookmarks => LeftPanelTab::Bookmarks,
-            Activity::Patterns => LeftPanelTab::Patterns,
-            Activity::Yara => LeftPanelTab::Yara,
-        }
-    }
-
-    pub(crate) fn compute_panel_activity_transition(is_left_panel_visible: bool, current_tab: LeftPanelTab, activity: Activity) -> PanelActivityTransition {
-        let target_tab = Self::activity_to_tab(activity);
-        let should_change_tab = current_tab != target_tab;
-        let should_open_panel = !is_left_panel_visible;
-        PanelActivityTransition {
-            target_tab,
-            should_change_tab,
-            should_open_panel,
-        }
-    }
-
-    pub(crate) fn compute_panel_activity_toggle_action(
-        is_left_panel_visible: bool,
-        current_tab: LeftPanelTab,
-        activity: Activity,
-    ) -> PanelActivityToggleAction {
-        let target_tab = Self::activity_to_tab(activity);
-        if is_left_panel_visible && current_tab == target_tab {
-            PanelActivityToggleAction::Close
-        } else {
-            PanelActivityToggleAction::OpenOrSwitch(Self::compute_panel_activity_transition(is_left_panel_visible, current_tab, activity))
-        }
-    }
-
-    pub(crate) fn toggle_activity(&mut self, activity: Activity, window: &mut Window, cx: &mut Context<Self>) {
-        let current_tab = self.left_panel.read(cx).active_tab;
-        match Self::compute_panel_activity_toggle_action(self.is_left_panel_visible, current_tab, activity) {
-            PanelActivityToggleAction::Close => {
-                self.set_left_panel_visible(false, window, cx);
-            }
-            PanelActivityToggleAction::OpenOrSwitch(_) => {
-                self.select_activity(activity, window, cx);
-            }
-        }
-    }
-    pub(crate) fn select_activity(&mut self, activity: Activity, window: &mut Window, cx: &mut Context<Self>) {
-        let current_tab = self.left_panel.read(cx).active_tab;
-        let transition = Self::compute_panel_activity_transition(self.is_left_panel_visible, current_tab, activity);
-
-        if transition.should_change_tab {
-            self.left_panel.update(cx, |p, cx| {
-                p.set_tab(transition.target_tab, cx);
-            });
-        }
-
-        if transition.should_open_panel || transition.should_change_tab {
-            self.set_left_panel_visible(true, window, cx);
-        }
-
-        let focus_handle = self.left_panel.read(cx).focus_handle(cx);
-        focus_handle.focus(window, cx);
-        cx.notify();
     }
 }
 

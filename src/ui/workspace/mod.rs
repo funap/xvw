@@ -3,9 +3,10 @@ use gpui_kit::*;
 
 use crate::actions::*;
 
+use crate::core::panel_layout::{DockArea, PanelId, PanelLayoutSettings};
 use crate::ui::pane::{PaneTree, PaneTreeEvent, TabContent};
 use crate::ui::panels::file_tree_panel::{FileTreePanel, FileTreePanelEvent};
-use crate::ui::panels::left_panel::{LeftPanel, LeftPanelTab};
+use crate::ui::panels::registry::PanelRegistry;
 use crate::ui::views::diff_view::DiffView;
 use crate::ui::views::editor_view::EditorView;
 
@@ -33,7 +34,7 @@ mod window;
 
 pub use window::init;
 
-pub use activity_bar::{Activity, ActivityBar, ActivityBarEvent};
+pub use activity_bar::{DockRail, DockRailEvent, RailKind};
 pub use status_bar::{StatusBar, StatusBarEvent};
 pub use title_bar::{AppTitleBar, AppTitleBarEvent, TitleBarState};
 
@@ -71,24 +72,19 @@ pub fn next_active_palette_kind(current: Option<PaletteKind>, incoming: PaletteK
     }
 }
 
-pub const DEFAULT_LEFT_PANEL_WIDTH: f32 = 250.0;
-pub const MIN_LEFT_PANEL_WIDTH: f32 = 140.0;
-pub const MAX_LEFT_PANEL_WIDTH: f32 = 800.0;
-
 pub struct Workspace {
     pub pane_tree: Entity<PaneTree>,
     pub title_bar: Entity<AppTitleBar>,
     pub status_bar: Entity<StatusBar>,
-    pub left_panel: Entity<LeftPanel>,
-    pub activity_bar: Entity<ActivityBar>,
+    pub panels: PanelRegistry,
+    pub panel_layout: PanelLayoutSettings,
+    pub left_rail: Entity<DockRail>,
+    pub right_rail: Entity<DockRail>,
     pub recent_definition_history: crate::core::structure::DefinitionHistory,
     pub recent_file_history: crate::core::recent_history::FileHistory,
-    pub is_left_panel_visible: bool,
-    pub left_panel_width: f32,
-    pub left_panel_resizable_state: Entity<ResizableState>,
-    pub scratchpad_panel: Entity<crate::ui::views::scratchpad_view::ScratchpadView>,
-    pub workspace_resizable_state: Entity<ResizableState>,
-    pub is_right_panel_visible: bool,
+    pub left_dock_resizable_state: Entity<ResizableState>,
+    pub bottom_dock_resizable_state: Entity<ResizableState>,
+    pub right_dock_resizable_state: Entity<ResizableState>,
     pub active_palette: Option<ActivePalette>,
     pub untitled_count: usize,
     pub(crate) force_close: bool,
@@ -195,274 +191,8 @@ impl Workspace {
         })
         .detach();
 
+        let panel_layout = cx.try_global::<PanelLayoutSettings>().cloned().unwrap_or_default().sanitized();
         let file_tree = cx.new(|cx| FileTreePanel::new("FILES", window, cx));
-        let left_panel = cx.new(|cx| LeftPanel::new(file_tree.clone(), window, cx));
-        let activity_bar = cx.new(ActivityBar::new);
-
-        cx.subscribe_in(&activity_bar, window, |this, _, event: &ActivityBarEvent, window, cx| match event {
-            ActivityBarEvent::Select(activity) => {
-                this.toggle_activity(*activity, window, cx);
-            }
-            ActivityBarEvent::OpenSettings => {
-                this.open_settings_view(window, cx);
-            }
-        })
-        .detach();
-
-        cx.observe(&left_panel, |this, _, cx| {
-            this.sync_activity_bar(cx);
-        })
-        .detach();
-
-        let status_bar = cx.new(StatusBar::new);
-        cx.subscribe_in(&status_bar, window, |this, _, event, window, cx| match event {
-            StatusBarEvent::ToggleLeftPanel => {
-                this.set_left_panel_visible(!this.is_left_panel_visible, window, cx);
-            }
-        })
-        .detach();
-
-        let (handles, bookmark_panel, pattern_panel, struct_tree) = {
-            let left_read = left_panel.read(cx);
-            (
-                [
-                    file_tree.read(cx).focus_handle(cx),
-                    left_read.search_panel.read(cx).focus_handle(cx),
-                    left_read.strings_panel.read(cx).focus_handle(cx),
-                    left_read.compression_panel.read(cx).focus_handle(cx),
-                    left_read.struct_tree.read(cx).focus_handle(cx),
-                    left_read.data_inspector.read(cx).focus_handle(cx),
-                    left_read.visual_map.read(cx).focus_handle(cx),
-                    left_read.checksum_panel.read(cx).focus_handle(cx),
-                    left_read.checksum_panel.read(cx).compare_input.read(cx).focus_handle(cx),
-                    left_read.bookmark_panel.read(cx).focus_handle(cx),
-                    left_read.pattern_panel.read(cx).focus_handle(cx),
-                ],
-                left_read.bookmark_panel.clone(),
-                left_read.pattern_panel.clone(),
-                left_read.struct_tree.clone(),
-            )
-        };
-
-        for handle in handles {
-            cx.on_focus_in(&handle, window, |this, _, cx| {
-                this.on_focus_changed(cx);
-                cx.notify();
-            })
-            .detach();
-        }
-
-        cx.subscribe_in(
-            &bookmark_panel,
-            window,
-            |this, _, event: &crate::ui::panels::bookmark_panel::BookmarkPanelEvent, _window, cx| match event {
-                crate::ui::panels::bookmark_panel::BookmarkPanelEvent::Export => {
-                    this.on_action_export_bookmarks(&crate::actions::ExportBookmarks, _window, cx);
-                }
-                crate::ui::panels::bookmark_panel::BookmarkPanelEvent::Import => {
-                    this.on_action_import_bookmarks(&crate::actions::ImportBookmarks, _window, cx);
-                }
-                crate::ui::panels::bookmark_panel::BookmarkPanelEvent::NavigateTo { offset, size } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let len = (*size).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(len), cx);
-                        });
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &pattern_panel,
-            window,
-            |this, _, event: &crate::ui::panels::pattern_panel::PatternPanelEvent, window, cx| match event {
-                crate::ui::panels::pattern_panel::PatternPanelEvent::Export => {
-                    this.on_action_export_patterns(&crate::actions::ExportPatterns, window, cx);
-                }
-                crate::ui::panels::pattern_panel::PatternPanelEvent::Import => {
-                    this.on_action_import_patterns(&crate::actions::ImportPatterns, window, cx);
-                }
-                crate::ui::panels::pattern_panel::PatternPanelEvent::NavigateTo { offset, len } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let span = (*len).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(span), cx);
-                        });
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &struct_tree,
-            window,
-            |this, _, event: &crate::ui::panels::struct_tree_panel::StructTreePanelEvent, window, cx| match event {
-                crate::ui::panels::struct_tree_panel::StructTreePanelEvent::NavigateTo { offset, size } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let len = (*size).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(len), cx);
-                        });
-                    }
-                }
-                crate::ui::panels::struct_tree_panel::StructTreePanelEvent::FocusEditor => {
-                    this.restore_editor_focus(window, cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &left_panel,
-            window,
-            |this, _, event: &crate::ui::panels::search_panel::SearchPanelEvent, window, cx| match event {
-                crate::ui::panels::search_panel::SearchPanelEvent::NavigateTo { offset, len } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let match_len = (*len).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
-                        });
-                    }
-                }
-                crate::ui::panels::search_panel::SearchPanelEvent::FocusEditor => {
-                    this.restore_editor_focus(window, cx);
-                }
-                crate::ui::panels::search_panel::SearchPanelEvent::OpenSettings(target) => {
-                    this.open_settings_view_at(Some(*target), window, cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &left_panel,
-            window,
-            |this, _, event: &crate::ui::panels::strings_panel::StringsPanelEvent, window, cx| match event {
-                crate::ui::panels::strings_panel::StringsPanelEvent::NavigateTo { offset, len } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let match_len = (*len).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
-                        });
-                    }
-                }
-                crate::ui::panels::strings_panel::StringsPanelEvent::FocusEditor => {
-                    this.restore_editor_focus(window, cx);
-                }
-                crate::ui::panels::strings_panel::StringsPanelEvent::OpenSettings(target) => {
-                    this.open_settings_view_at(Some(*target), window, cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &left_panel,
-            window,
-            |this, _, event: &crate::ui::panels::compression_panel::CompressionPanelEvent, window, cx| match event {
-                crate::ui::panels::compression_panel::CompressionPanelEvent::NavigateTo { offset, len } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let match_len = (*len).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
-                        });
-                    }
-                }
-                crate::ui::panels::compression_panel::CompressionPanelEvent::FocusEditor => {
-                    this.restore_editor_focus(window, cx);
-                }
-                crate::ui::panels::compression_panel::CompressionPanelEvent::OpenDecompressedDocument {
-                    algorithm,
-                    source_path,
-                    address,
-                    buffer,
-                } => {
-                    this.open_decompressed_document(*algorithm, source_path, *address, buffer.clone(), window, cx);
-                }
-                crate::ui::panels::compression_panel::CompressionPanelEvent::OpenSettings(target) => {
-                    this.open_settings_view_at(Some(*target), window, cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &left_panel,
-            window,
-            |this, _, event: &crate::ui::panels::yara_panel::YaraPanelEvent, window, cx| match event {
-                crate::ui::panels::yara_panel::YaraPanelEvent::NavigateTo { offset, len } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let match_len = (*len).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
-                        });
-                    }
-                }
-                crate::ui::panels::yara_panel::YaraPanelEvent::FocusEditor => {
-                    this.restore_editor_focus(window, cx);
-                }
-                crate::ui::panels::yara_panel::YaraPanelEvent::OpenSettings(target) => {
-                    this.open_settings_view_at(*target, window, cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &left_panel,
-            window,
-            |this, _, event: &crate::ui::panels::visual_map_panel::VisualMapPanelEvent, _window, cx| match event {
-                crate::ui::panels::visual_map_panel::VisualMapPanelEvent::NavigateTo { offset } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            view.scroll_to_byte_if_needed(*offset, cx);
-                        });
-                    }
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(
-            &left_panel,
-            window,
-            |this, _, event: &crate::ui::panels::checksum_panel::ChecksumPanelEvent, window, cx| match event {
-                crate::ui::panels::checksum_panel::ChecksumPanelEvent::NavigateTo { offset, len } => {
-                    if let Some(editor_view) = this.effective_editor_view(cx) {
-                        editor_view.update(cx, |view, cx| {
-                            let match_len = (*len).max(1);
-                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
-                        });
-                    }
-                }
-                crate::ui::panels::checksum_panel::ChecksumPanelEvent::FocusEditor => {
-                    this.restore_editor_focus(window, cx);
-                }
-            },
-        )
-        .detach();
-
-        cx.subscribe_in(&left_panel, window, |this, _, event: &FileTreePanelEvent, window, cx| match event {
-            FileTreePanelEvent::OpenFile { path, format, record_recent } => {
-                let action = if *record_recent {
-                    crate::actions::OpenFile::with_format(path.to_string_lossy().to_string(), *format)
-                } else {
-                    crate::actions::OpenFile::without_recording(path.to_string_lossy().to_string(), *format)
-                };
-                this.on_action_open_file(&action, window, cx);
-            }
-        })
-        .detach();
-
-        cx.on_focus_lost(window, |this, window, cx| {
-            if should_restore_focus_on_focus_lost(window.has_active_dialog(cx), this.active_palette.is_some()) {
-                this.restore_editor_focus(window, cx);
-            }
-        })
-        .detach();
 
         let recent_history = cx.global::<crate::settings::RecentHistoryState>().clone();
         let recent_definition_paths = recent_history.definitions.paths().to_vec();
@@ -502,8 +232,252 @@ impl Workspace {
             crate::ui::views::scratchpad_view::ScratchpadView::new_with_file(id, path, content, window, cx)
         });
 
-        let left_panel_resizable_state = cx.new(|_| ResizableState::default());
-        let workspace_resizable_state = cx.new(|_| ResizableState::default());
+        let panels = PanelRegistry::new(file_tree.clone(), scratchpad_panel, window, cx);
+        panels.sync_active_states(&panel_layout, cx);
+
+        let left_rail = cx.new(|cx| DockRail::new(RailKind::LeftAndBottom, panel_layout.clone(), cx));
+        let right_rail = cx.new(|cx| DockRail::new(RailKind::Right, panel_layout.clone(), cx));
+
+        for rail in [&left_rail, &right_rail] {
+            cx.subscribe_in(rail, window, |this, _, event: &DockRailEvent, window, cx| match event {
+                DockRailEvent::TogglePanel(panel) => {
+                    this.toggle_panel(*panel, window, cx);
+                }
+            })
+            .detach();
+        }
+
+        let status_bar = cx.new(StatusBar::new);
+        cx.subscribe_in(&status_bar, window, |this, _, event, window, cx| match event {
+            StatusBarEvent::ToggleLeftPanel => {
+                this.toggle_dock(DockArea::Left, window, cx);
+            }
+        })
+        .detach();
+
+        for handle in panels.all_focus_handles(cx) {
+            cx.on_focus_in(&handle, window, |this, _, cx| {
+                this.on_focus_changed(cx);
+                cx.notify();
+            })
+            .detach();
+        }
+
+        cx.subscribe_in(
+            &panels.bookmark_panel,
+            window,
+            |this, _, event: &crate::ui::panels::bookmark_panel::BookmarkPanelEvent, window, cx| match event {
+                crate::ui::panels::bookmark_panel::BookmarkPanelEvent::Export => {
+                    this.on_action_export_bookmarks(&crate::actions::ExportBookmarks, window, cx);
+                }
+                crate::ui::panels::bookmark_panel::BookmarkPanelEvent::Import => {
+                    this.on_action_import_bookmarks(&crate::actions::ImportBookmarks, window, cx);
+                }
+                crate::ui::panels::bookmark_panel::BookmarkPanelEvent::NavigateTo { offset, size } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let len = (*size).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(len), cx);
+                        });
+                    }
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.pattern_panel,
+            window,
+            |this, _, event: &crate::ui::panels::pattern_panel::PatternPanelEvent, window, cx| match event {
+                crate::ui::panels::pattern_panel::PatternPanelEvent::Export => {
+                    this.on_action_export_patterns(&crate::actions::ExportPatterns, window, cx);
+                }
+                crate::ui::panels::pattern_panel::PatternPanelEvent::Import => {
+                    this.on_action_import_patterns(&crate::actions::ImportPatterns, window, cx);
+                }
+                crate::ui::panels::pattern_panel::PatternPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let span = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(span), cx);
+                        });
+                    }
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.struct_tree,
+            window,
+            |this, _, event: &crate::ui::panels::struct_tree_panel::StructTreePanelEvent, window, cx| match event {
+                crate::ui::panels::struct_tree_panel::StructTreePanelEvent::NavigateTo { offset, size } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let len = (*size).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(len), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::struct_tree_panel::StructTreePanelEvent::FocusEditor => {
+                    this.restore_editor_focus(window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.search_panel,
+            window,
+            |this, _, event: &crate::ui::panels::search_panel::SearchPanelEvent, window, cx| match event {
+                crate::ui::panels::search_panel::SearchPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let match_len = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::search_panel::SearchPanelEvent::FocusEditor => {
+                    this.restore_editor_focus(window, cx);
+                }
+                crate::ui::panels::search_panel::SearchPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(Some(*target), window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.strings_panel,
+            window,
+            |this, _, event: &crate::ui::panels::strings_panel::StringsPanelEvent, window, cx| match event {
+                crate::ui::panels::strings_panel::StringsPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let match_len = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::strings_panel::StringsPanelEvent::FocusEditor => {
+                    this.restore_editor_focus(window, cx);
+                }
+                crate::ui::panels::strings_panel::StringsPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(Some(*target), window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.compression_panel,
+            window,
+            |this, _, event: &crate::ui::panels::compression_panel::CompressionPanelEvent, window, cx| match event {
+                crate::ui::panels::compression_panel::CompressionPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let match_len = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::compression_panel::CompressionPanelEvent::FocusEditor => {
+                    this.restore_editor_focus(window, cx);
+                }
+                crate::ui::panels::compression_panel::CompressionPanelEvent::OpenDecompressedDocument {
+                    algorithm,
+                    source_path,
+                    address,
+                    buffer,
+                } => {
+                    this.open_decompressed_document(*algorithm, source_path, *address, buffer.clone(), window, cx);
+                }
+                crate::ui::panels::compression_panel::CompressionPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(Some(*target), window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.yara_panel,
+            window,
+            |this, _, event: &crate::ui::panels::yara_panel::YaraPanelEvent, window, cx| match event {
+                crate::ui::panels::yara_panel::YaraPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let match_len = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::yara_panel::YaraPanelEvent::FocusEditor => {
+                    this.restore_editor_focus(window, cx);
+                }
+                crate::ui::panels::yara_panel::YaraPanelEvent::OpenSettings(target) => {
+                    this.open_settings_view_at(*target, window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.visual_map,
+            window,
+            |this, _, event: &crate::ui::panels::visual_map_panel::VisualMapPanelEvent, _window, cx| match event {
+                crate::ui::panels::visual_map_panel::VisualMapPanelEvent::NavigateTo { offset } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            view.scroll_to_byte_if_needed(*offset, cx);
+                        });
+                    }
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(
+            &panels.checksum_panel,
+            window,
+            |this, _, event: &crate::ui::panels::checksum_panel::ChecksumPanelEvent, window, cx| match event {
+                crate::ui::panels::checksum_panel::ChecksumPanelEvent::NavigateTo { offset, len } => {
+                    if let Some(editor_view) = this.effective_editor_view(cx) {
+                        editor_view.update(cx, |view, cx| {
+                            let match_len = (*len).max(1);
+                            view.scroll_to_range_if_needed(*offset..offset.saturating_add(match_len), cx);
+                        });
+                    }
+                }
+                crate::ui::panels::checksum_panel::ChecksumPanelEvent::FocusEditor => {
+                    this.restore_editor_focus(window, cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe_in(&panels.file_tree, window, |this, _, event: &FileTreePanelEvent, window, cx| match event {
+            FileTreePanelEvent::OpenFile { path, format, record_recent } => {
+                let action = if *record_recent {
+                    crate::actions::OpenFile::with_format(path.to_string_lossy().to_string(), *format)
+                } else {
+                    crate::actions::OpenFile::without_recording(path.to_string_lossy().to_string(), *format)
+                };
+                this.on_action_open_file(&action, window, cx);
+            }
+        })
+        .detach();
+
+        cx.on_focus_lost(window, |this, window, cx| {
+            if should_restore_focus_on_focus_lost(window.has_active_dialog(cx), this.active_palette.is_some()) {
+                this.restore_editor_focus(window, cx);
+            }
+        })
+        .detach();
+
+        let left_dock_resizable_state = cx.new(|_| ResizableState::default());
+        let bottom_dock_resizable_state = cx.new(|_| ResizableState::default());
+        let right_dock_resizable_state = cx.new(|_| ResizableState::default());
 
         cx.observe_global::<crate::app_state::InsertModeState>(|this, cx| {
             this.sync_native_menus(cx);
@@ -529,7 +503,6 @@ impl Workspace {
         })
         .detach();
 
-        let file_tree = left_panel.read(cx).file_tree.clone();
         cx.observe(&file_tree, |this, _, cx| {
             this.sync_native_menus(cx);
         })
@@ -539,16 +512,15 @@ impl Workspace {
             pane_tree,
             title_bar,
             status_bar,
-            left_panel,
-            activity_bar,
+            panels,
+            panel_layout,
+            left_rail,
+            right_rail,
             recent_definition_history: recent_history.definitions,
             recent_file_history: recent_history.files,
-            is_left_panel_visible: true,
-            left_panel_width: DEFAULT_LEFT_PANEL_WIDTH,
-            left_panel_resizable_state,
-            scratchpad_panel,
-            workspace_resizable_state,
-            is_right_panel_visible: false,
+            left_dock_resizable_state,
+            bottom_dock_resizable_state,
+            right_dock_resizable_state,
             active_palette: None,
             untitled_count: 0,
             force_close: false,
@@ -565,10 +537,9 @@ impl Workspace {
             selection_decompress_generation: 0,
         };
 
-        workspace.left_panel.update(cx, |panel, cx| {
-            panel.set_structure_definition_history(&recent_definition_paths, cx);
-            panel.set_file_history(&recent_file_entries, cx);
-        });
+        workspace.panels.set_structure_definition_history(&recent_definition_paths, cx);
+        workspace.panels.set_file_history(&recent_file_entries, cx);
+        workspace.sync_title_bar(cx);
         workspace.sync_native_menus(cx);
 
         workspace
@@ -642,7 +613,7 @@ impl Workspace {
         let has_scratch = self.active_scratchpad(cx).is_some();
         let active_diff = self.active_diff_view(cx);
         let has_diff = active_diff.is_some();
-        let has_open_folder = self.left_panel.read(cx).file_tree.read(cx).root_path().is_some();
+        let has_open_folder = self.panels.file_tree.read(cx).root_path().is_some();
         let is_insert_mode = crate::app_state::InsertModeState::is_enabled(cx);
 
         let all_groups = self.pane_tree.read(cx).all_groups();
@@ -979,8 +950,8 @@ impl Workspace {
     }
 
     pub fn active_scratchpad(&self, cx: &App) -> Option<Entity<crate::ui::views::scratchpad_view::ScratchpadView>> {
-        if self.is_right_panel_visible {
-            return Some(self.scratchpad_panel.clone());
+        if self.panel_layout.is_panel_visible(PanelId::Scratchpad) {
+            return Some(self.panels.scratchpad_panel.clone());
         }
         self.pane_tree
             .read(cx)
@@ -1004,14 +975,14 @@ impl Workspace {
                 }
             }
         }
-        Some(self.scratchpad_panel.clone())
+        Some(self.panels.scratchpad_panel.clone())
     }
 
     #[allow(dead_code)]
     pub fn all_open_scratchpads(&self, cx: &App) -> Vec<Entity<crate::ui::views::scratchpad_view::ScratchpadView>> {
         let mut scratches = Vec::new();
-        if self.is_right_panel_visible {
-            scratches.push(self.scratchpad_panel.clone());
+        if self.panel_layout.is_panel_visible(PanelId::Scratchpad) {
+            scratches.push(self.panels.scratchpad_panel.clone());
         }
         for group in self.pane_tree.read(cx).all_groups() {
             for tab in &group.read(cx).tabs {
@@ -1021,7 +992,7 @@ impl Workspace {
             }
         }
         if scratches.is_empty() {
-            scratches.push(self.scratchpad_panel.clone());
+            scratches.push(self.panels.scratchpad_panel.clone());
         }
         scratches
     }
@@ -1121,13 +1092,13 @@ impl Workspace {
     /// Updates the scratchpad panel to link to the active file in its frontmatter
     /// if the scratchpad has not yet been edited or saved to disk.
     pub(crate) fn update_scratchpad_for_active_file_if_untouched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scratchpad_panel.read(cx).is_untouched()
+        if self.panels.scratchpad_panel.read(cx).is_untouched()
             && let Some(target_path) = self.active_file_path(cx)
         {
-            let id = self.scratchpad_panel.read(cx).id();
-            let path = self.scratchpad_panel.read(cx).file_path().to_path_buf();
+            let id = self.panels.scratchpad_panel.read(cx).id();
+            let path = self.panels.scratchpad_panel.read(cx).file_path().to_path_buf();
             let content = crate::ui::views::scratchpad_view::default_content_for_target(Some(&target_path), None);
-            self.scratchpad_panel.update(cx, |sp, cx| {
+            self.panels.scratchpad_panel.update(cx, |sp, cx| {
                 sp.load_file(id, path, content, window, cx);
             });
         }
@@ -1188,10 +1159,8 @@ impl Workspace {
     pub(crate) fn publish_recent_history(&mut self, cx: &mut Context<Self>) {
         let definition_paths = self.recent_definition_history.paths().to_vec();
         let file_entries = self.recent_file_history.entries().to_vec();
-        self.left_panel.update(cx, |panel, cx| {
-            panel.set_structure_definition_history(&definition_paths, cx);
-            panel.set_file_history(&file_entries, cx);
-        });
+        self.panels.set_structure_definition_history(&definition_paths, cx);
+        self.panels.set_file_history(&file_entries, cx);
 
         let definitions = self.recent_definition_history.clone();
         let files = self.recent_file_history.clone();
@@ -1218,14 +1187,12 @@ impl Workspace {
         self.recent_file_history = recent_history.files;
         let definition_paths = self.recent_definition_history.paths().to_vec();
         let file_entries = self.recent_file_history.entries().to_vec();
-        self.left_panel.update(cx, |panel, cx| {
-            if definitions_changed {
-                panel.set_structure_definition_history(&definition_paths, cx);
-            }
-            if files_changed {
-                panel.set_file_history(&file_entries, cx);
-            }
-        });
+        if definitions_changed {
+            self.panels.set_structure_definition_history(&definition_paths, cx);
+        }
+        if files_changed {
+            self.panels.set_file_history(&file_entries, cx);
+        }
         cx.notify();
     }
 
@@ -1291,9 +1258,7 @@ impl Workspace {
             }
         });
         if editor_changed {
-            self.left_panel.update(cx, |panel, cx| {
-                panel.set_editor(effective_editor, cx);
-            });
+            self.panels.set_editor(effective_editor, cx);
         }
         self.on_focus_changed(cx);
         self.sync_native_menus(cx);
@@ -1319,58 +1284,16 @@ impl Workspace {
             document_title,
             is_dirty,
             is_read_only,
-            is_left_panel_visible: self.is_left_panel_visible,
-            is_right_panel_visible: self.is_right_panel_visible,
+            is_left_panel_visible: self.panel_layout.left.visible,
+            is_bottom_panel_visible: self.panel_layout.bottom.visible,
+            is_right_panel_visible: self.panel_layout.right.visible,
+            has_left_panels: !self.panel_layout.left.panels.is_empty(),
+            has_bottom_panels: !self.panel_layout.bottom.panels.is_empty(),
+            has_right_panels: !self.panel_layout.right.panels.is_empty(),
         };
         self.title_bar.update(cx, |tb, cx| {
             tb.set_state(state, cx);
         });
-    }
-
-    pub(crate) fn set_left_panel_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_left_panel_visible != visible {
-            self.is_left_panel_visible = visible;
-
-            self.workspace_resizable_state.update(cx, |state, _| {
-                state.clear();
-            });
-            self.left_panel_resizable_state.update(cx, |state, _| {
-                state.clear();
-            });
-
-            if visible {
-                let focus_handle = self.left_panel.read(cx).focus_handle(cx);
-                focus_handle.focus(window, cx);
-            } else {
-                self.restore_editor_focus(window, cx);
-            }
-
-            self.sync_activity_bar(cx);
-            self.sync_title_bar(cx);
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn set_right_panel_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_right_panel_visible != visible {
-            self.is_right_panel_visible = visible;
-
-            self.workspace_resizable_state.update(cx, |state, _| {
-                state.clear();
-            });
-
-            if visible {
-                self.scratchpad_panel.update(cx, |sp, cx| {
-                    sp.focus(window, cx);
-                });
-            } else {
-                self.restore_editor_focus(window, cx);
-            }
-
-            self.sync_native_menus(cx);
-            self.sync_title_bar(cx);
-            cx.notify();
-        }
     }
 
     pub(crate) fn open_editor_view(
@@ -1517,7 +1440,7 @@ impl Workspace {
             has_active_diff_view: active_diff_view.is_some(),
             has_active_tab_scratchpad: active_tab_scratchpad.is_some(),
             has_any_active_tab: active_tab_focus_handle.is_some(),
-            is_right_panel_visible: self.is_right_panel_visible,
+            is_right_panel_visible: self.panel_layout.is_panel_visible(PanelId::Scratchpad),
         });
 
         match target {
@@ -1549,7 +1472,7 @@ impl Workspace {
                 }
             }
             FocusRestoreTarget::RightPanelScratchpad => {
-                self.scratchpad_panel.update(cx, |sp, cx| {
+                self.panels.scratchpad_panel.update(cx, |sp, cx| {
                     sp.focus(window, cx);
                 });
             }
@@ -1594,7 +1517,7 @@ impl Workspace {
         let mut candidates = Vec::new();
         let mut seen_paths = std::collections::HashSet::new();
 
-        let workspace_root = self.left_panel.read(cx).file_tree.read(cx).root_path().cloned();
+        let workspace_root = self.panels.file_tree.read(cx).root_path().cloned();
         let canonical_root = workspace_root.as_deref().and_then(|root| root.canonicalize().ok());
 
         // 1. Recent Files
@@ -1764,46 +1687,137 @@ impl Workspace {
         });
     }
     fn on_focus_changed(&self, cx: &mut Context<Self>) {
-        self.left_panel.update(cx, |panel, cx| {
-            panel.file_tree.update(cx, |_, cx| cx.notify());
-            panel.strings_panel.update(cx, |_, cx| cx.notify());
-            panel.compression_panel.update(cx, |_, cx| cx.notify());
-            panel.struct_tree.update(cx, |_, cx| cx.notify());
-            panel.data_inspector.update(cx, |_, cx| cx.notify());
-            panel.visual_map.update(cx, |_, cx| cx.notify());
-            panel.checksum_panel.update(cx, |_, cx| cx.notify());
-        });
+        self.panels.notify_focus_change(cx);
 
         for group in self.pane_tree.read(cx).all_groups() {
             group.update(cx, |_, cx| cx.notify());
         }
     }
 
-    fn sync_activity_bar(&self, cx: &mut Context<Self>) {
-        let is_visible = self.is_left_panel_visible;
-        let active_tab = self.left_panel.update(cx, |panel, cx| {
-            panel.set_panel_visible(is_visible, cx);
-            panel.active_tab
+    pub(crate) fn clear_dock_resizables(&self, cx: &mut App) {
+        self.left_dock_resizable_state.update(cx, |state, _| state.clear());
+        self.bottom_dock_resizable_state.update(cx, |state, _| state.clear());
+        self.right_dock_resizable_state.update(cx, |state, _| state.clear());
+    }
+
+    pub(crate) fn sync_panel_layout(&mut self, clear_resizables: bool, persist: bool, cx: &mut Context<Self>) {
+        if clear_resizables {
+            self.clear_dock_resizables(cx);
+        }
+        self.panels.sync_active_states(&self.panel_layout, cx);
+        let snapshot = self.panel_layout.clone();
+        self.left_rail.update(cx, |rail, cx| {
+            rail.set_layout(snapshot.clone(), cx);
         });
-        self.activity_bar.update(cx, |activity_bar, cx| {
-            if is_visible {
-                match active_tab {
-                    LeftPanelTab::Files => activity_bar.set_activity(Some(Activity::Files), cx),
-                    LeftPanelTab::Search => activity_bar.set_activity(Some(Activity::Search), cx),
-                    LeftPanelTab::Strings => activity_bar.set_activity(Some(Activity::Strings), cx),
-                    LeftPanelTab::Compression => activity_bar.set_activity(Some(Activity::Compression), cx),
-                    LeftPanelTab::Structure => activity_bar.set_activity(Some(Activity::Structure), cx),
-                    LeftPanelTab::Inspector => activity_bar.set_activity(Some(Activity::Inspector), cx),
-                    LeftPanelTab::Map => activity_bar.set_activity(Some(Activity::Map), cx),
-                    LeftPanelTab::Checksum => activity_bar.set_activity(Some(Activity::Checksum), cx),
-                    LeftPanelTab::Bookmarks => activity_bar.set_activity(Some(Activity::Bookmarks), cx),
-                    LeftPanelTab::Patterns => activity_bar.set_activity(Some(Activity::Patterns), cx),
-                    LeftPanelTab::Yara => activity_bar.set_activity(Some(Activity::Yara), cx),
-                }
+        self.right_rail.update(cx, |rail, cx| {
+            rail.set_layout(snapshot.clone(), cx);
+        });
+        self.sync_title_bar(cx);
+        if persist {
+            if cx.has_global::<PanelLayoutSettings>() {
+                cx.update_global::<PanelLayoutSettings, _>(|global, _| {
+                    *global = snapshot;
+                });
             } else {
-                activity_bar.set_activity(None, cx);
+                cx.set_global(snapshot);
             }
-        });
+            crate::settings::save_current(cx);
+        }
+        self.sync_native_menus(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_panel(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.panel_layout.toggle_panel(panel) {
+            crate::core::panel_layout::PanelToggleResult::Closed(_) => {
+                self.restore_editor_focus(window, cx);
+                self.sync_panel_layout(true, true, cx);
+            }
+            crate::core::panel_layout::PanelToggleResult::Opened { panel, .. } => {
+                if panel == PanelId::Scratchpad {
+                    self.update_scratchpad_for_active_file_if_untouched(window, cx);
+                }
+                self.sync_panel_layout(true, true, cx);
+                self.panels.focus_panel(panel, window, cx);
+            }
+        }
+    }
+
+    pub(crate) fn activate_panel(&mut self, panel: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        if panel == PanelId::Scratchpad && !self.panel_layout.is_panel_visible(PanelId::Scratchpad) {
+            self.update_scratchpad_for_active_file_if_untouched(window, cx);
+        }
+        let was_visible = self.panel_layout.is_panel_visible(panel);
+        self.panel_layout.activate_panel(panel);
+        if !was_visible {
+            self.sync_panel_layout(true, true, cx);
+        }
+        self.panels.focus_panel(panel, window, cx);
+    }
+
+    pub(crate) fn toggle_dock(&mut self, area: DockArea, window: &mut Window, cx: &mut Context<Self>) {
+        match self.panel_layout.toggle_dock(area) {
+            None => {}
+            Some(true) => {
+                let active = self.panel_layout.visible_panel(area);
+                if active == Some(PanelId::Scratchpad) {
+                    self.update_scratchpad_for_active_file_if_untouched(window, cx);
+                }
+                self.sync_panel_layout(true, true, cx);
+                if let Some(panel) = active {
+                    self.panels.focus_panel(panel, window, cx);
+                }
+            }
+            Some(false) => {
+                self.restore_editor_focus(window, cx);
+                self.sync_panel_layout(true, true, cx);
+            }
+        }
+    }
+
+    pub(crate) fn set_dock_visible(&mut self, area: DockArea, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panel_layout.set_dock_visible(area, visible) {
+            return;
+        }
+        if visible {
+            let active = self.panel_layout.visible_panel(area);
+            if active == Some(PanelId::Scratchpad) {
+                self.update_scratchpad_for_active_file_if_untouched(window, cx);
+            }
+            self.sync_panel_layout(true, true, cx);
+            if let Some(panel) = active {
+                self.panels.focus_panel(panel, window, cx);
+            }
+        } else {
+            self.restore_editor_focus(window, cx);
+            self.sync_panel_layout(true, true, cx);
+        }
+    }
+
+    pub(crate) fn move_panel_to_dock(&mut self, panel: PanelId, target_area: DockArea, target_index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let res = self.panel_layout.move_panel(panel, target_area, target_index);
+        if !res.changed {
+            return;
+        }
+        let cross_dock = res.source_area != res.target_area;
+        self.sync_panel_layout(cross_dock, true, cx);
+        if res.opened_target {
+            self.panels.focus_panel(panel, window, cx);
+        }
+    }
+
+    pub(crate) fn reorder_panel_in_dock(&mut self, panel: PanelId, delta: isize, cx: &mut Context<Self>) {
+        if self.panel_layout.reorder_panel(panel, delta) {
+            self.sync_panel_layout(false, true, cx);
+        }
+    }
+
+    pub(crate) fn reset_panel_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_layout.reset_to_default();
+        self.sync_panel_layout(true, true, cx);
+        if let Some(active) = self.panel_layout.visible_panel(DockArea::Left) {
+            self.panels.focus_panel(active, window, cx);
+        }
     }
 }
 

@@ -58,7 +58,8 @@ status_bar:
   desc_hex_address: "dirección hex %{addr}"
   desc_dec_address: "dirección decimal %{addr}"
   find_ellipsis: "Buscar..."
-  toggle_scratchpad: "Alternar bloc de notas"
+  toggle_bottom_panel: "Alternar panel inferior"
+  toggle_right_panel: "Alternar panel derecho"
 
 errors:
   fill:
@@ -487,7 +488,8 @@ menu:
     title: "Ver"
     command_palette: "Paleta de comandos..."
     toggle_left_panel: "Alternar panel izquierdo"
-    toggle_right_panel: "Alternar panel derecho (Bloc de notas)"
+    toggle_bottom_panel: "Alternar panel inferior"
+    toggle_right_panel: "Alternar panel derecho"
     focus_active_editor: "Enfocar editor activo"
     panels: "Paneles"
     panel_files: "Archivos"
@@ -501,6 +503,8 @@ menu:
     panel_bookmarks: "Marcadores"
     panel_patterns: "Coincidencia de patrones"
     panel_yara: "Escaneo YARA"
+    panel_scratchpad: "Bloc de notas"
+    reset_panel_layout: "Restablecer diseño de paneles"
     zoom_in: "Acercar"
     zoom_out: "Alejar"
     reset_zoom: "Restablecer zoom"
@@ -581,7 +585,8 @@ notification:
 
 title_bar:
   toggle_left_panel_tooltip: "Alternar panel izquierdo (%{shortcut})"
-  toggle_scratchpad_tooltip: "Alternar bloc de notas (%{shortcut})"
+  toggle_bottom_panel_tooltip: "Alternar panel inferior (%{shortcut})"
+  toggle_right_panel_tooltip: "Alternar panel derecho (%{shortcut})"
   settings_tooltip: "Ajustes (%{shortcut})"
   about_tooltip: "Acerca de xvw"
 
@@ -597,7 +602,18 @@ activity_bar:
   bookmarks: "Marcadores"
   patterns: "Coincidencia de patrones"
   yara: "Escaneo YARA"
-  settings: "Ajustes (%{shortcut})"
+  scratchpad: "Bloc de notas"
+  drop_left: "Izq."
+  drop_bottom: "Inf."
+  drop_right: "Der."
+  menu_move_left: "Mover a la izquierda"
+  menu_move_bottom: "Mover abajo"
+  menu_move_right: "Mover a la derecha"
+  menu_move_up: "Mover arriba"
+  menu_move_down: "Mover abajo"
+  menu_show_panel: "Mostrar panel"
+  menu_hide_panel: "Ocultar panel"
+  menu_reset_layout: "Restablecer diseño de paneles"
 
 welcome:
   open_file: "Abrir archivo..."
@@ -1025,6 +1041,11 @@ panel_labels:
     extended: "Extendido"
 
 panel:
+  dock:
+    maximize_tooltip: "Maximizar panel inferior"
+    restore_tooltip: "Restaurar panel inferior"
+    close_tooltip: "Cerrar panel"
+    empty_hint: "No hay paneles en este acoplamiento"
   common:
     no_active_file: "Sin archivo activo"
     no_active_file_lower: "Sin archivo activo"

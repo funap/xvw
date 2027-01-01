@@ -2,7 +2,7 @@ use crate::ui::icon::IconName;
 use crate::ui::menus::MenuEditorState;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, StyledExt, TitleBar, button::Button, h_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt, TitleBar, button::Button, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Action, Anchor, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
@@ -34,7 +34,11 @@ pub struct TitleBarState {
     pub is_dirty: bool,
     pub is_read_only: bool,
     pub is_left_panel_visible: bool,
+    pub is_bottom_panel_visible: bool,
     pub is_right_panel_visible: bool,
+    pub has_left_panels: bool,
+    pub has_bottom_panels: bool,
+    pub has_right_panels: bool,
 }
 
 /// Formats the native OS window title from the active document title and dirty state.
@@ -71,6 +75,8 @@ impl AppTitleBar {
             app_menu_bar,
             state: TitleBarState {
                 is_left_panel_visible: true,
+                has_left_panels: true,
+                has_right_panels: true,
                 ..Default::default()
             },
             last_window_title: "XVW".to_string(),
@@ -152,7 +158,8 @@ impl Render for AppTitleBar {
         };
 
         let left_panel_tooltip = rust_i18n::t!("title_bar.toggle_left_panel_tooltip", shortcut = if is_macos { "⌘B" } else { "Ctrl+B" }).into_owned();
-        let right_panel_tooltip = rust_i18n::t!("title_bar.toggle_scratchpad_tooltip", shortcut = if is_macos { "⌥⌘B" } else { "Alt+Ctrl+B" }).into_owned();
+        let bottom_panel_tooltip = rust_i18n::t!("title_bar.toggle_bottom_panel_tooltip", shortcut = if is_macos { "⌘J" } else { "Ctrl+J" }).into_owned();
+        let right_panel_tooltip = rust_i18n::t!("title_bar.toggle_right_panel_tooltip", shortcut = if is_macos { "⌥⌘B" } else { "Alt+Ctrl+B" }).into_owned();
         let settings_tooltip = rust_i18n::t!("title_bar.settings_tooltip", shortcut = if is_macos { "⌘," } else { "Ctrl+," }).into_owned();
         let about_tooltip = rust_i18n::t!("title_bar.about_tooltip").into_owned();
 
@@ -172,6 +179,7 @@ impl Render for AppTitleBar {
                     Button::new("toggle-left-panel")
                         .small()
                         .ghost()
+                        .disabled(!self.state.has_left_panels)
                         .selected(self.state.is_left_panel_visible)
                         .icon(IconName::PanelLeft)
                         .tooltip(left_panel_tooltip)
@@ -184,9 +192,26 @@ impl Render for AppTitleBar {
                         })),
                 )
                 .child(
-                    Button::new("toggle-scratchpad-panel")
+                    Button::new("toggle-bottom-panel")
                         .small()
                         .ghost()
+                        .disabled(!self.state.has_bottom_panels)
+                        .selected(self.state.is_bottom_panel_visible)
+                        .icon(IconName::PanelBottom)
+                        .tooltip(bottom_panel_tooltip)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::ToggleBottomPanel), cx);
+                        })),
+                )
+                .child(
+                    Button::new("toggle-right-panel")
+                        .small()
+                        .ghost()
+                        .disabled(!self.state.has_right_panels)
                         .selected(self.state.is_right_panel_visible)
                         .icon(IconName::PanelRight)
                         .tooltip(right_panel_tooltip)

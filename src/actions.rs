@@ -138,7 +138,36 @@ pub struct ToggleSyncScroll;
 pub struct ToggleLeftPanel;
 
 #[derive(Clone, PartialEq, Debug, Action)]
+pub struct ToggleBottomPanel;
+
+#[derive(Clone, PartialEq, Debug, Action)]
+pub struct ToggleBottomPanelMaximized;
+
+#[derive(Clone, PartialEq, Debug, Action)]
 pub struct ToggleRightPanel;
+
+#[derive(Clone, PartialEq, Action)]
+pub struct ResetPanelLayout;
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = app, no_json)]
+pub struct MovePanelToDock {
+    pub panel: crate::core::panel_layout::PanelId,
+    pub dock: crate::core::panel_layout::DockArea,
+}
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = app, no_json)]
+pub struct ReorderPanelInDock {
+    pub panel: crate::core::panel_layout::PanelId,
+    pub delta: isize,
+}
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = app, no_json)]
+pub struct TogglePanelVisibility {
+    pub panel: crate::core::panel_layout::PanelId,
+}
 
 #[derive(Clone, PartialEq, Action)]
 pub struct OpenSettings;
@@ -653,6 +682,9 @@ pub struct ImportPatterns;
 
 #[derive(Clone, PartialEq, Action)]
 pub struct ShowYaraTab;
+
+#[derive(Clone, PartialEq, Action)]
+pub struct ShowScratchpadTab;
 
 /// Imports a Motorola S-Record or Intel HEX file.
 #[derive(Clone, PartialEq, Action)]
