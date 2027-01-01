@@ -490,7 +490,7 @@ mod tests {
         let layout = PanelLayoutSettings {
             left: DockState {
                 panels: vec![PanelId::Files, PanelId::Files, PanelId::Search],
-                active: Some(PanelId::Yara),
+                active: Some(PanelId::Scratchpad),
                 visible: true,
                 size: -10.0,
                 maximized: false,
