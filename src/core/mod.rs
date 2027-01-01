@@ -16,6 +16,7 @@ pub mod clipboard;
 pub mod encoding;
 pub mod format;
 pub mod layout;
+pub mod panel_layout;
 pub mod radix;
 
 // Search, navigation & annotations
