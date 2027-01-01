@@ -132,6 +132,7 @@ pub struct YaraPanel {
     // Diagnostics indexed by canonical path from the latest scan
     diagnostics_by_path: HashMap<PathBuf, Vec<YaraCompileDiagnostic>>,
     is_panel_active: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     _editor_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -231,6 +232,7 @@ impl YaraPanel {
             cached_states: YaraStateCache::new(MAX_CACHED_STATES),
             diagnostics_by_path: HashMap::new(),
             is_panel_active: false,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _editor_subscription: None,
             _subscriptions: subscriptions,
         };
@@ -248,6 +250,13 @@ impl YaraPanel {
             self.refresh_cache_stats(cx);
         }
         cx.notify();
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
+        }
     }
 
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
@@ -729,10 +738,13 @@ impl YaraPanel {
         let visible_rows = flatten_visible_rule_nodes(&rule_tree, &self.expanded_folders, &rule_filter);
         let has_sources = cx.try_global::<YaraSettings>().is_some_and(|s| !s.rule_sources.is_empty());
 
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
         let header = h_flex()
             .w_full()
+            .flex_shrink_0()
             .px_2()
-            .py_1p5()
+            .when(is_horizontal, |el| el.py_1())
+            .when(!is_horizontal, |el| el.py_1p5())
             .items_center()
             .justify_between()
             .gap_1()
@@ -811,6 +823,8 @@ impl YaraPanel {
                 .into_any_element()
         } else if !has_sources {
             v_flex()
+                .id("yara-empty-sources-scroll")
+                .when(is_horizontal, |el| el.flex_1().min_h_0().overflow_y_scroll())
                 .px_3()
                 .py_3()
                 .gap_2()
@@ -1108,21 +1122,35 @@ impl YaraPanel {
             }
 
             let _ = window;
+            let rules_scroll = div()
+                .id("yara-rules-scroll")
+                .w_full()
+                .overflow_y_scroll()
+                .when(is_horizontal, |el| el.flex_1().min_h_0())
+                .when(!is_horizontal, |el| el.max_h(px(220.0)))
+                .child(rows_el);
             v_flex()
                 .w_full()
+                .when(is_horizontal, |el| el.flex_1().min_h_0())
                 .child(
-                    div().px_2().pt_1p5().pb_1().child(
+                    div().px_2().pt_1p5().pb_1().flex_shrink_0().child(
                         Input::new(&self.rule_filter_input)
                             .xsmall()
                             .prefix(Icon::new(IconName::Search).size_3p5().text_color(theme.muted_foreground))
                             .cleanable(true),
                     ),
                 )
-                .child(div().id("yara-rules-scroll").w_full().max_h(px(220.0)).overflow_y_scroll().child(rows_el))
+                .child(rules_scroll)
                 .into_any_element()
         };
 
-        v_flex().w_full().flex_shrink_0().child(header).child(body).into_any_element()
+        v_flex()
+            .w_full()
+            .when(is_horizontal, |el| el.flex_1().min_h_0().overflow_hidden())
+            .when(!is_horizontal, |el| el.flex_shrink_0())
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
 
     fn render_results_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1299,20 +1327,37 @@ impl YaraPanel {
             YaraResultSort::FirstOffset => t!("panel.yara.sort_offset").into_owned(),
         };
 
-        container = container
-            .child(
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+        let sort_btn = Button::new("yara-sort-cycle")
+            .label(sort_label)
+            .ghost()
+            .with_size(Size::XSmall)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sort_mode = this.sort_mode.next();
+                this.selected_row = None;
+                this.invalidate_result_rows();
+                this.set_results_scroll_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }));
+        let result_filter = Input::new(&self.result_filter_input)
+            .xsmall()
+            .prefix(Icon::new(IconName::Search).size_3p5().text_color(theme.muted_foreground))
+            .cleanable(true);
+
+        if is_horizontal {
+            container = container.child(
                 h_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .px_2()
-                    .py_1p5()
+                    .py_1()
                     .items_center()
-                    .justify_between()
-                    .gap_1()
+                    .gap_1p5()
                     .bg(theme.sidebar_accent.opacity(0.35))
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        div().text_xs().font_semibold().text_color(theme.foreground).truncate().child(
+                        div().text_xs().font_semibold().flex_shrink_0().text_color(theme.foreground).whitespace_nowrap().child(
                             t!(
                                 "panel.yara.results_summary",
                                 rules = result.rules.len(),
@@ -1322,28 +1367,37 @@ impl YaraPanel {
                             .into_owned(),
                         ),
                     )
-                    .child(
-                        Button::new("yara-sort-cycle")
-                            .label(sort_label)
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sort_mode = this.sort_mode.next();
-                                this.selected_row = None;
-                                this.invalidate_result_rows();
-                                this.set_results_scroll_offset(point(px(0.), px(0.)));
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div().px_2().py_1().border_b_1().border_color(theme.border).child(
-                    Input::new(&self.result_filter_input)
-                        .xsmall()
-                        .prefix(Icon::new(IconName::Search).size_3p5().text_color(theme.muted_foreground))
-                        .cleanable(true),
-                ),
+                    .child(div().flex_1().min_w(px(120.0)).max_w(px(280.0)).child(result_filter))
+                    .child(div().flex_shrink_0().child(sort_btn)),
             );
+        } else {
+            container = container
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px_2()
+                        .py_1p5()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .bg(theme.sidebar_accent.opacity(0.35))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div().text_xs().font_semibold().text_color(theme.foreground).truncate().child(
+                                t!(
+                                    "panel.yara.results_summary",
+                                    rules = result.rules.len(),
+                                    matches = total_matches,
+                                    elapsed = format_elapsed(result.elapsed_ms)
+                                )
+                                .into_owned(),
+                            ),
+                        )
+                        .child(sort_btn),
+                )
+                .child(div().px_2().py_1().border_b_1().border_color(theme.border).child(result_filter));
+        }
 
         self.ensure_result_rows(cx);
         let row_count = self.cached_result_rows.len();
@@ -1704,153 +1758,66 @@ impl Render for YaraPanel {
             None
         };
 
-        let toolbar = v_flex()
-            .w_full()
-            .px_2()
-            .py_2()
-            .gap_1p5()
-            .child(
-                h_flex()
-                    .id("yara-panel-header")
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Yara, cx))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(theme.foreground)
-                            .child(t!("panel.yara.title").into_owned()),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_0p5()
-                            .child(
-                                Button::new("yara-reload")
-                                    .icon(IconName::RefreshCw)
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .tooltip(t!("panel.yara.reload_tooltip").into_owned())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_rule_tree(cx);
-                                    })),
-                            )
-                            .child({
-                                let cache_tooltip = cx
-                                    .try_global::<YaraRegistry>()
-                                    .and_then(|reg| reg.cache_stats)
-                                    .filter(|stats| stats.disk_bytes > 0)
-                                    .map(|stats| t!("panel.yara.clear_cache_tooltip_with_size", size = format_yara_cache_size(stats.disk_bytes)).into_owned())
-                                    .unwrap_or_else(|| t!("panel.yara.clear_cache_tooltip").into_owned());
-                                Button::new("yara-clear-cache")
-                                    .icon(IconName::Eraser)
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .tooltip(cache_tooltip)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.clear_compile_cache(window, cx);
-                                    }))
-                            })
-                            .child(
-                                Button::new("yara-add-folder")
-                                    .icon(IconName::FolderOpen)
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .tooltip(t!("settings.yara.rule_sources.add_folder").into_owned())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.prompt_add_source(true, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("yara-add-file")
-                                    .icon(IconName::FileCode)
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .tooltip(t!("settings.yara.rule_sources.add_file").into_owned())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.prompt_add_source(false, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("yara-open-settings")
-                                    .icon(IconName::Settings)
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .tooltip(t!("panel.yara.open_settings").into_owned())
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(YaraPanelEvent::OpenSettings(Some(
-                                            crate::ui::views::settings_view::SettingsTarget::YaraRuleSources,
-                                        )));
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex().w_full().items_center().gap_1p5().child(
-                    Button::new("yara-scan-btn")
-                        .flex_1()
-                        .label(if self.is_scanning {
-                            t!("panel.yara.cancel").into_owned()
-                        } else {
-                            t!("panel.yara.scan").into_owned()
-                        })
-                        .icon(if self.is_scanning { IconName::Close } else { IconName::Search })
-                        .primary()
-                        .with_size(Size::Small)
-                        .disabled(!self.is_scanning && !can_scan)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.start_scan(cx);
-                        })),
-                ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new("yara-scope-full")
-                            .flex_1()
-                            .label(t!("panel.yara.scope_full").into_owned())
-                            .with_size(Size::XSmall)
-                            .when(effective_scope == ScanScopeMode::Full, |b| b.primary())
-                            .when(effective_scope != ScanScopeMode::Full, |b| b.outline())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.scope_mode = ScanScopeMode::Full;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("yara-scope-selection")
-                            .flex_1()
-                            .label(match selection_len {
-                                Some(n) => t!("panel.yara.scope_selection_len", len = n).into_owned(),
-                                None => t!("panel.yara.scope_selection").into_owned(),
-                            })
-                            .with_size(Size::XSmall)
-                            .disabled(!has_selection)
-                            .when(effective_scope == ScanScopeMode::Selection, |b| b.primary())
-                            .when(effective_scope != ScanScopeMode::Selection, |b| b.outline())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.scope_mode = ScanScopeMode::Selection;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when_some(progress_label, |el, label| {
-                el.child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(Icon::new(IconName::LoaderCircle).size_3p5().text_color(theme.muted_foreground))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(label)),
-                )
-            });
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+        let build_header_icons = |cx: &mut Context<Self>| -> Vec<AnyElement> {
+            let cache_tooltip = cx
+                .try_global::<YaraRegistry>()
+                .and_then(|reg| reg.cache_stats)
+                .filter(|stats| stats.disk_bytes > 0)
+                .map(|stats| t!("panel.yara.clear_cache_tooltip_with_size", size = format_yara_cache_size(stats.disk_bytes)).into_owned())
+                .unwrap_or_else(|| t!("panel.yara.clear_cache_tooltip").into_owned());
+            vec![
+                Button::new("yara-reload")
+                    .icon(IconName::RefreshCw)
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("panel.yara.reload_tooltip").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_rule_tree(cx);
+                    }))
+                    .into_any_element(),
+                Button::new("yara-clear-cache")
+                    .icon(IconName::Eraser)
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .tooltip(cache_tooltip)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.clear_compile_cache(window, cx);
+                    }))
+                    .into_any_element(),
+                Button::new("yara-add-folder")
+                    .icon(IconName::FolderOpen)
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("settings.yara.rule_sources.add_folder").into_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prompt_add_source(true, window, cx);
+                    }))
+                    .into_any_element(),
+                Button::new("yara-add-file")
+                    .icon(IconName::FileCode)
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("settings.yara.rule_sources.add_file").into_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prompt_add_source(false, window, cx);
+                    }))
+                    .into_any_element(),
+                Button::new("yara-open-settings")
+                    .icon(IconName::Settings)
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("panel.yara.open_settings").into_owned())
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(YaraPanelEvent::OpenSettings(Some(
+                            crate::ui::views::settings_view::SettingsTarget::YaraRuleSources,
+                        )));
+                    }))
+                    .into_any_element(),
+            ]
+        };
 
-        v_flex()
+        let root = v_flex()
             .id("yara-panel")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1867,9 +1834,183 @@ impl Render for YaraPanel {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(theme.sidebar)
-            .child(toolbar)
-            .child(self.render_rules_section(window, cx))
-            .child(self.render_results_section(cx))
+            .bg(theme.sidebar);
+
+        if is_horizontal {
+            let scan_bar = h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .items_center()
+                .child(
+                    Button::new("yara-scan-btn")
+                        .label(if self.is_scanning {
+                            t!("panel.yara.cancel").into_owned()
+                        } else {
+                            t!("panel.yara.scan").into_owned()
+                        })
+                        .icon(if self.is_scanning { IconName::Close } else { IconName::Search })
+                        .primary()
+                        .with_size(Size::XSmall)
+                        .disabled(!self.is_scanning && !can_scan)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_scan(cx);
+                        })),
+                )
+                .child(
+                    Button::new("yara-scope-full")
+                        .flex_1()
+                        .label(t!("panel.yara.scope_full").into_owned())
+                        .with_size(Size::XSmall)
+                        .when(effective_scope == ScanScopeMode::Full, |b| b.primary())
+                        .when(effective_scope != ScanScopeMode::Full, |b| b.outline())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.scope_mode = ScanScopeMode::Full;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("yara-scope-selection")
+                        .flex_1()
+                        .label(match selection_len {
+                            Some(n) => t!("panel.yara.scope_selection_len", len = n).into_owned(),
+                            None => t!("panel.yara.scope_selection").into_owned(),
+                        })
+                        .with_size(Size::XSmall)
+                        .disabled(!has_selection)
+                        .when(effective_scope == ScanScopeMode::Selection, |b| b.primary())
+                        .when(effective_scope != ScanScopeMode::Selection, |b| b.outline())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.scope_mode = ScanScopeMode::Selection;
+                            cx.notify();
+                        })),
+                );
+
+            let left_col = v_flex()
+                .w(px(270.0))
+                .flex_shrink_0()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .border_r_1()
+                .border_color(theme.border)
+                .child(scan_bar)
+                .when_some(progress_label, |el, label| {
+                    el.child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .px_2()
+                            .pb_1()
+                            .items_center()
+                            .gap_1p5()
+                            .child(Icon::new(IconName::LoaderCircle).size_3p5().text_color(theme.muted_foreground))
+                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(label)),
+                    )
+                })
+                .child(self.render_rules_section(window, cx));
+
+            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Yara, &theme, build_header_icons(cx));
+
+            root.child(
+                h_flex()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(left_col)
+                    .child(v_flex().flex_1().min_w_0().h_full().min_h_0().overflow_hidden().child(self.render_results_section(cx)))
+                    .child(rail),
+            )
+        } else {
+            let header_icons = build_header_icons(cx);
+            let toolbar = v_flex()
+                .w_full()
+                .px_2()
+                .py_2()
+                .gap_1p5()
+                .child(
+                    h_flex()
+                        .id("yara-panel-header")
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child(t!("panel.yara.title").into_owned()),
+                        )
+                        .child(h_flex().items_center().gap_0p5().children(header_icons))
+                        .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Yara, cx)),
+                )
+                .child(
+                    h_flex().w_full().items_center().gap_1p5().child(
+                        Button::new("yara-scan-btn")
+                            .flex_1()
+                            .label(if self.is_scanning {
+                                t!("panel.yara.cancel").into_owned()
+                            } else {
+                                t!("panel.yara.scan").into_owned()
+                            })
+                            .icon(if self.is_scanning { IconName::Close } else { IconName::Search })
+                            .primary()
+                            .with_size(Size::Small)
+                            .disabled(!self.is_scanning && !can_scan)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.start_scan(cx);
+                            })),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("yara-scope-full")
+                                .flex_1()
+                                .label(t!("panel.yara.scope_full").into_owned())
+                                .with_size(Size::XSmall)
+                                .when(effective_scope == ScanScopeMode::Full, |b| b.primary())
+                                .when(effective_scope != ScanScopeMode::Full, |b| b.outline())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.scope_mode = ScanScopeMode::Full;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("yara-scope-selection")
+                                .flex_1()
+                                .label(match selection_len {
+                                    Some(n) => t!("panel.yara.scope_selection_len", len = n).into_owned(),
+                                    None => t!("panel.yara.scope_selection").into_owned(),
+                                })
+                                .with_size(Size::XSmall)
+                                .disabled(!has_selection)
+                                .when(effective_scope == ScanScopeMode::Selection, |b| b.primary())
+                                .when(effective_scope != ScanScopeMode::Selection, |b| b.outline())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.scope_mode = ScanScopeMode::Selection;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when_some(progress_label, |el, label| {
+                    el.child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(Icon::new(IconName::LoaderCircle).size_3p5().text_color(theme.muted_foreground))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(label)),
+                    )
+                });
+
+            root.child(toolbar)
+                .child(self.render_rules_section(window, cx))
+                .child(self.render_results_section(cx))
+        }
     }
 }
