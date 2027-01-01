@@ -1043,6 +1043,7 @@ impl Render for ScratchpadView {
                             .flex()
                             .flex_col()
                             .flex_1()
+                            .h_full()
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()

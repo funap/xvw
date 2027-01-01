@@ -1980,8 +1980,11 @@ impl Render for StructTreePanel {
                             )
                         };
 
-                        h_flex()
+                        div()
+                            .flex()
+                            .flex_row()
                             .size_full()
+                            .min_w_0()
                             .min_h_0()
                             .child(
                                 v_flex()
@@ -2512,92 +2515,89 @@ impl Render for StructTreePanel {
                 );
             }
 
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Structure, &theme, rail_actions);
-
-            root.child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(top_bar)
-                            .when_some(parse_notice, |el, (icon, summary, full_details, color)| {
-                                el.child(
-                                    h_flex()
-                                        .id("protobuf-notice-banner")
-                                        .w_full()
-                                        .items_center()
-                                        .gap_1()
-                                        .px_2()
-                                        .py_1()
-                                        .bg(theme.secondary)
-                                        .border_b_1()
-                                        .border_color(theme.border)
-                                        .text_xs()
-                                        .text_color(color)
-                                        .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
-                                        .child(Icon::new(icon).size(px(13.0)))
-                                        .child(div().flex_1().truncate().child(summary)),
-                                )
-                            })
-                            .when_some(export_feedback, |el, (icon, message, color)| {
-                                el.child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .gap_1()
-                                        .px_3()
-                                        .py_1()
-                                        .bg(theme.secondary)
-                                        .text_xs()
-                                        .text_color(color)
-                                        .child(Icon::new(icon).size(px(13.0)))
-                                        .child(div().flex_1().truncate().child(message)),
-                                )
-                            })
-                            .when_some(parse_progress, |el, (progress, parsed_bytes, total_bytes, is_finalizing)| {
-                                el.child(
-                                    div()
-                                        .id("structure-parse-progress")
-                                        .h(px(3.0))
-                                        .w_full()
-                                        .overflow_hidden()
-                                        .bg(theme.secondary)
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(relative(progress))
-                                                .bg(if is_finalizing { theme.warning } else { theme.progress_bar }),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .justify_between()
-                                        .items_center()
-                                        .px_2()
-                                        .py_0p5()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(if is_finalizing {
-                                            t!("panel.struct_tree.finalizing_index").into_owned()
-                                        } else if self.mode == StructureMode::Protobuf {
-                                            t!("panel.struct_tree.decoding_protobuf").into_owned()
-                                        } else {
-                                            t!("panel.struct_tree.analyzing_binary").into_owned()
-                                        })
-                                        .child(format!("{} / {}", format_size_friendly(parsed_bytes), format_size_friendly(total_bytes))),
-                                )
-                            })
-                            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body_content)),
+            let main_col = v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(top_bar)
+                .when_some(parse_notice, |el, (icon, summary, full_details, color)| {
+                    el.child(
+                        h_flex()
+                            .id("protobuf-notice-banner")
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .bg(theme.secondary)
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(color)
+                            .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
+                            .child(Icon::new(icon).size(px(13.0)))
+                            .child(div().flex_1().truncate().child(summary)),
                     )
-                    .child(rail),
-            )
+                })
+                .when_some(export_feedback, |el, (icon, message, color)| {
+                    el.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .px_3()
+                            .py_1()
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .text_color(color)
+                            .child(Icon::new(icon).size(px(13.0)))
+                            .child(div().flex_1().truncate().child(message)),
+                    )
+                })
+                .when_some(parse_progress, |el, (progress, parsed_bytes, total_bytes, is_finalizing)| {
+                    el.child(
+                        div()
+                            .id("structure-parse-progress")
+                            .h(px(3.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .bg(theme.secondary)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(progress))
+                                    .bg(if is_finalizing { theme.warning } else { theme.progress_bar }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .px_2()
+                            .py_0p5()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(if is_finalizing {
+                                t!("panel.struct_tree.finalizing_index").into_owned()
+                            } else if self.mode == StructureMode::Protobuf {
+                                t!("panel.struct_tree.decoding_protobuf").into_owned()
+                            } else {
+                                t!("panel.struct_tree.analyzing_binary").into_owned()
+                            })
+                            .child(format!("{} / {}", format_size_friendly(parsed_bytes), format_size_friendly(total_bytes))),
+                    )
+                })
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body_content));
+
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Structure,
+                &theme,
+                main_col,
+                rail_actions,
+            ))
         } else {
             let mode_selector = self.render_mode_selector(&theme, cx);
             let protobuf_controls = if self.mode == StructureMode::Protobuf {

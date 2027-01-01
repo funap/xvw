@@ -157,6 +157,26 @@ pub fn panel_action_rail(panel: PanelId, theme: &Theme, actions: impl IntoIterat
         .into_any_element()
 }
 
+/// Lays out a bottom-docked panel's main content beside its right-edge action rail
+/// in a full-size horizontal flex row with stretched cross-axis alignment.
+///
+/// Uses `div().flex().flex_row()` instead of `h_flex()` because `h_flex()` applies
+/// `items_center()`, which collapses child columns without an explicit `h_full()`
+/// to their intrinsic height (vertically centering them and collapsing virtualized
+/// trees/tables to zero height).
+pub fn panel_with_action_rail(panel: PanelId, theme: &Theme, content: impl IntoElement, actions: impl IntoIterator<Item = AnyElement>) -> Div {
+    let rail = panel_action_rail(panel, theme, actions);
+    div()
+        .flex()
+        .flex_row()
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .child(v_flex().flex_1().min_w_0().h_full().min_h_0().overflow_hidden().child(content))
+        .child(rail)
+}
+
 /// Creates a standardized empty / blank state layout adapted to dock orientation.
 pub fn panel_empty_state_for(
     orientation: PanelOrientation,
@@ -169,7 +189,10 @@ pub fn panel_empty_state_for(
     match orientation {
         PanelOrientation::Vertical => {
             let mut container = v_flex()
+                .flex_1()
                 .size_full()
+                .min_w_0()
+                .min_h_0()
                 .pt_6()
                 .pb_3()
                 .items_center()
@@ -199,7 +222,9 @@ pub fn panel_empty_state_for(
             }
 
             let mut container = h_flex()
+                .flex_1()
                 .size_full()
+                .min_w_0()
                 .min_h_0()
                 .px_4()
                 .py_2()

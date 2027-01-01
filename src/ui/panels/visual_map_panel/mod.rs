@@ -856,16 +856,23 @@ impl Render for VisualMapPanel {
 
         if is_horizontal {
             let sidebar = self.render_horizontal_sidebar(legend, &theme, cx);
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Map, &theme, make_center_btn(cx));
-            container.child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(sidebar)
-                    .child(v_flex().flex_1().min_w_0().h_full().min_h_0().child(canvas).child(footer))
-                    .child(rail),
-            )
+            let split_body = div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .child(sidebar)
+                .child(v_flex().flex_1().min_w_0().h_full().min_h_0().child(canvas).child(footer));
+            container.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Map,
+                &theme,
+                split_body,
+                make_center_btn(cx),
+            ))
         } else {
             let toolbar = self.render_toolbar(&theme, cx);
             container.children(header).child(toolbar).child(canvas).children(legend).child(footer)

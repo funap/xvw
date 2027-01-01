@@ -900,6 +900,7 @@ impl Render for DataInspectorPanel {
 
             v_flex()
                 .flex_1()
+                .w_full()
                 .min_w_0()
                 .min_h_0()
                 .overflow_y_scrollbar()
@@ -1139,8 +1140,12 @@ impl Render for DataInspectorPanel {
             if let Some(badge) = read_only_badge {
                 rail_items.push(badge);
             }
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Inspector, theme, rail_items);
-            root.child(h_flex().size_full().min_w_0().min_h_0().child(body).child(rail))
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Inspector,
+                theme,
+                body,
+                rail_items,
+            ))
         } else {
             let header = crate::ui::panels::panel_header_for(
                 crate::core::panel_layout::PanelId::Inspector,

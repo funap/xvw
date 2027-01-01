@@ -1917,25 +1917,32 @@ impl Render for YaraPanel {
                 })
                 .child(self.render_rules_section(window, cx));
 
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Yara, &theme, build_header_icons(cx));
+            let split_body = div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .child(left_col)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(self.render_results_section(cx)),
+                );
 
-            root.child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(left_col)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(self.render_results_section(cx)),
-                    )
-                    .child(rail),
-            )
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Yara,
+                &theme,
+                split_body,
+                build_header_icons(cx),
+            ))
         } else {
             let header_icons = build_header_icons(cx);
             let toolbar = v_flex()

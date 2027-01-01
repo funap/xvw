@@ -1333,6 +1333,7 @@ impl Render for ChecksumPanel {
 
                 v_flex()
                     .flex_1()
+                    .w_full()
                     .min_h_0()
                     .min_w_0()
                     .overflow_y_scrollbar()
@@ -1670,24 +1671,21 @@ impl Render for ChecksumPanel {
                     }))
                     .into_any_element(),
             );
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Checksum, &theme, rail_actions);
-
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(top_bar)
-                        .children(pinned_banner)
-                        .child(results_container),
-                )
-                .child(rail)
-                .into_any_element()
+            crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Checksum,
+                &theme,
+                v_flex()
+                    .flex_1()
+                    .w_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(top_bar)
+                    .children(pinned_banner)
+                    .child(results_container),
+                rail_actions,
+            )
+            .into_any_element()
         } else {
             let header = self.render_header(is_focused, is_outdated, all_formatted, &theme, cx);
             let top_toolbar = h_flex()

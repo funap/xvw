@@ -1318,7 +1318,9 @@ impl Render for PatternPanel {
             if is_horizontal {
                 Some(
                     h_flex()
-                        .size_full()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
                         .p_3()
                         .items_center()
                         .justify_center()
@@ -1416,19 +1418,22 @@ impl Render for PatternPanel {
                 .when_some(bar_switch_opt, |el, sw| el.child(sw))
                 .when_some(bar_badge_opt, |el, b| el.child(div().flex_shrink_0().child(b)));
 
-            let list_scroll = div()
+            let list_scroll = v_flex()
                 .id("pattern-panel-scroll")
                 .flex_1()
+                .w_full()
                 .min_w_0()
                 .min_h_0()
-                .h_full()
                 .overflow_y_scroll()
                 .child(list_content)
                 .when_some(empty_hint, |el, hint| el.child(hint));
 
             let body: AnyElement = if let Some(form) = new_rule_form {
-                h_flex()
+                div()
+                    .flex()
+                    .flex_row()
                     .flex_1()
+                    .w_full()
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
@@ -1444,37 +1449,34 @@ impl Render for PatternPanel {
                             .border_color(theme.border)
                             .child(form),
                     )
-                    .child(list_scroll)
+                    .child(list_scroll.h_full())
                     .into_any_element()
             } else {
                 list_scroll.into_any_element()
             };
 
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Patterns, &theme, rail_actions_opt.unwrap_or_default());
+            let main_col = v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(top_bar)
+                .when(breaks_truncated, |el| {
+                    el.child(crate::ui::panels::panel_warning_banner(
+                        t!("panel.pattern.breaks_truncated_warning", limit = MAX_PATTERN_LINE_BREAKS).into_owned(),
+                        &theme,
+                        None,
+                    ))
+                })
+                .child(body);
 
-            root.child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(top_bar)
-                            .when(breaks_truncated, |el| {
-                                el.child(crate::ui::panels::panel_warning_banner(
-                                    t!("panel.pattern.breaks_truncated_warning", limit = MAX_PATTERN_LINE_BREAKS).into_owned(),
-                                    &theme,
-                                    None,
-                                ))
-                            })
-                            .child(body),
-                    )
-                    .child(rail),
-            )
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Patterns,
+                &theme,
+                main_col,
+                rail_actions_opt.unwrap_or_default(),
+            ))
         } else {
             root.children(header)
                 .child(

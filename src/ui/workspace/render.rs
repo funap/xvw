@@ -346,7 +346,10 @@ impl Render for Workspace {
                         .child(header_bar)
                         .child(
                             div()
+                                .flex()
+                                .flex_col()
                                 .flex_1()
+                                .w_full()
                                 .min_w_0()
                                 .min_h_0()
                                 .overflow_hidden()

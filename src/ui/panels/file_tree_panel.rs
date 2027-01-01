@@ -1016,8 +1016,11 @@ impl Render for FileTreePanel {
             };
 
             if is_horizontal && has_recents {
-                h_flex()
+                div()
+                    .flex()
+                    .flex_row()
                     .size_full()
+                    .min_w_0()
                     .min_h_0()
                     .child(
                         v_flex()
@@ -1328,24 +1331,21 @@ impl Render for FileTreePanel {
             .on_action(cx.listener(Self::on_clear_pending_compare));
 
         if is_horizontal {
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Files, &theme, rail_actions_opt.unwrap_or_default());
-            root.child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .when_some(root_strip, |el, strip| el.child(strip))
-                            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content_area))
-                            .when_some(compare_banner, |el, banner| el.child(banner)),
-                    )
-                    .child(rail),
-            )
+            let main_col = v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .when_some(root_strip, |el, strip| el.child(strip))
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content_area))
+                .when_some(compare_banner, |el, banner| el.child(banner));
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Files,
+                &theme,
+                main_col,
+                rail_actions_opt.unwrap_or_default(),
+            ))
         } else {
             root.children(header)
                 .when_some(root_strip, |el, strip| el.child(strip))

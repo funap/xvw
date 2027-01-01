@@ -916,7 +916,7 @@ impl Render for BookmarkPanel {
             )
             .into_any_element()
         } else {
-            let mut list = v_flex().id("bookmarks-scroll").flex_1().min_h_0().overflow_y_scroll().gap_1().p_1();
+            let mut list = v_flex().id("bookmarks-scroll").flex_1().w_full().min_h_0().overflow_y_scroll().gap_1().p_1();
 
             if is_horizontal {
                 for pair in visible_bookmarks.chunks(2) {
@@ -962,15 +962,20 @@ impl Render for BookmarkPanel {
             .on_action(cx.listener(Self::dismiss));
 
         if is_horizontal {
-            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Bookmarks, &theme, rail_actions_opt.unwrap_or_default());
-            root.child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(v_flex().flex_1().min_w_0().min_h_0().overflow_hidden().children(filter_toolbar).child(body))
-                    .child(rail),
-            )
+            let main_col = v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .children(filter_toolbar)
+                .child(body);
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Bookmarks,
+                &theme,
+                main_col,
+                rail_actions_opt.unwrap_or_default(),
+            ))
         } else {
             root.children(header).children(filter_toolbar).child(body)
         }
