@@ -684,9 +684,7 @@ impl Render for ScratchpadView {
             .child(mode_controls);
         let toolbar: AnyElement = if self.is_docked {
             toolbar_base
-                .context_menu(|menu, _, cx| {
-                    crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Scratchpad, cx)
-                })
+                .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Scratchpad, cx))
                 .into_any_element()
         } else {
             toolbar_base.into_any_element()

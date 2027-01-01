@@ -413,20 +413,16 @@ impl Render for Workspace {
                         })
                         .child(resizable_panel().child(center_column))
                         .child(
-                            resizable_panel()
-                                .size(px(right_width))
-                                .size_range(px(min_w)..px(max_w))
-                                .flex_none()
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .min_w_0()
-                                        .min_h_0()
-                                        .overflow_hidden()
-                                        .border_l_1()
-                                        .border_color(border_color)
-                                        .child(self.panels.render_panel(active_right)),
-                                ),
+                            resizable_panel().size(px(right_width)).size_range(px(min_w)..px(max_w)).flex_none().child(
+                                div()
+                                    .size_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .border_l_1()
+                                    .border_color(border_color)
+                                    .child(self.panels.render_panel(active_right)),
+                            ),
                         )
                         .into_any_element()
                 } else {
@@ -459,20 +455,16 @@ impl Render for Workspace {
                             }
                         })
                         .child(
-                            resizable_panel()
-                                .size(px(left_width))
-                                .size_range(px(min_w)..px(max_w))
-                                .flex_none()
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .min_w_0()
-                                        .min_h_0()
-                                        .overflow_hidden()
-                                        .border_r_1()
-                                        .border_color(border_color)
-                                        .child(self.panels.render_panel(active_left)),
-                                ),
+                            resizable_panel().size(px(left_width)).size_range(px(min_w)..px(max_w)).flex_none().child(
+                                div()
+                                    .size_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .border_r_1()
+                                    .border_color(border_color)
+                                    .child(self.panels.render_panel(active_left)),
+                            ),
                         )
                         .child(resizable_panel().child(center_and_right))
                         .into_any_element()

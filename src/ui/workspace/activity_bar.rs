@@ -323,9 +323,8 @@ impl Render for DockRail {
                     .map(|(idx, panel)| self.render_icon(panel, DockArea::Bottom, idx, dragged, cx).into_any_element())
                     .collect();
 
-                let left_drop_tail = is_dragging.then(|| {
-                    self.render_empty_drop_zone(DockArea::Left, IconName::PanelLeft, rust_i18n::t!("activity_bar.drop_left").into_owned(), cx)
-                });
+                let left_drop_tail = is_dragging
+                    .then(|| self.render_empty_drop_zone(DockArea::Left, IconName::PanelLeft, rust_i18n::t!("activity_bar.drop_left").into_owned(), cx));
                 let bottom_drop_zone = is_dragging.then(|| {
                     self.render_empty_drop_zone(
                         DockArea::Bottom,
@@ -401,14 +400,8 @@ impl Render for DockRail {
                     .enumerate()
                     .map(|(idx, panel)| self.render_icon(panel, DockArea::Right, idx, dragged, cx).into_any_element())
                     .collect();
-                let right_drop_zone = is_dragging.then(|| {
-                    self.render_empty_drop_zone(
-                        DockArea::Right,
-                        IconName::PanelRight,
-                        rust_i18n::t!("activity_bar.drop_right").into_owned(),
-                        cx,
-                    )
-                });
+                let right_drop_zone = is_dragging
+                    .then(|| self.render_empty_drop_zone(DockArea::Right, IconName::PanelRight, rust_i18n::t!("activity_bar.drop_right").into_owned(), cx));
 
                 div()
                     .id("right-dock-rail")

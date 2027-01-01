@@ -22,28 +22,19 @@ pub fn build_panel_dock_context_menu(menu: PopupMenu, panel: PanelId, cx: &App) 
     menu.menu_with_icon_and_disabled(
         rust_i18n::t!("activity_bar.menu_move_left").into_owned(),
         IconName::PanelLeft,
-        Box::new(MovePanelToDock {
-            panel,
-            dock: DockArea::Left,
-        }),
+        Box::new(MovePanelToDock { panel, dock: DockArea::Left }),
         current_area == DockArea::Left,
     )
     .menu_with_icon_and_disabled(
         rust_i18n::t!("activity_bar.menu_move_bottom").into_owned(),
         IconName::PanelBottom,
-        Box::new(MovePanelToDock {
-            panel,
-            dock: DockArea::Bottom,
-        }),
+        Box::new(MovePanelToDock { panel, dock: DockArea::Bottom }),
         current_area == DockArea::Bottom,
     )
     .menu_with_icon_and_disabled(
         rust_i18n::t!("activity_bar.menu_move_right").into_owned(),
         IconName::PanelRight,
-        Box::new(MovePanelToDock {
-            panel,
-            dock: DockArea::Right,
-        }),
+        Box::new(MovePanelToDock { panel, dock: DockArea::Right }),
         current_area == DockArea::Right,
     )
     .separator()

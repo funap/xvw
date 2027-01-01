@@ -1716,9 +1716,7 @@ impl Render for YaraPanel {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .context_menu(|menu, _, cx| {
-                        crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Yara, cx)
-                    })
+                    .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Yara, cx))
                     .child(
                         div()
                             .text_xs()

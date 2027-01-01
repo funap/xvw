@@ -1802,7 +1802,14 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn move_panel_to_dock(&mut self, panel: PanelId, target_area: DockArea, target_index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn move_panel_to_dock(
+        &mut self,
+        panel: PanelId,
+        target_area: DockArea,
+        target_index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let res = self.panel_layout.move_panel(panel, target_area, target_index);
         if !res.changed {
             return;
