@@ -15,14 +15,14 @@ use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOr
 use crate::core::structure::{MAX_STRUCTURE_YAML_SHA_THRESHOLD, StructureYamlIncludeOffsets, StructureYamlShaThreshold};
 use crate::core::yara::{
     DEFAULT_YARA_DISK_CACHE_MAX_MB, DEFAULT_YARA_MAX_MATCHES_PER_PATTERN, DEFAULT_YARA_SCAN_TIMEOUT_SECS, MAX_YARA_DISK_CACHE_MAX_MB,
-    MAX_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_SCAN_TIMEOUT_SECS, MIN_YARA_MAX_MATCHES_PER_PATTERN, YaraSettings, format_yara_cache_size,
+    MAX_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_SCAN_TIMEOUT_SECS, YaraSettings, format_yara_cache_size,
 };
 use crate::service::YaraRegistry;
 use crate::settings::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::settings::language::Language;
 use crate::settings::{
     DEFAULT_COMPRESSION_MAX_RESULTS, DEFAULT_SEARCH_MAX_RESULTS, DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, DEFAULT_STRINGS_MAX_RESULTS, MAX_PANEL_MAX_RESULTS,
-    MIN_PANEL_MAX_RESULTS, ScanLimitsSettings, ShowUnsavedChangeMarkers,
+    ScanLimitsSettings, ShowUnsavedChangeMarkers,
 };
 use crate::ui::i18n;
 use crate::ui::icon::IconName;
@@ -137,21 +137,12 @@ pub(crate) fn validate_yara_scan_timeout(value: &str) -> Result<u64, String> {
 }
 
 pub(crate) fn validate_yara_max_matches(value: &str) -> Result<usize, String> {
-    let parsed = value.trim().parse::<usize>().map_err(|_| {
-        t!(
-            "settings.validation.enter_integer",
-            min = MIN_YARA_MAX_MATCHES_PER_PATTERN,
-            max = MAX_YARA_MAX_MATCHES_PER_PATTERN
-        )
-        .into_owned()
-    })?;
-    if !(MIN_YARA_MAX_MATCHES_PER_PATTERN..=MAX_YARA_MAX_MATCHES_PER_PATTERN).contains(&parsed) {
-        Err(t!(
-            "settings.validation.between",
-            min = MIN_YARA_MAX_MATCHES_PER_PATTERN,
-            max = MAX_YARA_MAX_MATCHES_PER_PATTERN
-        )
-        .into_owned())
+    let parsed = value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_YARA_MAX_MATCHES_PER_PATTERN).into_owned())?;
+    if parsed > MAX_YARA_MAX_MATCHES_PER_PATTERN {
+        Err(t!("settings.validation.at_most", max = MAX_YARA_MAX_MATCHES_PER_PATTERN).into_owned())
     } else {
         Ok(parsed)
     }
@@ -184,9 +175,9 @@ pub(crate) fn validate_panel_max_results(value: &str) -> Result<usize, String> {
     let parsed = value
         .trim()
         .parse::<usize>()
-        .map_err(|_| t!("settings.validation.enter_integer", min = MIN_PANEL_MAX_RESULTS, max = MAX_PANEL_MAX_RESULTS).into_owned())?;
-    if !(MIN_PANEL_MAX_RESULTS..=MAX_PANEL_MAX_RESULTS).contains(&parsed) {
-        Err(t!("settings.validation.between", min = MIN_PANEL_MAX_RESULTS, max = MAX_PANEL_MAX_RESULTS).into_owned())
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_PANEL_MAX_RESULTS).into_owned())?;
+    if parsed > MAX_PANEL_MAX_RESULTS {
+        Err(t!("settings.validation.at_most", max = MAX_PANEL_MAX_RESULTS).into_owned())
     } else {
         Ok(parsed)
     }
@@ -274,34 +265,14 @@ impl SettingsView {
                 .min(MIN_BYTES_PER_ROW as f64)
                 .max(MAX_BYTES_PER_ROW as f64)
         });
-        let search_max_results_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .step(1000.0)
-                .min(MIN_PANEL_MAX_RESULTS as f64)
-                .max(MAX_PANEL_MAX_RESULTS as f64)
-        });
-        let strings_max_results_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .step(1000.0)
-                .min(MIN_PANEL_MAX_RESULTS as f64)
-                .max(MAX_PANEL_MAX_RESULTS as f64)
-        });
-        let compression_max_results_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .step(1000.0)
-                .min(MIN_PANEL_MAX_RESULTS as f64)
-                .max(MAX_PANEL_MAX_RESULTS as f64)
-        });
+        let search_max_results_input = cx.new(|cx| InputState::new(window, cx).step(1000.0).min(0.0).max(MAX_PANEL_MAX_RESULTS as f64));
+        let strings_max_results_input = cx.new(|cx| InputState::new(window, cx).step(1000.0).min(0.0).max(MAX_PANEL_MAX_RESULTS as f64));
+        let compression_max_results_input = cx.new(|cx| InputState::new(window, cx).step(1000.0).min(0.0).max(MAX_PANEL_MAX_RESULTS as f64));
         let structure_yaml_sha_threshold_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_STRUCTURE_YAML_SHA_THRESHOLD as f64));
         let diff_html_context_rows_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_DIFF_HTML_CONTEXT_ROWS as f64));
         let diff_html_max_rows_input = cx.new(|cx| InputState::new(window, cx).step(500.0).min(0.0).max(MAX_DIFF_HTML_MAX_ROWS as f64));
         let yara_timeout_input = cx.new(|cx| InputState::new(window, cx).step(5.0).min(0.0).max(MAX_YARA_SCAN_TIMEOUT_SECS as f64));
-        let yara_max_matches_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .step(100.0)
-                .min(MIN_YARA_MAX_MATCHES_PER_PATTERN as f64)
-                .max(MAX_YARA_MAX_MATCHES_PER_PATTERN as f64)
-        });
+        let yara_max_matches_input = cx.new(|cx| InputState::new(window, cx).step(100.0).min(0.0).max(MAX_YARA_MAX_MATCHES_PER_PATTERN as f64));
         let yara_cache_max_mb_input = cx.new(|cx| InputState::new(window, cx).step(32.0).min(0.0).max(MAX_YARA_DISK_CACHE_MAX_MB as f64));
 
         // The global must be retrieved after the entities have been created.

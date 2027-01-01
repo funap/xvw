@@ -897,13 +897,13 @@ settings:
   scan_limits:
     search_max_results:
       label: "Máximo de resultados da pesquisa"
-      description: "Máximo de ocorrências exibidas no painel Pesquisa (1–1,000,000)"
+      description: "Máximo de ocorrências exibidas no painel Pesquisa (0 = ilimitado, máx. 1.000.000)"
     strings_max_results:
       label: "Máximo de strings"
-      description: "Máximo de entradas exibidas no painel Strings (1–1,000,000)"
+      description: "Máximo de entradas exibidas no painel Strings (0 = ilimitado, máx. 1.000.000)"
     compression_max_results:
       label: "Máximo de fluxos comprimidos"
-      description: "Máximo de fluxos exibidos no painel Compressão (1–1,000,000)"
+      description: "Máximo de fluxos exibidos no painel Compressão (0 = ilimitado, máx. 1.000.000)"
   yaml_sha_threshold:
     label: "Limite de SHA em YAML"
     description: "Tamanho em bytes acima do qual a exportação YAML resume bytes brutos como SHA-256 (0 desativa)"
@@ -972,7 +972,7 @@ settings:
       description: "Tempo máximo permitido por verificação YARA (0 = ilimitado, máx. 600)"
     max_matches:
       label: "Máximo de ocorrências por padrão"
-      description: "Máximo de ocorrências registradas para cada identificador de padrão (1–100,000)"
+      description: "Máximo de ocorrências registradas para cada identificador de padrão (0 = ilimitado, máx. 100.000)"
     relaxed_re_syntax:
       label: "Sintaxe regex flexível"
       description: "Permitir sintaxe de expressões regulares YARA legada para maior compatibilidade"

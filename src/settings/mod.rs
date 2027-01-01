@@ -151,7 +151,6 @@ where
 pub const DEFAULT_SEARCH_MAX_RESULTS: usize = 10_000;
 pub const DEFAULT_STRINGS_MAX_RESULTS: usize = 10_000;
 pub const DEFAULT_COMPRESSION_MAX_RESULTS: usize = 10_000;
-pub const MIN_PANEL_MAX_RESULTS: usize = 1;
 pub const MAX_PANEL_MAX_RESULTS: usize = 1_000_000;
 
 fn deserialize_scan_limits_settings<'de, D>(deserializer: D) -> Result<ScanLimitsSettings, D::Error>
@@ -430,32 +429,32 @@ impl Default for ScanLimitsSettings {
 }
 
 impl ScanLimitsSettings {
-    /// Clamps all configured panel max result limits into `MIN_PANEL_MAX_RESULTS..=MAX_PANEL_MAX_RESULTS`.
+    /// Clamps all configured panel max result limits into `0..=MAX_PANEL_MAX_RESULTS` (`0` means unlimited).
     pub fn sanitized(mut self) -> Self {
-        self.search_max_results = self.search_max_results.clamp(MIN_PANEL_MAX_RESULTS, MAX_PANEL_MAX_RESULTS);
-        self.strings_max_results = self.strings_max_results.clamp(MIN_PANEL_MAX_RESULTS, MAX_PANEL_MAX_RESULTS);
-        self.compression_max_results = self.compression_max_results.clamp(MIN_PANEL_MAX_RESULTS, MAX_PANEL_MAX_RESULTS);
+        self.search_max_results = self.search_max_results.min(MAX_PANEL_MAX_RESULTS);
+        self.strings_max_results = self.strings_max_results.min(MAX_PANEL_MAX_RESULTS);
+        self.compression_max_results = self.compression_max_results.min(MAX_PANEL_MAX_RESULTS);
         self
     }
 
-    /// Returns the configured max results limit for the Search panel, falling back to the default.
+    /// Returns the configured max results limit for the Search panel (`0` means unlimited), falling back to the default.
     pub fn search_max_results_from(cx: &App) -> usize {
         cx.try_global::<Self>()
-            .map(|s| s.search_max_results.clamp(MIN_PANEL_MAX_RESULTS, MAX_PANEL_MAX_RESULTS))
+            .map(|s| s.search_max_results.min(MAX_PANEL_MAX_RESULTS))
             .unwrap_or(DEFAULT_SEARCH_MAX_RESULTS)
     }
 
-    /// Returns the configured max results limit for the Strings panel, falling back to the default.
+    /// Returns the configured max results limit for the Strings panel (`0` means unlimited), falling back to the default.
     pub fn strings_max_results_from(cx: &App) -> usize {
         cx.try_global::<Self>()
-            .map(|s| s.strings_max_results.clamp(MIN_PANEL_MAX_RESULTS, MAX_PANEL_MAX_RESULTS))
+            .map(|s| s.strings_max_results.min(MAX_PANEL_MAX_RESULTS))
             .unwrap_or(DEFAULT_STRINGS_MAX_RESULTS)
     }
 
-    /// Returns the configured max results limit for the Compression panel, falling back to the default.
+    /// Returns the configured max results limit for the Compression panel (`0` means unlimited), falling back to the default.
     pub fn compression_max_results_from(cx: &App) -> usize {
         cx.try_global::<Self>()
-            .map(|s| s.compression_max_results.clamp(MIN_PANEL_MAX_RESULTS, MAX_PANEL_MAX_RESULTS))
+            .map(|s| s.compression_max_results.min(MAX_PANEL_MAX_RESULTS))
             .unwrap_or(DEFAULT_COMPRESSION_MAX_RESULTS)
     }
 }
@@ -1489,7 +1488,7 @@ disk_cache_max_mb = 99999
         assert_eq!(loaded_invalid.light_theme, "Nord Light");
         assert_eq!(loaded_invalid.yara.rule_sources, vec![PathBuf::from("/rules/ok")]);
         assert_eq!(loaded_invalid.yara.scan_timeout_secs, crate::core::yara::MAX_YARA_SCAN_TIMEOUT_SECS);
-        assert_eq!(loaded_invalid.yara.max_matches_per_pattern, crate::core::yara::MIN_YARA_MAX_MATCHES_PER_PATTERN);
+        assert_eq!(loaded_invalid.yara.max_matches_per_pattern, 0);
         assert!(loaded_invalid.yara.relaxed_re_syntax);
         assert!(loaded_invalid.yara.inject_file_ext_vars);
         assert_eq!(loaded_invalid.yara.disk_cache_max_mb, crate::core::yara::MAX_YARA_DISK_CACHE_MAX_MB);
@@ -1613,7 +1612,7 @@ compression_max_results = "invalid"
         .expect("write invalid scan_limits");
         let loaded_clamped = Settings::load_from(&clamped.path).expect("load clamped scan_limits");
         assert_eq!(loaded_clamped.light_theme, "Nord Light");
-        assert_eq!(loaded_clamped.scan_limits.search_max_results, MIN_PANEL_MAX_RESULTS);
+        assert_eq!(loaded_clamped.scan_limits.search_max_results, 0);
         assert_eq!(loaded_clamped.scan_limits.strings_max_results, MAX_PANEL_MAX_RESULTS);
         assert_eq!(loaded_clamped.scan_limits.compression_max_results, DEFAULT_COMPRESSION_MAX_RESULTS);
 

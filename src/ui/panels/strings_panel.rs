@@ -651,13 +651,14 @@ impl StringsPanel {
         };
 
         self.is_scanning = true;
-        let max_results = crate::settings::ScanLimitsSettings::strings_max_results_from(cx);
-        self.scan_max_results = max_results;
+        let configured_limit = crate::settings::ScanLimitsSettings::strings_max_results_from(cx);
+        let effective_limit = if configured_limit == 0 { usize::MAX } else { configured_limit };
+        self.scan_max_results = configured_limit;
         let task = cx.spawn(async move |this, cx| {
             let (results, cell_meta, is_truncated) = cx
                 .background_executor()
                 .spawn(async move {
-                    let (results, is_truncated) = find_strings_segmented_limited(buffer_data.data(), &segment_ranges, encoding, min_length, max_results);
+                    let (results, is_truncated) = find_strings_segmented_limited(buffer_data.data(), &segment_ranges, encoding, min_length, effective_limit);
                     let cell_meta = build_string_cell_meta(&results);
                     (Arc::from(results), cell_meta, is_truncated)
                 })

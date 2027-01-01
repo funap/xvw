@@ -383,15 +383,16 @@ impl CompressionPanel {
         let cancel = Arc::new(AtomicBool::new(false));
         self.scan_cancel = Some(Arc::clone(&cancel));
         self.is_scanning = true;
-        let max_results = crate::settings::ScanLimitsSettings::compression_max_results_from(cx);
-        self.scan_max_results = max_results;
+        let configured_limit = crate::settings::ScanLimitsSettings::compression_max_results_from(cx);
+        let effective_limit = if configured_limit == 0 { usize::MAX } else { configured_limit };
+        self.scan_max_results = configured_limit;
 
         let service = AppState::global(cx).compression_service.clone();
         let bg_task = service.scan_document_with(
             algorithm,
             buffer_data,
             segment_ranges,
-            max_results,
+            effective_limit,
             cancel,
             |scan| {
                 if scan.cancelled {

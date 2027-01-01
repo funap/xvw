@@ -897,13 +897,13 @@ settings:
   scan_limits:
     search_max_results:
       label: "搜索最大结果数"
-      description: "搜索面板中显示的最大匹配数（1–1,000,000）"
+      description: "搜索面板中显示的最大匹配数（0 = 无限制，最大 1,000,000）"
     strings_max_results:
       label: "字符串最大结果数"
-      description: "字符串面板中显示的最大条目数（1–1,000,000）"
+      description: "字符串面板中显示的最大条目数（0 = 无限制，最大 1,000,000）"
     compression_max_results:
       label: "压缩流最大结果数"
-      description: "压缩面板中显示的最大流数量（1–1,000,000）"
+      description: "压缩面板中显示的最大流数量（0 = 无限制，最大 1,000,000）"
   yaml_sha_threshold:
     label: "YAML SHA 阈值"
     description: "超过该字节长度时，YAML 导出将以 SHA-256 哈希代替原始字节（0 表示禁用）"
@@ -972,7 +972,7 @@ settings:
       description: "单次 YARA 扫描允许的最长时间（0 = 无限制，最大 600）"
     max_matches:
       label: "每个模式的最大匹配数"
-      description: "为每个模式标识符记录的最大匹配数量（1–100,000）"
+      description: "为每个模式标识符记录的最大匹配数量（0 = 无限制，最大 100,000）"
     relaxed_re_syntax:
       label: "宽松正则语法"
       description: "允许旧版 YARA 正则表达式语法以提高规则兼容性"

@@ -897,13 +897,13 @@ settings:
   scan_limits:
     search_max_results:
       label: "Search Max Results"
-      description: "Maximum matches displayed in the Search panel (1–1,000,000)"
+      description: "Maximum matches displayed in the Search panel (0 = unlimited, max 1,000,000)"
     strings_max_results:
       label: "Strings Max Results"
-      description: "Maximum entries displayed in the Strings panel (1–1,000,000)"
+      description: "Maximum entries displayed in the Strings panel (0 = unlimited, max 1,000,000)"
     compression_max_results:
       label: "Compression Max Results"
-      description: "Maximum streams displayed in the Compression panel (1–1,000,000)"
+      description: "Maximum streams displayed in the Compression panel (0 = unlimited, max 1,000,000)"
   yaml_sha_threshold:
     label: "YAML SHA Threshold"
     description: "Byte length above which YAML export summarizes raw bytes as SHA-256 (0 disables)"
@@ -972,7 +972,7 @@ settings:
       description: "Maximum time allowed per YARA scan (0 = unlimited, max 600)"
     max_matches:
       label: "Max Matches per Pattern"
-      description: "Maximum match spans recorded for each pattern identifier (1–100,000)"
+      description: "Maximum match spans recorded for each pattern identifier (0 = unlimited, max 100,000)"
     relaxed_re_syntax:
       label: "Relaxed Regex Syntax"
       description: "Allow legacy YARA regular expression syntax for broader rule compatibility"

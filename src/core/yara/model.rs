@@ -9,10 +9,8 @@ pub const DEFAULT_YARA_SCAN_TIMEOUT_SECS: u64 = 30;
 /// Maximum configurable timeout in seconds for a single YARA scan.
 pub const MAX_YARA_SCAN_TIMEOUT_SECS: u64 = 600;
 
-/// Default maximum number of match spans recorded per pattern identifier.
+/// Default maximum number of match spans recorded per pattern identifier (`0` means unlimited).
 pub const DEFAULT_YARA_MAX_MATCHES_PER_PATTERN: usize = 1_000;
-/// Minimum configurable maximum matches per pattern.
-pub const MIN_YARA_MAX_MATCHES_PER_PATTERN: usize = 1;
 /// Maximum configurable maximum matches per pattern.
 pub const MAX_YARA_MAX_MATCHES_PER_PATTERN: usize = 100_000;
 
@@ -53,9 +51,7 @@ impl YaraSettings {
     /// Clamps numeric parameters and deduplicates non-empty rule source paths preserving order.
     pub fn sanitized(mut self) -> Self {
         self.scan_timeout_secs = self.scan_timeout_secs.min(MAX_YARA_SCAN_TIMEOUT_SECS);
-        self.max_matches_per_pattern = self
-            .max_matches_per_pattern
-            .clamp(MIN_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_MAX_MATCHES_PER_PATTERN);
+        self.max_matches_per_pattern = self.max_matches_per_pattern.min(MAX_YARA_MAX_MATCHES_PER_PATTERN);
         self.disk_cache_max_mb = self.disk_cache_max_mb.min(MAX_YARA_DISK_CACHE_MAX_MB);
 
         let mut seen = HashSet::new();

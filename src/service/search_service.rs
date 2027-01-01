@@ -47,15 +47,13 @@ pub fn execute_limited_search(
     cancel: Option<&AtomicBool>,
 ) -> LimitedSearchResult {
     let compiled = search::compile_search(query, mode, encoding, flags)?;
-    let raw_ranges = search::find_ranges_segmented(
-        data,
-        &compiled,
-        search::SearchLimit::Count(max_results.saturating_add(1)),
-        segments,
-        None,
-        cancel,
-    );
-    let truncated = raw_ranges.len() > max_results;
+    let limit = if max_results == 0 || max_results == usize::MAX {
+        search::SearchLimit::Unlimited
+    } else {
+        search::SearchLimit::Count(max_results.saturating_add(1))
+    };
+    let raw_ranges = search::find_ranges_segmented(data, &compiled, limit, segments, None, cancel);
+    let truncated = max_results > 0 && max_results != usize::MAX && raw_ranges.len() > max_results;
     let ranges: Vec<Range<usize>> = if truncated {
         raw_ranges.into_iter().take(max_results).collect()
     } else {
@@ -176,6 +174,13 @@ mod tests {
         assert!(!limited.overview_tail_ranges.is_empty());
         assert!(limited.overview_tail_ranges.iter().any(|r| r.start == 1500));
         assert!(limited.overview_tail_ranges.iter().any(|r| r.start == 1900));
+
+        // 0 means unlimited (same semantics as usize::MAX)
+        let unlimited =
+            execute_limited_search(&data, "AA", SearchMode::Hex, Encoding::Utf8, TextSearchFlags::default(), &[], 0, None).expect("valid unlimited search");
+        assert!(!unlimited.truncated);
+        assert_eq!(unlimited.ranges.len(), 52);
+        assert!(unlimited.overview_tail_ranges.is_empty());
     }
 
     #[test]

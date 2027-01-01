@@ -897,13 +897,13 @@ settings:
   scan_limits:
     search_max_results:
       label: "検索の最大表示件数"
-      description: "検索パネルに表示する一致結果の最大件数（1–1,000,000）"
+      description: "検索パネルに表示する一致結果の最大件数（0 = 無制限、最大 1,000,000）"
     strings_max_results:
       label: "文字列の最大表示件数"
-      description: "文字列パネルに表示する抽出結果の最大件数（1–1,000,000）"
+      description: "文字列パネルに表示する抽出結果の最大件数（0 = 無制限、最大 1,000,000）"
     compression_max_results:
       label: "圧縮ストリームの最大表示件数"
-      description: "圧縮パネルに表示する検出ストリームの最大件数（1–1,000,000）"
+      description: "圧縮パネルに表示する検出ストリームの最大件数（0 = 無制限、最大 1,000,000）"
   yaml_sha_threshold:
     label: "YAML SHA しきい値"
     description: "YAML エクスポート時に生バイトを SHA-256 ハッシュに要約するバイト長しきい値（0 で無効）"
@@ -972,7 +972,7 @@ settings:
       description: "1回の YARA スキャンに許可する最大時間（0 = 無制限、最大 600）"
     max_matches:
       label: "パターンごとの最大マッチ数"
-      description: "各パターン識別子で記録する最大マッチ件数（1–100,000）"
+      description: "各パターン識別子で記録する最大マッチ件数（0 = 無制限、最大 100,000）"
     relaxed_re_syntax:
       label: "緩和された正規表現構文"
       description: "従来の YARA 正規表現構文を許可し、ルール互換性を高めます"
