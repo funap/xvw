@@ -65,7 +65,7 @@ fn settings_sanitized_clamps_and_deduplicates() {
 
     assert_eq!(settings.rule_sources, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
     assert_eq!(settings.scan_timeout_secs, MAX_YARA_SCAN_TIMEOUT_SECS);
-    assert_eq!(settings.max_matches_per_pattern, MIN_YARA_MAX_MATCHES_PER_PATTERN);
+    assert_eq!(settings.max_matches_per_pattern, 0);
     assert_eq!(settings.disk_cache_max_mb, MAX_YARA_DISK_CACHE_MAX_MB);
 
     let high = YaraSettings {
@@ -300,6 +300,12 @@ fn external_vars_and_max_matches_truncation_work() {
     assert_eq!(res.rules[0].patterns[0].matches.len(), 3);
     assert!(res.rules[0].patterns[0].truncated);
     assert!(res.has_truncated_patterns());
+
+    let unlimited = scan_compiled(&bundle, b"AA AA AA AA AA", 0, 10, 0, Some(&vars), None);
+    assert_eq!(unlimited.rules.len(), 1);
+    assert_eq!(unlimited.rules[0].patterns[0].matches.len(), 5);
+    assert!(!unlimited.rules[0].patterns[0].truncated);
+    assert!(!unlimited.has_truncated_patterns());
 }
 
 #[test]

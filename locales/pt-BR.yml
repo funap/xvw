@@ -838,7 +838,7 @@ settings:
   unit_rows: "linhas"
   reset_dialog:
     title: "Redefinir todas as configurações"
-    message: "Restaurar as preferências de Idioma, Tema, Editor, Coloração de bytes, Análise de estrutura, Exportação de Diff em HTML e YARA para os valores padrão?"
+    message: "Restaurar as preferências de Idioma, Tema, Editor, Coloração de bytes, Pesquisa e varredura, Análise de estrutura, Exportação de Diff em HTML e YARA para os valores padrão?"
   validation:
     font_family_empty: "A família de fontes não pode estar vazia"
     enter_number: "Digite um número (%{min}–%{max})"
@@ -848,6 +848,7 @@ settings:
   section:
     appearance: "APARÊNCIA"
     editor: "EDITOR"
+    search_scan: "PESQUISA E VARREDURA"
     structure: "ANÁLISE DE ESTRUTURA"
     diff_html: "EXPORTAÇÃO DE DIFF EM HTML"
     yara: "YARA"
@@ -893,6 +894,16 @@ settings:
   unsaved_markers:
     label: "Marcadores de alterações não salvas"
     description: "Destacar edições não salvas com barras laterais no estilo git-diff, sublinhados e marcas na barra de rolagem"
+  scan_limits:
+    search_max_results:
+      label: "Máximo de resultados da pesquisa"
+      description: "Máximo de ocorrências exibidas no painel Pesquisa (0 = ilimitado, máx. 1.000.000)"
+    strings_max_results:
+      label: "Máximo de strings"
+      description: "Máximo de entradas exibidas no painel Strings (0 = ilimitado, máx. 1.000.000)"
+    compression_max_results:
+      label: "Máximo de fluxos comprimidos"
+      description: "Máximo de fluxos exibidos no painel Compressão (0 = ilimitado, máx. 1.000.000)"
   yaml_sha_threshold:
     label: "Limite de SHA em YAML"
     description: "Tamanho em bytes acima do qual a exportação YAML resume bytes brutos como SHA-256 (0 desativa)"
@@ -961,7 +972,7 @@ settings:
       description: "Tempo máximo permitido por verificação YARA (0 = ilimitado, máx. 600)"
     max_matches:
       label: "Máximo de ocorrências por padrão"
-      description: "Máximo de ocorrências registradas para cada identificador de padrão (1–100,000)"
+      description: "Máximo de ocorrências registradas para cada identificador de padrão (0 = ilimitado, máx. 100.000)"
     relaxed_re_syntax:
       label: "Sintaxe regex flexível"
       description: "Permitir sintaxe de expressões regulares YARA legada para maior compatibilidade"
@@ -1044,6 +1055,7 @@ panel:
     cancel_scan: "Cancelar escaneamento"
     cancel_search: "Cancelar busca"
     error_badge: "Erro"
+    open_limit_settings_tooltip: "Abrir configuração de limite de resultados"
   pattern:
     header: "Padrões"
     filter_placeholder: "Filtrar padrões..."
@@ -1454,6 +1466,7 @@ panel:
     clear_cache_tooltip_with_size: "Limpar cache de compilação (%{size})"
     cache_cleared: "Cache de compilação do YARA limpo"
     open_settings: "Abrir configurações"
+    open_timeout_settings_tooltip: "Abrir configuração de tempo limite"
     rules_title: "Regras"
     all_on: "Ativar tudo"
     all_off: "Desativar tudo"

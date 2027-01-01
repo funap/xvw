@@ -52,7 +52,7 @@ struct CopyText {
 }
 
 const CONTEXT: &str = "SearchPanel";
-pub const MAX_SEARCH_RESULTS: usize = 10_000;
+pub const MAX_SEARCH_RESULTS: usize = crate::settings::DEFAULT_SEARCH_MAX_RESULTS;
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -73,6 +73,7 @@ pub struct SearchResultItem {
 pub enum SearchPanelEvent {
     NavigateTo { offset: usize, len: usize },
     FocusEditor,
+    OpenSettings(crate::ui::views::settings_view::SettingsTarget),
 }
 
 pub struct SearchTableDelegate {
@@ -245,6 +246,7 @@ pub struct SearchPanel {
     pub is_searching: bool,
     pub results: Vec<SearchResultItem>,
     pub is_truncated: bool,
+    scan_max_results: usize,
     pub selected_index: Option<usize>,
     pub last_query: String,
     pub error_message: Option<SearchParseError>,
@@ -348,6 +350,7 @@ impl SearchPanel {
             is_searching: false,
             results: Vec::new(),
             is_truncated: false,
+            scan_max_results: MAX_SEARCH_RESULTS,
             selected_index: None,
             last_query: String::new(),
             error_message: None,
@@ -530,6 +533,8 @@ impl SearchPanel {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         let cancel_for_check = cancel.clone();
+        let max_results = crate::settings::ScanLimitsSettings::search_max_results_from(cx);
+        self.scan_max_results = max_results;
 
         let task = cx.spawn(async move |this, cx| {
             let search_task = cx.update(|cx| {
@@ -542,7 +547,7 @@ impl SearchPanel {
                         encoding,
                         flags,
                         segments: segment_ranges,
-                        max_results: MAX_SEARCH_RESULTS,
+                        max_results,
                         cancel: Some(cancel),
                     },
                     cx,
@@ -802,13 +807,13 @@ impl Render for SearchPanel {
             if let Some(idx) = self.selected_index {
                 Some(
                     crate::ui::panels::panel_badge(
-                        t!("panel.search.matches_truncated_selected", current = idx + 1, max = MAX_SEARCH_RESULTS).into_owned(),
+                        t!("panel.search.matches_truncated_selected", current = idx + 1, max = self.scan_max_results).into_owned(),
                         theme,
                     )
                     .into_any_element(),
                 )
             } else {
-                Some(crate::ui::panels::panel_badge(t!("panel.search.matches_truncated", max = MAX_SEARCH_RESULTS).into_owned(), theme).into_any_element())
+                Some(crate::ui::panels::panel_badge(t!("panel.search.matches_truncated", max = self.scan_max_results).into_owned(), theme).into_any_element())
             }
         } else if count > 0 {
             if let Some(idx) = self.selected_index {
@@ -992,23 +997,23 @@ impl Render for SearchPanel {
                 )
         });
 
-        let truncation_notice = if self.is_truncated {
-            Some(
-                div()
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .bg(theme.secondary)
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(t!("panel.search.truncated_notice", max = MAX_SEARCH_RESULTS).into_owned()),
+        let truncation_notice = self.is_truncated.then(|| {
+            let settings_btn = crate::ui::panels::panel_banner_settings_button(
+                "search-truncation-settings",
+                t!("panel.common.open_limit_settings_tooltip").into_owned(),
+                cx.listener(|_, _, _, cx| {
+                    cx.emit(SearchPanelEvent::OpenSettings(
+                        crate::ui::views::settings_view::SettingsTarget::SearchMaxResults,
+                    ));
+                }),
             )
-        } else {
-            None
-        };
+            .into_any_element();
+            crate::ui::panels::panel_warning_banner(
+                t!("panel.search.truncated_notice", max = self.scan_max_results).into_owned(),
+                theme,
+                Some(settings_btn),
+            )
+        });
 
         let body = if !has_editor {
             crate::ui::panels::panel_empty_state(
@@ -1166,6 +1171,10 @@ mod tests {
     fn test_search_panel_event_focus_editor() {
         let event = super::SearchPanelEvent::FocusEditor;
         assert_eq!(event, super::SearchPanelEvent::FocusEditor);
+        assert_eq!(
+            super::SearchPanelEvent::OpenSettings(crate::ui::views::settings_view::SettingsTarget::SearchMaxResults),
+            super::SearchPanelEvent::OpenSettings(crate::ui::views::settings_view::SettingsTarget::SearchMaxResults),
+        );
 
         let parent_ctx = gpui_kit::KeyContext::try_from("SearchPanel").unwrap();
         let child_ctx = gpui_kit::KeyContext::try_from("DataTable").unwrap();

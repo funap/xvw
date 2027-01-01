@@ -452,12 +452,12 @@ pub fn scan_compiled(
     };
 
     let started = Instant::now();
-    let max_matches = max_matches_per_pattern.max(1);
+    let effective_max_matches = if max_matches_per_pattern == 0 { usize::MAX } else { max_matches_per_pattern };
     let mut scanner = Scanner::new(rules);
     if timeout_secs > 0 {
         scanner.set_timeout(Duration::from_secs(timeout_secs));
     }
-    scanner.max_matches_per_pattern(max_matches);
+    scanner.max_matches_per_pattern(effective_max_matches);
 
     if let Some(vars) = ext_vars {
         let _ = scanner.set_global("filename", vars.filename.as_str());
@@ -500,7 +500,7 @@ pub fn scan_compiled(
                         });
                     }
                     if !spans.is_empty() {
-                        let truncated = spans.len() >= max_matches;
+                        let truncated = max_matches_per_pattern > 0 && spans.len() >= max_matches_per_pattern;
                         patterns.push(YaraPatternMatch {
                             identifier: pattern.identifier().to_string(),
                             matches: spans,

@@ -257,10 +257,11 @@ fn test_settings_input_validators() {
     assert!(validate_yara_scan_timeout("601").is_err());
     assert!(validate_yara_scan_timeout("-1").is_err());
 
+    assert_eq!(validate_yara_max_matches("0"), Ok(0));
     assert_eq!(validate_yara_max_matches("1"), Ok(1));
     assert_eq!(validate_yara_max_matches("1000"), Ok(1_000));
     assert_eq!(validate_yara_max_matches("100000"), Ok(100_000));
-    assert!(validate_yara_max_matches("0").is_err());
+    assert!(validate_yara_max_matches("-1").is_err());
     assert!(validate_yara_max_matches("100001").is_err());
     assert!(validate_yara_max_matches("abc").is_err());
 
@@ -286,4 +287,18 @@ fn test_matches_settings_filter() {
         "Interactive Features",
         "inline JavaScript"
     ));
+}
+
+#[test]
+fn test_validate_panel_max_results() {
+    use super::validate_panel_max_results;
+
+    assert_eq!(validate_panel_max_results("0"), Ok(0));
+    assert_eq!(validate_panel_max_results("1"), Ok(1));
+    assert_eq!(validate_panel_max_results(" 10000 "), Ok(10_000));
+    assert_eq!(validate_panel_max_results("1000000"), Ok(1_000_000));
+    assert!(validate_panel_max_results("1000001").is_err());
+    assert!(validate_panel_max_results("-1").is_err());
+    assert!(validate_panel_max_results("abc").is_err());
+    assert!(validate_panel_max_results("").is_err());
 }

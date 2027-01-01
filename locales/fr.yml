@@ -838,7 +838,7 @@ settings:
   unit_rows: "lignes"
   reset_dialog:
     title: "Réinitialiser tous les paramètres"
-    message: "Restaurer les préférences de langue, thème, éditeur, coloration des octets, analyse de structure, export HTML de différences et YARA à leurs valeurs par défaut ?"
+    message: "Restaurer les préférences de langue, thème, éditeur, coloration des octets, recherche et analyse, analyse de structure, export HTML de différences et YARA à leurs valeurs par défaut ?"
   validation:
     font_family_empty: "La famille de police ne peut pas être vide"
     enter_number: "Saisissez un nombre (%{min}–%{max})"
@@ -848,6 +848,7 @@ settings:
   section:
     appearance: "APPARENCE"
     editor: "ÉDITEUR"
+    search_scan: "RECHERCHE ET ANALYSE"
     structure: "ANALYSE DE STRUCTURE"
     diff_html: "EXPORT HTML DES DIFFÉRENCES"
     yara: "YARA"
@@ -893,6 +894,16 @@ settings:
   unsaved_markers:
     label: "Marqueurs de modifications non enregistrées"
     description: "Surligner les modifications non enregistrées avec barres latérales, soulignements et repères de défilement"
+  scan_limits:
+    search_max_results:
+      label: "Nombre maximal de résultats de recherche"
+      description: "Nombre maximal de correspondances affichées dans le panneau Recherche (0 = illimité, max 1 000 000)"
+    strings_max_results:
+      label: "Nombre maximal de chaînes"
+      description: "Nombre maximal d’entrées affichées dans le panneau Chaînes (0 = illimité, max 1 000 000)"
+    compression_max_results:
+      label: "Nombre maximal de flux compressés"
+      description: "Nombre maximal de flux affichés dans le panneau Compression (0 = illimité, max 1 000 000)"
   yaml_sha_threshold:
     label: "Seuil SHA YAML"
     description: "Longueur en octets au-delà de laquelle l'export YAML résume les octets bruts en SHA-256 (0 désactive)"
@@ -961,7 +972,7 @@ settings:
       description: "Durée maximale autorisée par analyse YARA (0 = illimité, max 600)"
     max_matches:
       label: "Nombre maximal de correspondances par motif"
-      description: "Nombre maximal de correspondances enregistrées par identifiant de motif (1–100,000)"
+      description: "Nombre maximal de correspondances enregistrées par identifiant de motif (0 = illimité, max 100 000)"
     relaxed_re_syntax:
       label: "Syntaxe regex tolérante"
       description: "Autoriser la syntaxe regex YARA historique pour une meilleure compatibilité"
@@ -1044,6 +1055,7 @@ panel:
     cancel_scan: "Annuler l'analyse"
     cancel_search: "Annuler la recherche"
     error_badge: "Erreur"
+    open_limit_settings_tooltip: "Ouvrir le paramètre de limite de résultats"
   pattern:
     header: "Motifs"
     filter_placeholder: "Filtrer les motifs..."
@@ -1454,6 +1466,7 @@ panel:
     clear_cache_tooltip_with_size: "Vider le cache de compilation (%{size})"
     cache_cleared: "Cache de compilation YARA vidé"
     open_settings: "Ouvrir les paramètres"
+    open_timeout_settings_tooltip: "Ouvrir le paramètre de délai d’expiration"
     rules_title: "Règles"
     all_on: "Tout activer"
     all_off: "Tout désactiver"

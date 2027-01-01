@@ -15,12 +15,15 @@ use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOr
 use crate::core::structure::{MAX_STRUCTURE_YAML_SHA_THRESHOLD, StructureYamlIncludeOffsets, StructureYamlShaThreshold};
 use crate::core::yara::{
     DEFAULT_YARA_DISK_CACHE_MAX_MB, DEFAULT_YARA_MAX_MATCHES_PER_PATTERN, DEFAULT_YARA_SCAN_TIMEOUT_SECS, MAX_YARA_DISK_CACHE_MAX_MB,
-    MAX_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_SCAN_TIMEOUT_SECS, MIN_YARA_MAX_MATCHES_PER_PATTERN, YaraSettings, format_yara_cache_size,
+    MAX_YARA_MAX_MATCHES_PER_PATTERN, MAX_YARA_SCAN_TIMEOUT_SECS, YaraSettings, format_yara_cache_size,
 };
 use crate::service::YaraRegistry;
 use crate::settings::appearance::{Appearance, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::settings::language::Language;
-use crate::settings::{DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, ShowUnsavedChangeMarkers};
+use crate::settings::{
+    DEFAULT_COMPRESSION_MAX_RESULTS, DEFAULT_SEARCH_MAX_RESULTS, DEFAULT_SHOW_UNSAVED_CHANGE_MARKERS, DEFAULT_STRINGS_MAX_RESULTS, MAX_PANEL_MAX_RESULTS,
+    ScanLimitsSettings, ShowUnsavedChangeMarkers,
+};
 use crate::ui::i18n;
 use crate::ui::icon::IconName;
 use crate::ui::views::hex_view::resolve_category_color;
@@ -38,7 +41,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions,
-    Render, SharedString, Subscription, Task, Window, div, px,
+    Render, ScrollHandle, SharedString, Subscription, Task, Window, div, px,
 };
 use rust_i18n::t;
 
@@ -134,21 +137,12 @@ pub(crate) fn validate_yara_scan_timeout(value: &str) -> Result<u64, String> {
 }
 
 pub(crate) fn validate_yara_max_matches(value: &str) -> Result<usize, String> {
-    let parsed = value.trim().parse::<usize>().map_err(|_| {
-        t!(
-            "settings.validation.enter_integer",
-            min = MIN_YARA_MAX_MATCHES_PER_PATTERN,
-            max = MAX_YARA_MAX_MATCHES_PER_PATTERN
-        )
-        .into_owned()
-    })?;
-    if !(MIN_YARA_MAX_MATCHES_PER_PATTERN..=MAX_YARA_MAX_MATCHES_PER_PATTERN).contains(&parsed) {
-        Err(t!(
-            "settings.validation.between",
-            min = MIN_YARA_MAX_MATCHES_PER_PATTERN,
-            max = MAX_YARA_MAX_MATCHES_PER_PATTERN
-        )
-        .into_owned())
+    let parsed = value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_YARA_MAX_MATCHES_PER_PATTERN).into_owned())?;
+    if parsed > MAX_YARA_MAX_MATCHES_PER_PATTERN {
+        Err(t!("settings.validation.at_most", max = MAX_YARA_MAX_MATCHES_PER_PATTERN).into_owned())
     } else {
         Ok(parsed)
     }
@@ -166,6 +160,29 @@ pub(crate) fn validate_yara_cache_max_mb(value: &str) -> Result<u64, String> {
     }
 }
 
+/// Identifies a specific setting row that panels can jump to directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTarget {
+    SearchMaxResults,
+    StringsMaxResults,
+    CompressionMaxResults,
+    YaraRuleSources,
+    YaraScanTimeout,
+    YaraMaxMatches,
+}
+
+pub(crate) fn validate_panel_max_results(value: &str) -> Result<usize, String> {
+    let parsed = value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| t!("settings.validation.enter_integer", min = 0, max = MAX_PANEL_MAX_RESULTS).into_owned())?;
+    if parsed > MAX_PANEL_MAX_RESULTS {
+        Err(t!("settings.validation.at_most", max = MAX_PANEL_MAX_RESULTS).into_owned())
+    } else {
+        Ok(parsed)
+    }
+}
+
 pub(crate) fn matches_settings_filter(query: &str, section: &str, label: &str, description: &str) -> bool {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -177,12 +194,19 @@ pub(crate) fn matches_settings_filter(query: &str, section: &str, label: &str, d
 
 pub struct SettingsView {
     focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    pending_scroll_target: Option<SettingsTarget>,
+    highlighted_target: Option<SettingsTarget>,
+    highlight_clear_task: Option<Task<()>>,
     filter_input: Entity<InputState>,
     theme_select: Entity<SelectState<ThemeListDelegate>>,
     diff_html_theme_select: Entity<SelectState<SearchableVec<crate::theme::DiffHtmlThemeOption>>>,
     font_family_input: Entity<InputState>,
     font_size_input: Entity<InputState>,
     bytes_per_row_input: Entity<InputState>,
+    search_max_results_input: Entity<InputState>,
+    strings_max_results_input: Entity<InputState>,
+    compression_max_results_input: Entity<InputState>,
     structure_yaml_sha_threshold_input: Entity<InputState>,
     diff_html_context_rows_input: Entity<InputState>,
     diff_html_max_rows_input: Entity<InputState>,
@@ -192,6 +216,9 @@ pub struct SettingsView {
     font_family_error: Option<String>,
     font_size_error: Option<String>,
     bytes_per_row_error: Option<String>,
+    search_max_results_error: Option<String>,
+    strings_max_results_error: Option<String>,
+    compression_max_results_error: Option<String>,
     yaml_sha_threshold_error: Option<String>,
     diff_html_context_rows_error: Option<String>,
     diff_html_max_rows_error: Option<String>,
@@ -238,22 +265,34 @@ impl SettingsView {
                 .min(MIN_BYTES_PER_ROW as f64)
                 .max(MAX_BYTES_PER_ROW as f64)
         });
+        let search_max_results_input = cx.new(|cx| InputState::new(window, cx).step(1000.0).min(0.0).max(MAX_PANEL_MAX_RESULTS as f64));
+        let strings_max_results_input = cx.new(|cx| InputState::new(window, cx).step(1000.0).min(0.0).max(MAX_PANEL_MAX_RESULTS as f64));
+        let compression_max_results_input = cx.new(|cx| InputState::new(window, cx).step(1000.0).min(0.0).max(MAX_PANEL_MAX_RESULTS as f64));
         let structure_yaml_sha_threshold_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_STRUCTURE_YAML_SHA_THRESHOLD as f64));
         let diff_html_context_rows_input = cx.new(|cx| InputState::new(window, cx).step(1.0).min(0.0).max(MAX_DIFF_HTML_CONTEXT_ROWS as f64));
         let diff_html_max_rows_input = cx.new(|cx| InputState::new(window, cx).step(500.0).min(0.0).max(MAX_DIFF_HTML_MAX_ROWS as f64));
         let yara_timeout_input = cx.new(|cx| InputState::new(window, cx).step(5.0).min(0.0).max(MAX_YARA_SCAN_TIMEOUT_SECS as f64));
-        let yara_max_matches_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .step(100.0)
-                .min(MIN_YARA_MAX_MATCHES_PER_PATTERN as f64)
-                .max(MAX_YARA_MAX_MATCHES_PER_PATTERN as f64)
-        });
+        let yara_max_matches_input = cx.new(|cx| InputState::new(window, cx).step(100.0).min(0.0).max(MAX_YARA_MAX_MATCHES_PER_PATTERN as f64));
         let yara_cache_max_mb_input = cx.new(|cx| InputState::new(window, cx).step(32.0).min(0.0).max(MAX_YARA_DISK_CACHE_MAX_MB as f64));
 
         // The global must be retrieved after the entities have been created.
-        let (family, size, bytes_per_row, yaml_sha_threshold, diff_ctx_rows, diff_max_rows, yara_timeout, yara_max_matches, yara_cache_max_mb) = {
+        let (
+            family,
+            size,
+            bytes_per_row,
+            search_max_results,
+            strings_max_results,
+            compression_max_results,
+            yaml_sha_threshold,
+            diff_ctx_rows,
+            diff_max_rows,
+            yara_timeout,
+            yara_max_matches,
+            yara_cache_max_mb,
+        ) = {
             let appearance = cx.global::<Appearance>();
             let bytes_per_row = cx.global::<BytesPerRow>().0;
+            let scan_limits = cx.global::<ScanLimitsSettings>();
             let yaml_sha_threshold = cx.global::<StructureYamlShaThreshold>().0;
             let diff_export = cx.global::<DiffHtmlExportSettings>();
             let yara = cx.global::<YaraSettings>();
@@ -261,6 +300,9 @@ impl SettingsView {
                 appearance.font_family.clone(),
                 appearance.font_size.to_string(),
                 bytes_per_row.to_string(),
+                scan_limits.search_max_results.to_string(),
+                scan_limits.strings_max_results.to_string(),
+                scan_limits.compression_max_results.to_string(),
                 yaml_sha_threshold.to_string(),
                 diff_export.context_rows.to_string(),
                 diff_export.max_rows.to_string(),
@@ -281,6 +323,18 @@ impl SettingsView {
 
         bytes_per_row_input.update(cx, |input: &mut InputState, cx| {
             input.set_value(bytes_per_row, window, cx);
+        });
+
+        search_max_results_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(search_max_results, window, cx);
+        });
+
+        strings_max_results_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(strings_max_results, window, cx);
+        });
+
+        compression_max_results_input.update(cx, |input: &mut InputState, cx| {
+            input.set_value(compression_max_results, window, cx);
         });
 
         structure_yaml_sha_threshold_input.update(cx, |input: &mut InputState, cx| {
@@ -321,6 +375,11 @@ impl SettingsView {
 
         subscriptions.push(cx.observe_global_in::<BytesPerRow>(window, |this, window, cx| {
             this.sync_inputs_from_globals(window, cx);
+        }));
+
+        subscriptions.push(cx.observe_global_in::<ScanLimitsSettings>(window, |this, window, cx| {
+            this.sync_inputs_from_globals(window, cx);
+            cx.notify();
         }));
 
         subscriptions.push(cx.observe_global::<Theme>(|_, cx| {
@@ -610,6 +669,84 @@ impl SettingsView {
         ));
 
         subscriptions.push(cx.subscribe(
+            &search_max_results_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
+                    let value = input.read(cx).value().to_string();
+                    match validate_panel_max_results(&value) {
+                        Ok(limit) => {
+                            this.search_max_results_error = None;
+                            cx.update_global::<ScanLimitsSettings, _>(|current, _| {
+                                current.search_max_results = limit;
+                            });
+                            this.schedule_debounced_save(cx);
+                        }
+                        Err(err) => {
+                            this.search_max_results_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
+
+        subscriptions.push(cx.subscribe(
+            &strings_max_results_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
+                    let value = input.read(cx).value().to_string();
+                    match validate_panel_max_results(&value) {
+                        Ok(limit) => {
+                            this.strings_max_results_error = None;
+                            cx.update_global::<ScanLimitsSettings, _>(|current, _| {
+                                current.strings_max_results = limit;
+                            });
+                            this.schedule_debounced_save(cx);
+                        }
+                        Err(err) => {
+                            this.strings_max_results_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
+
+        subscriptions.push(cx.subscribe(
+            &compression_max_results_input,
+            |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
+                input::InputEvent::Change => {
+                    let value = input.read(cx).value().to_string();
+                    match validate_panel_max_results(&value) {
+                        Ok(limit) => {
+                            this.compression_max_results_error = None;
+                            cx.update_global::<ScanLimitsSettings, _>(|current, _| {
+                                current.compression_max_results = limit;
+                            });
+                            this.schedule_debounced_save(cx);
+                        }
+                        Err(err) => {
+                            this.compression_max_results_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }
+                input::InputEvent::Blur | input::InputEvent::PressEnter { .. } => {
+                    this.flush_debounced_save(cx);
+                }
+                _ => {}
+            },
+        ));
+
+        subscriptions.push(cx.subscribe(
             &yara_cache_max_mb_input,
             |this, input: Entity<InputState>, event: &input::InputEvent, cx| match event {
                 input::InputEvent::Change => {
@@ -716,12 +853,19 @@ impl SettingsView {
 
         let mut this = Self {
             focus_handle,
+            scroll_handle: ScrollHandle::new(),
+            pending_scroll_target: None,
+            highlighted_target: None,
+            highlight_clear_task: None,
             filter_input,
             theme_select,
             diff_html_theme_select,
             font_family_input,
             font_size_input,
             bytes_per_row_input,
+            search_max_results_input,
+            strings_max_results_input,
+            compression_max_results_input,
             structure_yaml_sha_threshold_input,
             diff_html_context_rows_input,
             diff_html_max_rows_input,
@@ -731,6 +875,9 @@ impl SettingsView {
             font_family_error: None,
             font_size_error: None,
             bytes_per_row_error: None,
+            search_max_results_error: None,
+            strings_max_results_error: None,
+            compression_max_results_error: None,
             yaml_sha_threshold_error: None,
             diff_html_context_rows_error: None,
             diff_html_max_rows_error: None,
@@ -799,11 +946,60 @@ impl SettingsView {
         }));
     }
 
+    /// Clears any active settings filter, scrolls directly to `target`, briefly highlights the row,
+    /// and focuses its numeric input when applicable.
+    pub fn jump_to_setting(&mut self, target: SettingsTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.filter_input.read(cx).value().is_empty() {
+            self.filter_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
+
+        self.pending_scroll_target = Some(target);
+        self.highlighted_target = Some(target);
+
+        match target {
+            SettingsTarget::SearchMaxResults => {
+                self.search_max_results_input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            SettingsTarget::StringsMaxResults => {
+                self.strings_max_results_input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            SettingsTarget::CompressionMaxResults => {
+                self.compression_max_results_input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            SettingsTarget::YaraScanTimeout => {
+                self.yara_timeout_input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            SettingsTarget::YaraMaxMatches => {
+                self.yara_max_matches_input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            SettingsTarget::YaraRuleSources => {
+                self.focus_handle.focus(window, cx);
+            }
+        }
+
+        self.highlight_clear_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(2500)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.highlighted_target = None;
+                this.highlight_clear_task = None;
+                cx.notify();
+            });
+        }));
+
+        cx.notify();
+    }
+
     fn sync_inputs_from_globals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let appearance = cx.global::<Appearance>();
         let family = appearance.font_family.clone();
         let size_str = appearance.font_size.to_string();
         let bytes_per_row_str = cx.global::<BytesPerRow>().0.to_string();
+        let scan_limits = cx.global::<ScanLimitsSettings>();
+        let search_max_results_str = scan_limits.search_max_results.to_string();
+        let strings_max_results_str = scan_limits.strings_max_results.to_string();
+        let compression_max_results_str = scan_limits.compression_max_results.to_string();
         let yaml_sha_threshold_str = cx.global::<StructureYamlShaThreshold>().0.to_string();
         let diff_export = cx.global::<DiffHtmlExportSettings>();
         let diff_ctx_str = diff_export.context_rows.to_string();
@@ -844,6 +1040,21 @@ impl SettingsView {
                 input.set_value(bytes_per_row_str, window, cx);
             }
         });
+        self.search_max_results_input.update(cx, |input, cx| {
+            if input.value() != search_max_results_str.as_str() {
+                input.set_value(search_max_results_str, window, cx);
+            }
+        });
+        self.strings_max_results_input.update(cx, |input, cx| {
+            if input.value() != strings_max_results_str.as_str() {
+                input.set_value(strings_max_results_str, window, cx);
+            }
+        });
+        self.compression_max_results_input.update(cx, |input, cx| {
+            if input.value() != compression_max_results_str.as_str() {
+                input.set_value(compression_max_results_str, window, cx);
+            }
+        });
         self.structure_yaml_sha_threshold_input.update(cx, |input, cx| {
             if input.value() != yaml_sha_threshold_str.as_str() {
                 input.set_value(yaml_sha_threshold_str, window, cx);
@@ -877,6 +1088,9 @@ impl SettingsView {
         self.font_family_error = None;
         self.font_size_error = None;
         self.bytes_per_row_error = None;
+        self.search_max_results_error = None;
+        self.strings_max_results_error = None;
+        self.compression_max_results_error = None;
         self.yaml_sha_threshold_error = None;
         self.diff_html_context_rows_error = None;
         self.diff_html_max_rows_error = None;
@@ -894,6 +1108,15 @@ impl SettingsView {
         }
         if self.bytes_per_row_error.is_some() {
             self.bytes_per_row_error = validate_bytes_per_row(&self.bytes_per_row_input.read(cx).value()).err();
+        }
+        if self.search_max_results_error.is_some() {
+            self.search_max_results_error = validate_panel_max_results(&self.search_max_results_input.read(cx).value()).err();
+        }
+        if self.strings_max_results_error.is_some() {
+            self.strings_max_results_error = validate_panel_max_results(&self.strings_max_results_input.read(cx).value()).err();
+        }
+        if self.compression_max_results_error.is_some() {
+            self.compression_max_results_error = validate_panel_max_results(&self.compression_max_results_input.read(cx).value()).err();
         }
         if self.yaml_sha_threshold_error.is_some() {
             self.yaml_sha_threshold_error = validate_yaml_sha_threshold(&self.structure_yaml_sha_threshold_input.read(cx).value()).err();
@@ -926,6 +1149,7 @@ impl SettingsView {
             || appearance.font_family != default_appearance.font_family
             || (appearance.font_size - default_appearance.font_size).abs() > f32::EPSILON
             || cx.global::<BytesPerRow>().0 != DEFAULT_BYTES_PER_ROW
+            || *cx.global::<ScanLimitsSettings>() != ScanLimitsSettings::default()
             || *cx.global::<Encoding>() != Encoding::default()
             || *cx.global::<DisplayRadix>() != DisplayRadix::default()
             || *cx.global::<HexCase>() != HexCase::default()
@@ -955,6 +1179,9 @@ impl SettingsView {
         });
         cx.update_global::<BytesPerRow, _>(|current, _| {
             current.0 = DEFAULT_BYTES_PER_ROW;
+        });
+        cx.update_global::<ScanLimitsSettings, _>(|current, _| {
+            *current = ScanLimitsSettings::default();
         });
         cx.update_global::<Encoding, _>(|current, _| {
             *current = Encoding::default();
@@ -1008,6 +1235,15 @@ impl SettingsView {
         self.bytes_per_row_input.update(cx, |input, cx| {
             input.set_value(DEFAULT_BYTES_PER_ROW.to_string(), window, cx);
         });
+        self.search_max_results_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_SEARCH_MAX_RESULTS.to_string(), window, cx);
+        });
+        self.strings_max_results_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_STRINGS_MAX_RESULTS.to_string(), window, cx);
+        });
+        self.compression_max_results_input.update(cx, |input, cx| {
+            input.set_value(DEFAULT_COMPRESSION_MAX_RESULTS.to_string(), window, cx);
+        });
         self.structure_yaml_sha_threshold_input.update(cx, |input, cx| {
             input.set_value(crate::settings::DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD.to_string(), window, cx);
         });
@@ -1030,6 +1266,9 @@ impl SettingsView {
         self.font_family_error = None;
         self.font_size_error = None;
         self.bytes_per_row_error = None;
+        self.search_max_results_error = None;
+        self.strings_max_results_error = None;
+        self.compression_max_results_error = None;
         self.yaml_sha_threshold_error = None;
         self.diff_html_context_rows_error = None;
         self.diff_html_max_rows_error = None;
@@ -1249,40 +1488,85 @@ fn render_setting_row(
         .into_any_element()
 }
 
-fn render_settings_section(title: impl Into<SharedString>, rows: Vec<AnyElement>, theme: &Theme) -> Option<AnyElement> {
+#[allow(clippy::too_many_arguments)]
+fn push_settings_section(
+    out: &mut Vec<AnyElement>,
+    title: impl Into<SharedString>,
+    rows: impl IntoIterator<Item = (Option<SettingsTarget>, AnyElement)>,
+    pending_scroll_target: Option<SettingsTarget>,
+    highlighted_target: Option<SettingsTarget>,
+    scroll_to_index: &mut Option<usize>,
+    has_prev_section: &mut bool,
+    theme: &Theme,
+) {
+    let rows: Vec<(Option<SettingsTarget>, AnyElement)> = rows.into_iter().collect();
     if rows.is_empty() {
-        return None;
+        return;
     }
-    let border_subtle = theme.border.opacity(0.5);
-    let body_rows = rows
-        .into_iter()
-        .enumerate()
-        .map(|(ix, row)| div().when(ix > 0, |el| el.border_t_1().border_color(border_subtle)).child(row));
 
-    Some(
+    let add_top_gap = *has_prev_section;
+    *has_prev_section = true;
+
+    let border_subtle = theme.border.opacity(0.5);
+    let row_count = rows.len();
+
+    out.push(
         div()
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.tab_bar.opacity(0.4))
-            .overflow_hidden()
+            .w_full()
+            .flex_shrink_0()
+            .max_w(px(780.0))
+            .mx_auto()
+            .px_6()
+            .when(add_top_gap, |el| el.pt_5())
             .child(
                 div()
                     .px_4()
                     .py_2()
-                    .bg(theme.secondary.opacity(0.4))
-                    .border_b_1()
+                    .rounded_t_lg()
+                    .border_1()
                     .border_color(theme.border)
+                    .bg(theme.secondary.opacity(0.4))
                     .text_xs()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
                     .child(title.into()),
             )
-            .children(body_rows)
             .into_any_element(),
-    )
+    );
+
+    for (row_ix, (row_target, row_element)) in rows.into_iter().enumerate() {
+        let is_last = row_ix + 1 == row_count;
+        let is_highlighted = row_target.is_some() && row_target == highlighted_target;
+        if row_target.is_some() && row_target == pending_scroll_target {
+            *scroll_to_index = Some(out.len());
+        }
+
+        out.push(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .max_w(px(780.0))
+                .mx_auto()
+                .px_6()
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(theme.border)
+                        .bg(theme.tab_bar.opacity(0.4))
+                        .when(is_last, |el| el.rounded_b_lg().border_b_1())
+                        .child(
+                            div().when(row_ix > 0, |el| el.border_t_1().border_color(border_subtle)).child(
+                                div()
+                                    .when(is_highlighted, |el| el.bg(theme.primary.opacity(0.12)).border_l_2().border_color(theme.primary))
+                                    .child(row_element),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        );
+    }
 }
 
 impl Render for SettingsView {
@@ -1302,6 +1586,7 @@ impl Render for SettingsView {
 
         let sec_appearance = t!("settings.section.appearance").into_owned();
         let sec_editor = t!("settings.section.editor").into_owned();
+        let sec_search_scan = t!("settings.section.search_scan").into_owned();
         let sec_structure = t!("settings.section.structure").into_owned();
         let sec_diff_html = t!("settings.section.diff_html").into_owned();
         let sec_yara = t!("settings.section.yara").into_owned();
@@ -2079,7 +2364,108 @@ impl Render for SettingsView {
             }
         }
 
-        // --- Section 3: Structure Analysis ---
+        // --- Section 3: Search & Scan ---
+        let mut search_scan_rows: Vec<(Option<SettingsTarget>, AnyElement)> = Vec::new();
+        let scan_limits = *cx.global::<ScanLimitsSettings>();
+        let scan_limits_defaults = ScanLimitsSettings::default();
+        {
+            let label = t!("settings.scan_limits.search_max_results.label").into_owned();
+            let desc = t!("settings.scan_limits.search_max_results.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_search_scan, &label, &desc) {
+                let is_modified = scan_limits.search_max_results != scan_limits_defaults.search_max_results;
+                let control = NumberInput::new(&self.search_max_results_input).small().w_full().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-search-max-results")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = scan_limits_defaults.search_max_results).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.update_global::<ScanLimitsSettings, _>(|s, _| {
+                                s.search_max_results = DEFAULT_SEARCH_MAX_RESULTS;
+                            });
+                            this.search_max_results_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_SEARCH_MAX_RESULTS.to_string(), window, cx);
+                            });
+                            this.search_max_results_error = None;
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                search_scan_rows.push((
+                    Some(SettingsTarget::SearchMaxResults),
+                    render_setting_row(label, desc, control, self.search_max_results_error.as_deref(), reset, &theme),
+                ));
+            }
+        }
+        {
+            let label = t!("settings.scan_limits.strings_max_results.label").into_owned();
+            let desc = t!("settings.scan_limits.strings_max_results.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_search_scan, &label, &desc) {
+                let is_modified = scan_limits.strings_max_results != scan_limits_defaults.strings_max_results;
+                let control = NumberInput::new(&self.strings_max_results_input).small().w_full().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-strings-max-results")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = scan_limits_defaults.strings_max_results).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.update_global::<ScanLimitsSettings, _>(|s, _| {
+                                s.strings_max_results = DEFAULT_STRINGS_MAX_RESULTS;
+                            });
+                            this.strings_max_results_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_STRINGS_MAX_RESULTS.to_string(), window, cx);
+                            });
+                            this.strings_max_results_error = None;
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                search_scan_rows.push((
+                    Some(SettingsTarget::StringsMaxResults),
+                    render_setting_row(label, desc, control, self.strings_max_results_error.as_deref(), reset, &theme),
+                ));
+            }
+        }
+        {
+            let label = t!("settings.scan_limits.compression_max_results.label").into_owned();
+            let desc = t!("settings.scan_limits.compression_max_results.description").into_owned();
+            if matches_settings_filter(&filter_query, &sec_search_scan, &label, &desc) {
+                let is_modified = scan_limits.compression_max_results != scan_limits_defaults.compression_max_results;
+                let control = NumberInput::new(&self.compression_max_results_input).small().w_full().into_any_element();
+                let reset = is_modified.then(|| {
+                    let reset_name = label.clone();
+                    Button::new("reset-compression-max-results")
+                        .icon(IconName::Undo2)
+                        .ghost()
+                        .with_size(Size::Small)
+                        .tooltip(t!("settings.reset_to_default_value", value = scan_limits_defaults.compression_max_results).into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.update_global::<ScanLimitsSettings, _>(|s, _| {
+                                s.compression_max_results = DEFAULT_COMPRESSION_MAX_RESULTS;
+                            });
+                            this.compression_max_results_input.update(cx, |input, cx| {
+                                input.set_value(DEFAULT_COMPRESSION_MAX_RESULTS.to_string(), window, cx);
+                            });
+                            this.compression_max_results_error = None;
+                            crate::settings::save_current(cx);
+                            window.push_notification(Notification::info(t!("settings.reset_setting_done", name = reset_name).into_owned()), cx);
+                        }))
+                        .into_any_element()
+                });
+                search_scan_rows.push((
+                    Some(SettingsTarget::CompressionMaxResults),
+                    render_setting_row(label, desc, control, self.compression_max_results_error.as_deref(), reset, &theme),
+                ));
+            }
+        }
+
+        // --- Section 4: Structure Analysis ---
         let mut structure_rows: Vec<AnyElement> = Vec::new();
 
         {
@@ -2549,8 +2935,8 @@ impl Render for SettingsView {
             |s, v| s.interactive_inspector = v,
         );
 
-        // --- Section 5: YARA ---
-        let mut yara_rows: Vec<AnyElement> = Vec::new();
+        // --- Section 6: YARA ---
+        let mut yara_rows: Vec<(Option<SettingsTarget>, AnyElement)> = Vec::new();
         let yara = cx.global::<YaraSettings>().clone();
         let yara_defaults = YaraSettings::default();
         {
@@ -2599,7 +2985,10 @@ impl Render for SettingsView {
                         }))
                         .into_any_element()
                 });
-                yara_rows.push(render_setting_row(label, desc, control, None, reset, &theme));
+                yara_rows.push((
+                    Some(SettingsTarget::YaraRuleSources),
+                    render_setting_row(label, desc, control, None, reset, &theme),
+                ));
 
                 let sources_list = if yara.rule_sources.is_empty() {
                     div()
@@ -2682,7 +3071,7 @@ impl Render for SettingsView {
                     }
                     list_el.into_any_element()
                 };
-                yara_rows.push(div().px_1().pb_1().child(sources_list).into_any_element());
+                yara_rows.push((None, div().px_1().pb_1().child(sources_list).into_any_element()));
             }
         }
         {
@@ -2711,7 +3100,10 @@ impl Render for SettingsView {
                         }))
                         .into_any_element()
                 });
-                yara_rows.push(render_setting_row(label, desc, control, self.yara_timeout_error.as_deref(), reset, &theme));
+                yara_rows.push((
+                    Some(SettingsTarget::YaraScanTimeout),
+                    render_setting_row(label, desc, control, self.yara_timeout_error.as_deref(), reset, &theme),
+                ));
             }
         }
         {
@@ -2740,7 +3132,10 @@ impl Render for SettingsView {
                         }))
                         .into_any_element()
                 });
-                yara_rows.push(render_setting_row(label, desc, control, self.yara_max_matches_error.as_deref(), reset, &theme));
+                yara_rows.push((
+                    Some(SettingsTarget::YaraMaxMatches),
+                    render_setting_row(label, desc, control, self.yara_max_matches_error.as_deref(), reset, &theme),
+                ));
             }
         }
         #[allow(clippy::too_many_arguments)]
@@ -2790,7 +3185,7 @@ impl Render for SettingsView {
                     }))
                     .into_any_element()
             });
-            yara_rows.push(render_setting_row(label, description, control, None, reset, &theme));
+            yara_rows.push((None, render_setting_row(label, description, control, None, reset, &theme)));
         };
         push_yara_bool_row(
             "yara-relaxed-re-syntax",
@@ -2839,7 +3234,10 @@ impl Render for SettingsView {
                         }))
                         .into_any_element()
                 });
-                yara_rows.push(render_setting_row(label, desc, control, self.yara_cache_max_mb_error.as_deref(), reset, &theme));
+                yara_rows.push((
+                    None,
+                    render_setting_row(label, desc, control, self.yara_cache_max_mb_error.as_deref(), reset, &theme),
+                ));
             }
         }
         {
@@ -2867,20 +3265,9 @@ impl Render for SettingsView {
                         this.clear_yara_cache(window, cx);
                     }))
                     .into_any_element();
-                yara_rows.push(render_setting_row(label, desc, control, None, None, &theme));
+                yara_rows.push((None, render_setting_row(label, desc, control, None, None, &theme)));
             }
         }
-
-        let sections: Vec<AnyElement> = [
-            render_settings_section(sec_appearance, appearance_rows, &theme),
-            render_settings_section(sec_editor, editor_rows, &theme),
-            render_settings_section(sec_structure, structure_rows, &theme),
-            render_settings_section(sec_diff_html, diff_html_rows, &theme),
-            render_settings_section(sec_yara, yara_rows, &theme),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
 
         let header = div()
             .flex()
@@ -2931,41 +3318,127 @@ impl Render for SettingsView {
                     ),
             );
 
+        let mut scroll_items: Vec<AnyElement> = Vec::new();
+        scroll_items.push(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .max_w(px(780.0))
+                .mx_auto()
+                .px_6()
+                .pt_5()
+                .pb_5()
+                .child(header)
+                .into_any_element(),
+        );
+
+        let mut scroll_to_index: Option<usize> = None;
+        let mut has_prev_section = false;
+        let pending_scroll_target = self.pending_scroll_target;
+        let highlighted_target = self.highlighted_target;
+
+        push_settings_section(
+            &mut scroll_items,
+            sec_appearance,
+            appearance_rows.into_iter().map(|el| (None, el)),
+            pending_scroll_target,
+            highlighted_target,
+            &mut scroll_to_index,
+            &mut has_prev_section,
+            &theme,
+        );
+        push_settings_section(
+            &mut scroll_items,
+            sec_editor,
+            editor_rows.into_iter().map(|el| (None, el)),
+            pending_scroll_target,
+            highlighted_target,
+            &mut scroll_to_index,
+            &mut has_prev_section,
+            &theme,
+        );
+        push_settings_section(
+            &mut scroll_items,
+            sec_search_scan,
+            search_scan_rows,
+            pending_scroll_target,
+            highlighted_target,
+            &mut scroll_to_index,
+            &mut has_prev_section,
+            &theme,
+        );
+        push_settings_section(
+            &mut scroll_items,
+            sec_structure,
+            structure_rows.into_iter().map(|el| (None, el)),
+            pending_scroll_target,
+            highlighted_target,
+            &mut scroll_to_index,
+            &mut has_prev_section,
+            &theme,
+        );
+        push_settings_section(
+            &mut scroll_items,
+            sec_diff_html,
+            diff_html_rows.into_iter().map(|el| (None, el)),
+            pending_scroll_target,
+            highlighted_target,
+            &mut scroll_to_index,
+            &mut has_prev_section,
+            &theme,
+        );
+        push_settings_section(
+            &mut scroll_items,
+            sec_yara,
+            yara_rows,
+            pending_scroll_target,
+            highlighted_target,
+            &mut scroll_to_index,
+            &mut has_prev_section,
+            &theme,
+        );
+
+        if !has_prev_section {
+            scroll_items.push(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .max_w(px(780.0))
+                    .mx_auto()
+                    .px_6()
+                    .child(
+                        div()
+                            .py_12()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(IconName::Search).size(px(24.0)).text_color(theme.muted_foreground))
+                            .child(t!("settings.no_matching", query = filter_query.trim()).into_owned()),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        scroll_items.push(div().h_5().flex_shrink_0().into_any_element());
+
+        if let Some(item_ix) = scroll_to_index {
+            self.pending_scroll_target = None;
+            self.scroll_handle.scroll_to_item(item_ix);
+        }
+
         div()
             .id("settings-view-scroll")
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
             .bg(theme.background)
             .track_focus(&self.focus_handle)
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(780.0))
-                    .mx_auto()
-                    .px_6()
-                    .py_5()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(header)
-                    .when(sections.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .py_12()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_2()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(Icon::new(IconName::Search).size(px(24.0)).text_color(theme.muted_foreground))
-                                .child(t!("settings.no_matching", query = filter_query.trim()).into_owned()),
-                        )
-                    })
-                    .children(sections),
-            )
+            .children(scroll_items)
     }
 }
 

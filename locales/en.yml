@@ -838,7 +838,7 @@ settings:
   unit_rows: "rows"
   reset_dialog:
     title: "Reset All Settings"
-    message: "Restore Language, Theme, Editor, Byte Coloring, Structure Analysis, Diff HTML Export, and YARA preferences to their default values?"
+    message: "Restore Language, Theme, Editor, Byte Coloring, Search & Scan, Structure Analysis, Diff HTML Export, and YARA preferences to their default values?"
   validation:
     font_family_empty: "Font family cannot be empty"
     enter_number: "Enter a number (%{min}–%{max})"
@@ -848,6 +848,7 @@ settings:
   section:
     appearance: "APPEARANCE"
     editor: "EDITOR"
+    search_scan: "SEARCH & SCAN"
     structure: "STRUCTURE ANALYSIS"
     diff_html: "DIFF HTML EXPORT"
     yara: "YARA"
@@ -893,6 +894,16 @@ settings:
   unsaved_markers:
     label: "Unsaved Change Markers"
     description: "Highlight unsaved edits with git-diff style gutter bars, underlines, and scrollbar marks"
+  scan_limits:
+    search_max_results:
+      label: "Search Max Results"
+      description: "Maximum matches displayed in the Search panel (0 = unlimited, max 1,000,000)"
+    strings_max_results:
+      label: "Strings Max Results"
+      description: "Maximum entries displayed in the Strings panel (0 = unlimited, max 1,000,000)"
+    compression_max_results:
+      label: "Compression Max Results"
+      description: "Maximum streams displayed in the Compression panel (0 = unlimited, max 1,000,000)"
   yaml_sha_threshold:
     label: "YAML SHA Threshold"
     description: "Byte length above which YAML export summarizes raw bytes as SHA-256 (0 disables)"
@@ -961,7 +972,7 @@ settings:
       description: "Maximum time allowed per YARA scan (0 = unlimited, max 600)"
     max_matches:
       label: "Max Matches per Pattern"
-      description: "Maximum match spans recorded for each pattern identifier (1–100,000)"
+      description: "Maximum match spans recorded for each pattern identifier (0 = unlimited, max 100,000)"
     relaxed_re_syntax:
       label: "Relaxed Regex Syntax"
       description: "Allow legacy YARA regular expression syntax for broader rule compatibility"
@@ -1044,6 +1055,7 @@ panel:
     cancel_scan: "Cancel Scan"
     cancel_search: "Cancel Search"
     error_badge: "Error"
+    open_limit_settings_tooltip: "Open max results setting"
   pattern:
     header: "Patterns"
     filter_placeholder: "Filter patterns..."
@@ -1454,6 +1466,7 @@ panel:
     clear_cache_tooltip_with_size: "Clear compile cache (%{size})"
     cache_cleared: "YARA compile cache cleared"
     open_settings: "Open Settings"
+    open_timeout_settings_tooltip: "Open scan timeout setting"
     rules_title: "Rules"
     all_on: "All ON"
     all_off: "All OFF"

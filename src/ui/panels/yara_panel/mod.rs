@@ -76,7 +76,7 @@ pub fn init(cx: &mut App) {
 pub enum YaraPanelEvent {
     NavigateTo { offset: usize, len: usize },
     FocusEditor,
-    OpenSettings,
+    OpenSettings(Option<crate::ui::views::settings_view::SettingsTarget>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -851,7 +851,9 @@ impl YaraPanel {
                                 .ghost()
                                 .with_size(Size::XSmall)
                                 .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(YaraPanelEvent::OpenSettings);
+                                    cx.emit(YaraPanelEvent::OpenSettings(Some(
+                                        crate::ui::views::settings_view::SettingsTarget::YaraRuleSources,
+                                    )));
                                 })),
                         ),
                 )
@@ -1254,31 +1256,39 @@ impl YaraPanel {
         }
 
         if result.timed_out {
-            container = container.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .bg(theme.warning.opacity(0.14))
-                    .border_b_1()
-                    .border_color(theme.warning.opacity(0.35))
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(t!("panel.yara.timed_out").into_owned()),
-            );
+            let settings_btn = crate::ui::panels::panel_banner_settings_button(
+                "yara-timeout-settings",
+                t!("panel.yara.open_timeout_settings_tooltip").into_owned(),
+                cx.listener(|_, _, _, cx| {
+                    cx.emit(YaraPanelEvent::OpenSettings(Some(
+                        crate::ui::views::settings_view::SettingsTarget::YaraScanTimeout,
+                    )));
+                }),
+            )
+            .into_any_element();
+            container = container.child(crate::ui::panels::panel_warning_banner(
+                t!("panel.yara.timed_out").into_owned(),
+                &theme,
+                Some(settings_btn),
+            ));
         }
 
         if result.has_truncated_patterns() {
-            container = container.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .bg(theme.warning.opacity(0.10))
-                    .border_b_1()
-                    .border_color(theme.warning.opacity(0.25))
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(t!("panel.yara.truncated_notice").into_owned()),
-            );
+            let settings_btn = crate::ui::panels::panel_banner_settings_button(
+                "yara-truncation-settings",
+                t!("panel.common.open_limit_settings_tooltip").into_owned(),
+                cx.listener(|_, _, _, cx| {
+                    cx.emit(YaraPanelEvent::OpenSettings(Some(
+                        crate::ui::views::settings_view::SettingsTarget::YaraMaxMatches,
+                    )));
+                }),
+            )
+            .into_any_element();
+            container = container.child(crate::ui::panels::panel_warning_banner(
+                t!("panel.yara.truncated_notice").into_owned(),
+                &theme,
+                Some(settings_btn),
+            ));
         }
 
         // Results header + filter + sort
@@ -1769,7 +1779,9 @@ impl Render for YaraPanel {
                                     .with_size(Size::XSmall)
                                     .tooltip(t!("panel.yara.open_settings").into_owned())
                                     .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(YaraPanelEvent::OpenSettings);
+                                        cx.emit(YaraPanelEvent::OpenSettings(Some(
+                                            crate::ui::views::settings_view::SettingsTarget::YaraRuleSources,
+                                        )));
                                     })),
                             ),
                     ),

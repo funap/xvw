@@ -838,7 +838,7 @@ settings:
   unit_rows: "行"
   reset_dialog:
     title: "すべての設定をリセット"
-    message: "言語、テーマ、エディタ、バイト色分け、構造解析、差分 HTML エクスポート、および YARA の設定をデフォルト値に戻しますか？"
+    message: "言語、テーマ、エディタ、バイト色分け、検索・スキャン、構造解析、差分 HTML エクスポート、および YARA の設定をデフォルト値に戻しますか？"
   validation:
     font_family_empty: "フォントファミリーを入力してください"
     enter_number: "数値を入力してください (%{min}–%{max})"
@@ -848,6 +848,7 @@ settings:
   section:
     appearance: "外観"
     editor: "エディタ"
+    search_scan: "検索・スキャン"
     structure: "構造解析"
     diff_html: "差分 HTML エクスポート"
     yara: "YARA"
@@ -893,6 +894,16 @@ settings:
   unsaved_markers:
     label: "未保存変更マーカー"
     description: "未保存の編集箇所をガターバー・下線・スクロールバーマーカーで強調表示"
+  scan_limits:
+    search_max_results:
+      label: "検索の最大表示件数"
+      description: "検索パネルに表示する一致結果の最大件数（0 = 無制限、最大 1,000,000）"
+    strings_max_results:
+      label: "文字列の最大表示件数"
+      description: "文字列パネルに表示する抽出結果の最大件数（0 = 無制限、最大 1,000,000）"
+    compression_max_results:
+      label: "圧縮ストリームの最大表示件数"
+      description: "圧縮パネルに表示する検出ストリームの最大件数（0 = 無制限、最大 1,000,000）"
   yaml_sha_threshold:
     label: "YAML SHA しきい値"
     description: "YAML エクスポート時に生バイトを SHA-256 ハッシュに要約するバイト長しきい値（0 で無効）"
@@ -961,7 +972,7 @@ settings:
       description: "1回の YARA スキャンに許可する最大時間（0 = 無制限、最大 600）"
     max_matches:
       label: "パターンごとの最大マッチ数"
-      description: "各パターン識別子で記録する最大マッチ件数（1–100,000）"
+      description: "各パターン識別子で記録する最大マッチ件数（0 = 無制限、最大 100,000）"
     relaxed_re_syntax:
       label: "緩和された正規表現構文"
       description: "従来の YARA 正規表現構文を許可し、ルール互換性を高めます"
@@ -1044,6 +1055,7 @@ panel:
     cancel_scan: "スキャンをキャンセル"
     cancel_search: "検索をキャンセル"
     error_badge: "エラー"
+    open_limit_settings_tooltip: "最大件数の設定を開く"
   pattern:
     header: "パターン"
     filter_placeholder: "パターンを絞り込み..."
@@ -1454,6 +1466,7 @@ panel:
     clear_cache_tooltip_with_size: "コンパイルキャッシュを破棄（%{size}）"
     cache_cleared: "YARA コンパイルキャッシュを破棄しました"
     open_settings: "設定を開く"
+    open_timeout_settings_tooltip: "スキャンタイムアウト設定を開く"
     rules_title: "ルール"
     all_on: "すべてON"
     all_off: "すべてOFF"

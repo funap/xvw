@@ -148,6 +148,28 @@ where
     })
 }
 
+pub const DEFAULT_SEARCH_MAX_RESULTS: usize = 10_000;
+pub const DEFAULT_STRINGS_MAX_RESULTS: usize = 10_000;
+pub const DEFAULT_COMPRESSION_MAX_RESULTS: usize = 10_000;
+pub const MAX_PANEL_MAX_RESULTS: usize = 1_000_000;
+
+fn deserialize_scan_limits_settings<'de, D>(deserializer: D) -> Result<ScanLimitsSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    let Some(table) = value.as_table() else {
+        return Ok(ScanLimitsSettings::default());
+    };
+    let d = ScanLimitsSettings::default();
+    Ok(ScanLimitsSettings {
+        search_max_results: table_field_or(table, "search_max_results", d.search_max_results),
+        strings_max_results: table_field_or(table, "strings_max_results", d.strings_max_results),
+        compression_max_results: table_field_or(table, "compression_max_results", d.compression_max_results),
+    }
+    .sanitized())
+}
+
 fn deserialize_bytes_per_row<'de, D>(deserializer: D) -> Result<usize, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -253,6 +275,8 @@ pub struct Settings {
     pub yara: YaraSettings,
     #[serde(default, deserialize_with = "deserialize_search_settings")]
     pub search: SearchSettings,
+    #[serde(default, deserialize_with = "deserialize_scan_limits_settings")]
+    pub scan_limits: ScanLimitsSettings,
 }
 
 pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
@@ -383,6 +407,58 @@ impl SearchSettings {
     }
 }
 
+/// Maximum result limits for Search, Strings, and Compression panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanLimitsSettings {
+    pub search_max_results: usize,
+    pub strings_max_results: usize,
+    pub compression_max_results: usize,
+}
+
+impl gpui_kit::Global for ScanLimitsSettings {}
+
+impl Default for ScanLimitsSettings {
+    fn default() -> Self {
+        Self {
+            search_max_results: DEFAULT_SEARCH_MAX_RESULTS,
+            strings_max_results: DEFAULT_STRINGS_MAX_RESULTS,
+            compression_max_results: DEFAULT_COMPRESSION_MAX_RESULTS,
+        }
+    }
+}
+
+impl ScanLimitsSettings {
+    /// Clamps all configured panel max result limits into `0..=MAX_PANEL_MAX_RESULTS` (`0` means unlimited).
+    pub fn sanitized(mut self) -> Self {
+        self.search_max_results = self.search_max_results.min(MAX_PANEL_MAX_RESULTS);
+        self.strings_max_results = self.strings_max_results.min(MAX_PANEL_MAX_RESULTS);
+        self.compression_max_results = self.compression_max_results.min(MAX_PANEL_MAX_RESULTS);
+        self
+    }
+
+    /// Returns the configured max results limit for the Search panel (`0` means unlimited), falling back to the default.
+    pub fn search_max_results_from(cx: &App) -> usize {
+        cx.try_global::<Self>()
+            .map(|s| s.search_max_results.min(MAX_PANEL_MAX_RESULTS))
+            .unwrap_or(DEFAULT_SEARCH_MAX_RESULTS)
+    }
+
+    /// Returns the configured max results limit for the Strings panel (`0` means unlimited), falling back to the default.
+    pub fn strings_max_results_from(cx: &App) -> usize {
+        cx.try_global::<Self>()
+            .map(|s| s.strings_max_results.min(MAX_PANEL_MAX_RESULTS))
+            .unwrap_or(DEFAULT_STRINGS_MAX_RESULTS)
+    }
+
+    /// Returns the configured max results limit for the Compression panel (`0` means unlimited), falling back to the default.
+    pub fn compression_max_results_from(cx: &App) -> usize {
+        cx.try_global::<Self>()
+            .map(|s| s.compression_max_results.min(MAX_PANEL_MAX_RESULTS))
+            .unwrap_or(DEFAULT_COMPRESSION_MAX_RESULTS)
+    }
+}
+
 fn default_bytes_per_row() -> usize {
     DEFAULT_BYTES_PER_ROW
 }
@@ -457,6 +533,7 @@ impl Default for Settings {
             diff_html_export: DiffHtmlExportSettings::default(),
             yara: YaraSettings::default(),
             search: SearchSettings::default(),
+            scan_limits: ScanLimitsSettings::default(),
         }
     }
 }
@@ -533,6 +610,7 @@ impl Settings {
             diff_html_export: cx.try_global::<DiffHtmlExportSettings>().cloned().unwrap_or_default(),
             yara: cx.try_global::<YaraSettings>().cloned().unwrap_or_default(),
             search: cx.try_global::<SearchSettings>().copied().unwrap_or_default(),
+            scan_limits: cx.try_global::<ScanLimitsSettings>().copied().unwrap_or_default(),
         }
     }
 
@@ -621,6 +699,7 @@ impl Settings {
         }
         self.diff_html_export.sanitize();
         self.yara = self.yara.sanitized();
+        self.scan_limits = self.scan_limits.sanitized();
         self
     }
 }
@@ -798,6 +877,11 @@ mod tests {
                 disk_cache_max_mb: 512,
             },
             search: SearchSettings { case_sensitive: false },
+            scan_limits: ScanLimitsSettings {
+                search_max_results: 25_000,
+                strings_max_results: 5_000,
+                compression_max_results: 2_500,
+            },
         };
 
         settings.save_to(&file.path).expect("save settings");
@@ -1404,7 +1488,7 @@ disk_cache_max_mb = 99999
         assert_eq!(loaded_invalid.light_theme, "Nord Light");
         assert_eq!(loaded_invalid.yara.rule_sources, vec![PathBuf::from("/rules/ok")]);
         assert_eq!(loaded_invalid.yara.scan_timeout_secs, crate::core::yara::MAX_YARA_SCAN_TIMEOUT_SECS);
-        assert_eq!(loaded_invalid.yara.max_matches_per_pattern, crate::core::yara::MIN_YARA_MAX_MATCHES_PER_PATTERN);
+        assert_eq!(loaded_invalid.yara.max_matches_per_pattern, 0);
         assert!(loaded_invalid.yara.relaxed_re_syntax);
         assert!(loaded_invalid.yara.inject_file_ext_vars);
         assert_eq!(loaded_invalid.yara.disk_cache_max_mb, crate::core::yara::MAX_YARA_DISK_CACHE_MAX_MB);
@@ -1472,5 +1556,69 @@ search = "invalid"
         let loaded_non_table = Settings::load_from(&non_table.path).expect("load non-table search setting");
         assert_eq!(loaded_non_table.light_theme, "Solarized Light");
         assert!(loaded_non_table.search.case_sensitive);
+    }
+
+    #[test]
+    fn scan_limits_settings_persist_and_fall_back_on_invalid() {
+        let defaults = ScanLimitsSettings::default();
+        assert_eq!(defaults.search_max_results, DEFAULT_SEARCH_MAX_RESULTS);
+        assert_eq!(defaults.strings_max_results, DEFAULT_STRINGS_MAX_RESULTS);
+        assert_eq!(defaults.compression_max_results, DEFAULT_COMPRESSION_MAX_RESULTS);
+
+        let file = TestSettingsFile::new("scan-limits-roundtrip");
+        let settings = Settings {
+            scan_limits: ScanLimitsSettings {
+                search_max_results: 50_000,
+                strings_max_results: 2_000,
+                compression_max_results: 500,
+            },
+            ..Settings::default()
+        };
+        settings.save_to(&file.path).expect("save scan_limits settings");
+        let saved = fs::read_to_string(&file.path).expect("read saved scan_limits settings");
+        assert!(saved.contains("[scan_limits]"));
+        let loaded = Settings::load_from(&file.path).expect("load scan_limits settings");
+        assert_eq!(loaded.scan_limits, settings.scan_limits);
+
+        let partial = TestSettingsFile::new("scan-limits-partial");
+        fs::write(
+            &partial.path,
+            r#"
+[scan_limits]
+search_max_results = 4200
+"#,
+        )
+        .expect("write partial scan_limits");
+        let loaded_partial = Settings::load_from(&partial.path).expect("load partial scan_limits");
+        assert_eq!(loaded_partial.scan_limits.search_max_results, 4_200);
+        assert_eq!(loaded_partial.scan_limits.strings_max_results, DEFAULT_STRINGS_MAX_RESULTS);
+        assert_eq!(loaded_partial.scan_limits.compression_max_results, DEFAULT_COMPRESSION_MAX_RESULTS);
+
+        let clamped = TestSettingsFile::new("scan-limits-clamped");
+        fs::write(
+            &clamped.path,
+            format!(
+                r#"
+light_theme = "Nord Light"
+
+[scan_limits]
+search_max_results = 0
+strings_max_results = {}
+compression_max_results = "invalid"
+"#,
+                MAX_PANEL_MAX_RESULTS + 1
+            ),
+        )
+        .expect("write invalid scan_limits");
+        let loaded_clamped = Settings::load_from(&clamped.path).expect("load clamped scan_limits");
+        assert_eq!(loaded_clamped.light_theme, "Nord Light");
+        assert_eq!(loaded_clamped.scan_limits.search_max_results, 0);
+        assert_eq!(loaded_clamped.scan_limits.strings_max_results, MAX_PANEL_MAX_RESULTS);
+        assert_eq!(loaded_clamped.scan_limits.compression_max_results, DEFAULT_COMPRESSION_MAX_RESULTS);
+
+        let non_table = TestSettingsFile::new("scan-limits-non-table");
+        fs::write(&non_table.path, "scan_limits = 123\n").expect("write non-table scan_limits");
+        let loaded_non_table = Settings::load_from(&non_table.path).expect("load non-table scan_limits");
+        assert_eq!(loaded_non_table.scan_limits, ScanLimitsSettings::default());
     }
 }

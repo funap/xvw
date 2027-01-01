@@ -37,7 +37,7 @@ actions!(compression_panel, [ClearResults, ConfirmSelect, DismissTable]);
 const CONTEXT: &str = "CompressionPanel";
 
 /// Maximum number of compressed stream matches displayed per scan.
-pub const MAX_COMPRESSION_RESULTS: usize = 10_000;
+pub const MAX_COMPRESSION_RESULTS: usize = crate::settings::DEFAULT_COMPRESSION_MAX_RESULTS;
 
 /// Registers keybindings for the Compression search panel.
 pub fn init(cx: &mut App) {
@@ -62,6 +62,7 @@ pub enum CompressionPanelEvent {
         address: usize,
         buffer: Buffer,
     },
+    OpenSettings(crate::ui::views::settings_view::SettingsTarget),
 }
 
 impl fmt::Debug for CompressionPanelEvent {
@@ -81,6 +82,7 @@ impl fmt::Debug for CompressionPanelEvent {
                 .field("address", address)
                 .field("byte_len", &buffer.len())
                 .finish(),
+            Self::OpenSettings(target) => f.debug_tuple("OpenSettings").field(target).finish(),
         }
     }
 }
@@ -97,6 +99,7 @@ pub struct CompressionPanel {
     results_id: u64,
     next_results_id: u64,
     is_truncated: bool,
+    scan_max_results: usize,
     selected_index: Option<usize>,
     has_scanned: bool,
     scan_task: Option<Task<()>>,
@@ -183,6 +186,7 @@ impl CompressionPanel {
             results_id: 0,
             next_results_id: 1,
             is_truncated: false,
+            scan_max_results: MAX_COMPRESSION_RESULTS,
             selected_index: None,
             has_scanned: false,
             scan_task: None,
@@ -273,6 +277,7 @@ impl CompressionPanel {
                 results_id: self.results_id,
                 rows: std::mem::take(&mut self.rows),
                 is_truncated: self.is_truncated,
+                scan_max_results: self.scan_max_results,
                 selected_index: self.selected_index,
                 scan_signature: self.scan_signature,
             },
@@ -292,6 +297,7 @@ impl CompressionPanel {
         self.results_id = cached.results_id;
         self.rows = cached.rows;
         self.is_truncated = cached.is_truncated;
+        self.scan_max_results = cached.scan_max_results;
         self.selected_index = cached.selected_index;
         self.has_scanned = true;
         self.sync_table_state(cx);
@@ -377,13 +383,16 @@ impl CompressionPanel {
         let cancel = Arc::new(AtomicBool::new(false));
         self.scan_cancel = Some(Arc::clone(&cancel));
         self.is_scanning = true;
+        let configured_limit = crate::settings::ScanLimitsSettings::compression_max_results_from(cx);
+        let effective_limit = if configured_limit == 0 { usize::MAX } else { configured_limit };
+        self.scan_max_results = configured_limit;
 
         let service = AppState::global(cx).compression_service.clone();
         let bg_task = service.scan_document_with(
             algorithm,
             buffer_data,
             segment_ranges,
-            MAX_COMPRESSION_RESULTS,
+            effective_limit,
             cancel,
             |scan| {
                 if scan.cancelled {
@@ -743,7 +752,7 @@ impl Render for CompressionPanel {
             Some(crate::ui::panels::panel_badge(t!("panel.common.scanning").into_owned(), &theme).into_any_element())
         } else if self.has_scanned {
             let text = if self.is_truncated {
-                format!("{MAX_COMPRESSION_RESULTS}+")
+                format!("{}+", self.scan_max_results)
             } else {
                 let total = self.rows.len();
                 if total == 1 {
@@ -807,17 +816,21 @@ impl Render for CompressionPanel {
             .child(div().w_full().min_w_0().child(scan_button));
 
         let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
-            div()
-                .w_full()
-                .px_2()
-                .py_1()
-                .bg(theme.secondary)
-                .border_b_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .truncate()
-                .child(t!("panel.compression.truncated_notice", max = MAX_COMPRESSION_RESULTS).into_owned())
+            let settings_btn = crate::ui::panels::panel_banner_settings_button(
+                "compression-truncation-settings",
+                t!("panel.common.open_limit_settings_tooltip").into_owned(),
+                cx.listener(|_, _, _, cx| {
+                    cx.emit(CompressionPanelEvent::OpenSettings(
+                        crate::ui::views::settings_view::SettingsTarget::CompressionMaxResults,
+                    ));
+                }),
+            )
+            .into_any_element();
+            crate::ui::panels::panel_warning_banner(
+                t!("panel.compression.truncated_notice", max = self.scan_max_results).into_owned(),
+                &theme,
+                Some(settings_btn),
+            )
         });
 
         let body = if !has_editor {

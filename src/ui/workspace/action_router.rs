@@ -1116,12 +1116,21 @@ impl Workspace {
     }
 
     pub(crate) fn open_settings_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_view_at(None, window, cx);
+    }
+
+    pub(crate) fn open_settings_view_at(
+        &mut self,
+        target: Option<crate::ui::views::settings_view::SettingsTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::ui::views::settings_view::SettingsView;
 
         // Check if settings is already open in any group
         for group in self.pane_tree.read(cx).all_groups() {
             for (idx, tab) in group.read(cx).tabs.iter().enumerate() {
-                if tab.content.downcast::<Entity<SettingsView>>().is_some() {
+                if let Some(settings_view) = tab.content.downcast::<Entity<SettingsView>>() {
                     group.update(cx, |g, cx| {
                         g.activate_tab(idx, window, cx);
                     });
@@ -1129,6 +1138,11 @@ impl Workspace {
                         tree.set_active_group(group.read(cx).id, cx);
                     });
                     self.sync_active_editor(window, cx);
+                    if let Some(target) = target {
+                        settings_view.update(cx, |view, cx| {
+                            view.jump_to_setting(target, window, cx);
+                        });
+                    }
                     cx.notify();
                     return;
                 }
@@ -1136,11 +1150,16 @@ impl Workspace {
         }
 
         let settings_view = cx.new(|cx| SettingsView::new(window, cx));
-        let content = TabContent::new(settings_view);
+        let content = TabContent::new(settings_view.clone());
         self.pane_tree.update(cx, |tree, cx| {
             tree.open_tab(content, window, cx);
         });
         self.sync_active_editor(window, cx);
+        if let Some(target) = target {
+            settings_view.update(cx, |view, cx| {
+                view.jump_to_setting(target, window, cx);
+            });
+        }
         cx.notify();
     }
 
