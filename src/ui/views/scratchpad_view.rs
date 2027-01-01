@@ -9,7 +9,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     dock::{Panel, PanelControl, PanelEvent},
     input::{self, DefinitionProvider, Editor, EditorState, Rope, RopeExt as _},
-    menu::{ContextMenuExt as _, DropdownMenu as _},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu},
     resizable::{ResizablePanelEvent, ResizableState, h_resizable, resizable_panel},
     text::{FrontmatterPlugin, MarkdownExtensions, SelectionFormat, TextView, TextViewState},
     tooltip::Tooltip,
@@ -120,6 +120,7 @@ pub struct ScratchpadView {
     split_ratio: f32,
     split_width: Option<f32>,
     is_docked: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -254,12 +255,20 @@ impl ScratchpadView {
             split_ratio: initial_split_ratio,
             split_width: initial_split_width,
             is_docked: false,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn set_is_docked(&mut self, is_docked: bool) {
         self.is_docked = is_docked;
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
+        }
     }
 
     #[allow(dead_code)]
@@ -516,7 +525,7 @@ impl ScratchpadView {
 
 impl Render for ScratchpadView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let mode = self.mode;
 
         let filename_str = self.file_path.file_name().and_then(|n| n.to_str()).unwrap_or("scratch.md").to_string();
@@ -530,164 +539,220 @@ impl Render for ScratchpadView {
         let switcher_shortcut = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
         let mode_shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
 
-        let mut switcher = Button::new("scratchpad-switcher").ghost().xsmall().max_w_full();
-        if let Some(ref tt) = target_file_tooltip {
-            switcher = switcher.tooltip(tt.clone());
+        let is_horizontal_docked = self.is_docked && self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+        let switcher_tooltip = if let Some(ref tt) = target_file_tooltip {
+            tt.clone()
+        } else if is_horizontal_docked {
+            format!("{} ({}) — {}", title_str, filename_str, t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut))
         } else {
-            switcher = switcher.tooltip(t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut).into_owned());
-        }
-        let switcher = switcher
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::FileText).size_3p5().flex_shrink_0().text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(theme.foreground)
-                            .max_w(px(140.0))
-                            .truncate()
-                            .child(title_str),
-                    )
-                    .when_some(target_file_name, |el, target_name| {
-                        el.child(
+            t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut).into_owned()
+        };
+
+        let switcher_menu_builder = move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
+            let recent = crate::service::ScratchService::list_scratches();
+            let mut menu = menu
+                .menu_with_icon(
+                    t!("view.scratchpad.switch_note_palette_shortcut", shortcut = switcher_shortcut).into_owned(),
+                    IconName::Search,
+                    Box::new(crate::actions::QuickOpen),
+                )
+                .separator()
+                .menu_with_icon(
+                    t!("menu.scratch.new_scratchpad").into_owned(),
+                    IconName::Plus,
+                    Box::new(crate::actions::NewScratchpad),
+                );
+            menu = menu.separator();
+            if recent.is_empty() {
+                menu = menu.label(t!("view.scratchpad.no_saved_yet").into_owned());
+            } else {
+                for entry in recent.into_iter().take(15) {
+                    let is_current = entry.path == current_file_path;
+                    let label = crate::ui::i18n::labels::scratch_entry_menu_label(&entry);
+                    menu = menu.menu_with_check(label, is_current, Box::new(crate::actions::OpenScratchpadFile { path: entry.path }));
+                }
+            }
+            menu = menu.separator();
+            menu.menu_with_icon(
+                if cfg!(target_os = "macos") {
+                    t!("common.reveal_in_finder").into_owned()
+                } else {
+                    t!("common.reveal_in_file_manager").into_owned()
+                },
+                IconName::FolderSearch,
+                Box::new(crate::actions::RevealScratchesInExplorer),
+            )
+            .menu_with_icon(
+                t!("menu.scratch.export_scratchpad_as").into_owned(),
+                IconName::HardDriveDownload,
+                Box::new(crate::actions::ExportScratchpadAs),
+            )
+            .menu_with_icon(
+                t!("menu.scratch.delete_current_scratchpad").into_owned(),
+                IconName::Delete,
+                Box::new(crate::actions::DeleteCurrentScratchpad),
+            )
+        };
+
+        let make_mode_btn = |id: &'static str, icon: IconName, tooltip: String, target_mode: ScratchpadMode, cx: &mut Context<Self>| {
+            Button::new(id)
+                .icon(icon)
+                .tooltip(tooltip)
+                .xsmall()
+                .when(mode == target_mode, |btn| btn.primary())
+                .when(mode != target_mode, |btn| btn.ghost())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_mode(target_mode, cx);
+                }))
+        };
+
+        let (toolbar_opt, horizontal_rail_opt): (Option<AnyElement>, Option<AnyElement>) = if is_horizontal_docked {
+            let compact_switcher = Button::new("scratchpad-switcher")
+                .ghost()
+                .xsmall()
+                .icon(IconName::FileText)
+                .tooltip(switcher_tooltip)
+                .dropdown_menu_with_anchor(Anchor::TopRight, switcher_menu_builder)
+                .into_any_element();
+            let edit_btn = make_mode_btn(
+                "mode-edit",
+                IconName::PenLine,
+                t!("view.scratchpad.mode_edit_tooltip", shortcut = mode_shortcut).into_owned(),
+                ScratchpadMode::Edit,
+                cx,
+            )
+            .into_any_element();
+            let split_btn = make_mode_btn(
+                "mode-split",
+                IconName::SplitPreview,
+                t!("view.scratchpad.mode_split_tooltip", shortcut = mode_shortcut).into_owned(),
+                ScratchpadMode::Split,
+                cx,
+            )
+            .into_any_element();
+            let preview_btn = make_mode_btn(
+                "mode-preview",
+                IconName::Eye,
+                t!("view.scratchpad.mode_preview_tooltip", shortcut = mode_shortcut).into_owned(),
+                ScratchpadMode::Preview,
+                cx,
+            )
+            .into_any_element();
+            let rail = crate::ui::panels::panel_action_rail(
+                crate::core::panel_layout::PanelId::Scratchpad,
+                &theme,
+                [
+                    compact_switcher,
+                    div().w_4().h(px(1.0)).my_0p5().bg(theme.border).into_any_element(),
+                    edit_btn,
+                    split_btn,
+                    preview_btn,
+                ],
+            );
+            (None, Some(rail))
+        } else {
+            let switcher = Button::new("scratchpad-switcher")
+                .ghost()
+                .xsmall()
+                .max_w_full()
+                .tooltip(switcher_tooltip)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(Icon::new(IconName::FileText).size_3p5().flex_shrink_0().text_color(theme.muted_foreground))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .max_w(px(140.0))
+                                .truncate()
+                                .child(title_str),
+                        )
+                        .when_some(target_file_name, |el, target_name| {
+                            el.child(
+                                div()
+                                    .px_1()
+                                    .py_0p5()
+                                    .max_w(px(110.0))
+                                    .truncate()
+                                    .rounded_md()
+                                    .bg(theme.secondary)
+                                    .text_xs()
+                                    .text_color(theme.primary)
+                                    .child(target_name),
+                            )
+                        })
+                        .child(
                             div()
                                 .px_1()
                                 .py_0p5()
-                                .max_w(px(110.0))
-                                .truncate()
+                                .flex_shrink_0()
                                 .rounded_md()
                                 .bg(theme.secondary)
                                 .text_xs()
-                                .text_color(theme.primary)
-                                .child(target_name),
+                                .text_color(theme.muted_foreground)
+                                .child(filename_str),
                         )
-                    })
-                    .child(
-                        div()
-                            .px_1()
-                            .py_0p5()
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .bg(theme.secondary)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(filename_str),
-                    )
-                    .child(Icon::new(IconName::ChevronDown).size_3().flex_shrink_0().text_color(theme.muted_foreground)),
-            )
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _window, _cx| {
-                let recent = crate::service::ScratchService::list_scratches();
-                let mut menu = menu
-                    .menu_with_icon(
-                        t!("view.scratchpad.switch_note_palette_shortcut", shortcut = switcher_shortcut).into_owned(),
-                        IconName::Search,
-                        Box::new(crate::actions::QuickOpen),
-                    )
-                    .separator()
-                    .menu_with_icon(
-                        t!("menu.scratch.new_scratchpad").into_owned(),
-                        IconName::Plus,
-                        Box::new(crate::actions::NewScratchpad),
-                    );
-                menu = menu.separator();
-                if recent.is_empty() {
-                    menu = menu.label(t!("view.scratchpad.no_saved_yet").into_owned());
-                } else {
-                    for entry in recent.into_iter().take(15) {
-                        let is_current = entry.path == current_file_path;
-                        let label = crate::ui::i18n::labels::scratch_entry_menu_label(&entry);
-                        menu = menu.menu_with_check(label, is_current, Box::new(crate::actions::OpenScratchpadFile { path: entry.path }));
-                    }
-                }
-                menu = menu.separator();
-                menu.menu_with_icon(
-                    if cfg!(target_os = "macos") {
-                        t!("common.reveal_in_finder").into_owned()
-                    } else {
-                        t!("common.reveal_in_file_manager").into_owned()
-                    },
-                    IconName::FolderSearch,
-                    Box::new(crate::actions::RevealScratchesInExplorer),
+                        .child(Icon::new(IconName::ChevronDown).size_3().flex_shrink_0().text_color(theme.muted_foreground)),
                 )
-                .menu_with_icon(
-                    t!("menu.scratch.export_scratchpad_as").into_owned(),
-                    IconName::HardDriveDownload,
-                    Box::new(crate::actions::ExportScratchpadAs),
-                )
-                .menu_with_icon(
-                    t!("menu.scratch.delete_current_scratchpad").into_owned(),
-                    IconName::Delete,
-                    Box::new(crate::actions::DeleteCurrentScratchpad),
-                )
-            });
+                .dropdown_menu_with_anchor(Anchor::TopLeft, switcher_menu_builder);
 
-        let mode_controls = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .rounded_md()
-            .bg(theme.muted)
-            .p_0p5()
-            .gap_0p5()
-            .child(
-                Button::new("mode-edit")
-                    .icon(IconName::PenLine)
-                    .tooltip(t!("view.scratchpad.mode_edit_tooltip", shortcut = mode_shortcut).into_owned())
-                    .xsmall()
-                    .when(mode == ScratchpadMode::Edit, |btn| btn.primary())
-                    .when(mode != ScratchpadMode::Edit, |btn| btn.ghost())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_mode(ScratchpadMode::Edit, cx);
-                    })),
-            )
-            .child(
-                Button::new("mode-split")
-                    .icon(IconName::SplitPreview)
-                    .tooltip(t!("view.scratchpad.mode_split_tooltip", shortcut = mode_shortcut).into_owned())
-                    .xsmall()
-                    .when(mode == ScratchpadMode::Split, |btn| btn.primary())
-                    .when(mode != ScratchpadMode::Split, |btn| btn.ghost())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_mode(ScratchpadMode::Split, cx);
-                    })),
-            )
-            .child(
-                Button::new("mode-preview")
-                    .icon(IconName::Eye)
-                    .tooltip(t!("view.scratchpad.mode_preview_tooltip", shortcut = mode_shortcut).into_owned())
-                    .xsmall()
-                    .when(mode == ScratchpadMode::Preview, |btn| btn.primary())
-                    .when(mode != ScratchpadMode::Preview, |btn| btn.ghost())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_mode(ScratchpadMode::Preview, cx);
-                    })),
-            );
+            let mode_controls = div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .rounded_md()
+                .bg(theme.muted)
+                .p_0p5()
+                .gap_0p5()
+                .child(make_mode_btn(
+                    "mode-edit",
+                    IconName::PenLine,
+                    t!("view.scratchpad.mode_edit_tooltip", shortcut = mode_shortcut).into_owned(),
+                    ScratchpadMode::Edit,
+                    cx,
+                ))
+                .child(make_mode_btn(
+                    "mode-split",
+                    IconName::SplitPreview,
+                    t!("view.scratchpad.mode_split_tooltip", shortcut = mode_shortcut).into_owned(),
+                    ScratchpadMode::Split,
+                    cx,
+                ))
+                .child(make_mode_btn(
+                    "mode-preview",
+                    IconName::Eye,
+                    t!("view.scratchpad.mode_preview_tooltip", shortcut = mode_shortcut).into_owned(),
+                    ScratchpadMode::Preview,
+                    cx,
+                ));
 
-        let toolbar_base = div()
-            .id("scratchpad-toolbar")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .child(div().flex_1().min_w_0().overflow_hidden().child(switcher))
-            .child(mode_controls);
-        let toolbar: AnyElement = if self.is_docked {
-            toolbar_base
-                .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Scratchpad, cx))
-                .into_any_element()
-        } else {
-            toolbar_base.into_any_element()
+            let toolbar_base = div()
+                .id("scratchpad-toolbar")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(div().flex_1().min_w_0().overflow_hidden().child(switcher))
+                .child(mode_controls);
+            let toolbar: AnyElement = if self.is_docked {
+                toolbar_base
+                    .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Scratchpad, cx))
+                    .into_any_element()
+            } else {
+                toolbar_base.into_any_element()
+            };
+            (Some(toolbar), None)
         };
 
         let left_panel_size = if let Some(w) = self.split_width {
@@ -880,7 +945,72 @@ impl Render for ScratchpadView {
             )
             .child(save_status);
 
-        div()
+        let body_with_menu = div()
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .context_menu({
+                let is_editable_mode = self.mode != ScratchpadMode::Preview;
+                let action_focus = if is_editable_mode {
+                    self.editor.read(cx).focus_handle(cx)
+                } else {
+                    self.focus_handle.clone()
+                };
+                move |menu, window, cx| {
+                    let insert_disabled = !crate::ui::menus::last_menu_state().has_any_editor;
+                    let menu = menu.action_context(action_focus.clone());
+                    let menu = if is_editable_mode {
+                        menu.menu(t!("menu.edit.cut").into_owned(), Box::new(input::Cut))
+                            .menu(t!("menu.edit.copy").into_owned(), Box::new(input::Copy))
+                            .menu(t!("menu.edit.paste").into_owned(), Box::new(input::Paste))
+                            .menu(t!("menu.edit.select_all").into_owned(), Box::new(input::SelectAll))
+                            .separator()
+                    } else {
+                        menu
+                    };
+                    menu.submenu(
+                        t!("view.scratchpad.menu_insert_from_editor").into_owned(),
+                        window,
+                        cx,
+                        move |menu, _window, _cx| {
+                            menu.menu_with_icon_and_disabled(
+                                t!("menu.scratch.as_offset").into_owned(),
+                                IconName::Hash,
+                                Box::new(crate::actions::InsertActiveOffsetOnly),
+                                insert_disabled,
+                            )
+                            .menu_with_icon_and_disabled(
+                                t!("menu.scratch.as_hex_bytes").into_owned(),
+                                IconName::Binary,
+                                Box::new(crate::actions::InsertActiveHexBytes),
+                                insert_disabled,
+                            )
+                            .menu_with_icon_and_disabled(
+                                t!("menu.scratch.as_text_string").into_owned(),
+                                IconName::FileText,
+                                Box::new(crate::actions::InsertActiveText),
+                                insert_disabled,
+                            )
+                        },
+                    )
+                    .separator()
+                    .menu_with_icon(
+                        t!("menu.scratch.new_scratchpad").into_owned(),
+                        IconName::Plus,
+                        Box::new(crate::actions::NewScratchpad),
+                    )
+                    .menu_with_icon(
+                        t!("menu.scratch.export_scratchpad_as").into_owned(),
+                        IconName::HardDriveDownload,
+                        Box::new(crate::actions::ExportScratchpadAs),
+                    )
+                }
+            })
+            .child(content_view);
+
+        let root = div()
             .flex()
             .flex_col()
             .size_full()
@@ -893,75 +1023,32 @@ impl Render for ScratchpadView {
             .on_action(cx.listener(|this, _: &crate::actions::ToggleScratchpadMode, _, cx| {
                 this.cycle_mode(cx);
             }))
-            .on_action(cx.listener(Self::dismiss))
-            .child(toolbar)
-            .child(
+            .on_action(cx.listener(Self::dismiss));
+
+        if let Some(rail) = horizontal_rail_opt {
+            root.child(
                 div()
-                    .flex_1()
-                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_hidden()
-                    .context_menu({
-                        let is_editable_mode = self.mode != ScratchpadMode::Preview;
-                        let action_focus = if is_editable_mode {
-                            self.editor.read(cx).focus_handle(cx)
-                        } else {
-                            self.focus_handle.clone()
-                        };
-                        move |menu, window, cx| {
-                            let insert_disabled = !crate::ui::menus::last_menu_state().has_any_editor;
-                            let menu = menu.action_context(action_focus.clone());
-                            let menu = if is_editable_mode {
-                                menu.menu(t!("menu.edit.cut").into_owned(), Box::new(input::Cut))
-                                    .menu(t!("menu.edit.copy").into_owned(), Box::new(input::Copy))
-                                    .menu(t!("menu.edit.paste").into_owned(), Box::new(input::Paste))
-                                    .menu(t!("menu.edit.select_all").into_owned(), Box::new(input::SelectAll))
-                                    .separator()
-                            } else {
-                                menu
-                            };
-                            menu.submenu(
-                                t!("view.scratchpad.menu_insert_from_editor").into_owned(),
-                                window,
-                                cx,
-                                move |menu, _window, _cx| {
-                                    menu.menu_with_icon_and_disabled(
-                                        t!("menu.scratch.as_offset").into_owned(),
-                                        IconName::Hash,
-                                        Box::new(crate::actions::InsertActiveOffsetOnly),
-                                        insert_disabled,
-                                    )
-                                    .menu_with_icon_and_disabled(
-                                        t!("menu.scratch.as_hex_bytes").into_owned(),
-                                        IconName::Binary,
-                                        Box::new(crate::actions::InsertActiveHexBytes),
-                                        insert_disabled,
-                                    )
-                                    .menu_with_icon_and_disabled(
-                                        t!("menu.scratch.as_text_string").into_owned(),
-                                        IconName::FileText,
-                                        Box::new(crate::actions::InsertActiveText),
-                                        insert_disabled,
-                                    )
-                                },
-                            )
-                            .separator()
-                            .menu_with_icon(
-                                t!("menu.scratch.new_scratchpad").into_owned(),
-                                IconName::Plus,
-                                Box::new(crate::actions::NewScratchpad),
-                            )
-                            .menu_with_icon(
-                                t!("menu.scratch.export_scratchpad_as").into_owned(),
-                                IconName::HardDriveDownload,
-                                Box::new(crate::actions::ExportScratchpadAs),
-                            )
-                        }
-                    })
-                    .child(content_view),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(body_with_menu)
+                            .child(footer),
+                    )
+                    .child(rail),
             )
-            .child(footer)
+        } else {
+            root.children(toolbar_opt).child(body_with_menu).child(footer)
+        }
     }
 }
 

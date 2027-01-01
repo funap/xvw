@@ -218,17 +218,6 @@ pub fn panel_empty_state_for(
     }
 }
 
-/// Creates a standardized empty / blank state layout for vertical side panels.
-pub fn panel_empty_state(
-    icon: IconName,
-    title: impl Into<SharedString>,
-    description: Option<impl Into<SharedString>>,
-    action: Option<AnyElement>,
-    theme: &Theme,
-) -> Div {
-    panel_empty_state_for(PanelOrientation::Vertical, icon, title, description, action, theme)
-}
-
 /// Creates a standardized section header inside panel bodies.
 pub fn panel_section_header(label: impl Into<SharedString>, theme: &Theme) -> Div {
     div()

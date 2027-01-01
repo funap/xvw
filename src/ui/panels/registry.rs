@@ -203,13 +203,18 @@ impl PanelRegistry {
         });
         self.bookmark_panel.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Bookmarks), cx);
+            panel.set_orientation(layout.dock_of(PanelId::Bookmarks).orientation(), cx);
         });
         self.pattern_panel.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Patterns), cx);
+            panel.set_orientation(layout.dock_of(PanelId::Patterns).orientation(), cx);
         });
         self.yara_panel.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Yara), cx);
             panel.set_orientation(layout.dock_of(PanelId::Yara).orientation(), cx);
+        });
+        self.scratchpad_panel.update(cx, |panel, cx| {
+            panel.set_orientation(layout.dock_of(PanelId::Scratchpad).orientation(), cx);
         });
     }
 
