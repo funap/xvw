@@ -535,4 +535,33 @@ impl VisualMapPanel {
 
         toolbar.into_any_element()
     }
+
+    pub(crate) fn render_horizontal_sidebar(&self, legend: Option<AnyElement>, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut sidebar = v_flex()
+            .id("visual-map-horizontal-controls")
+            .w(px(210.0))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .p_2()
+            .gap_1p5()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(self.render_width_section(theme, cx))
+            .child(self.render_offset_section(theme, cx))
+            .child(self.render_scale_section(theme, cx))
+            .child(self.render_palette_section(theme, cx));
+
+        if self.color_mode == ColorMode::Entropy {
+            sidebar = sidebar.child(self.render_entropy_window_section(theme, cx));
+        } else if self.color_mode.is_rgb_16() {
+            sidebar = sidebar.child(self.render_endian_section(theme, cx));
+        }
+
+        if let Some(leg) = legend {
+            sidebar = sidebar.child(div().w_full().mt_1().border_t_1().border_color(theme.border).child(leg));
+        }
+
+        sidebar.into_any_element()
+    }
 }

@@ -87,6 +87,7 @@ pub struct ChecksumPanel {
     pub results: Option<ChecksumResults>,
     pub selected_algorithm: Option<ChecksumAlgorithm>,
     is_panel_active: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     calculation_generation: usize,
     computed_signature: Option<CalculationSignature>,
     calculating_signature: Option<CalculationSignature>,
@@ -131,6 +132,7 @@ impl ChecksumPanel {
             results: None,
             selected_algorithm: None,
             is_panel_active: true,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             calculation_generation: 0,
             computed_signature: None,
             calculating_signature: None,
@@ -157,6 +159,13 @@ impl ChecksumPanel {
             self.sync_with_editor(cx);
         }
         cx.notify();
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
+        }
     }
 
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
@@ -1237,7 +1246,7 @@ impl ChecksumPanel {
             )
         };
 
-        crate::ui::panels::panel_empty_state(icon, title, msg, action, theme).into_any_element()
+        crate::ui::panels::panel_empty_state_for(self.orientation, icon, title, msg, action, theme).into_any_element()
     }
 }
 
@@ -1272,30 +1281,17 @@ impl Render for ChecksumPanel {
         let current_sig = self.current_signature(cx);
         let is_outdated = self.is_results_outdated(current_sig.as_ref());
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
-
-        let all_formatted = self.format_all_results(hex_case);
-        let header = self.render_header(is_focused, is_outdated, all_formatted, &theme, cx);
         let font_family = cx.global::<Appearance>().font_family.clone();
 
-        let top_toolbar = h_flex()
-            .w_full()
-            .flex_wrap()
-            .justify_between()
-            .items_center()
-            .gap_x_2()
-            .gap_y_1p5()
-            .child(self.render_segmented_control(&theme, cx))
-            .child(self.render_action_controls(data_len, cx));
-
-        let target_card = self.render_target_card(total_len, target_range, start_addr, end_addr, is_outdated, &font_family, &theme, cx);
-
-        let control_card = v_flex()
-            .p_2p5()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(top_toolbar)
-            .child(target_card);
+        let all_formatted = self.format_all_results(hex_case);
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+        let header_badge = if self.is_calculating {
+            Some(crate::ui::panels::panel_badge(t!("panel.checksum.calculating_badge").into_owned(), &theme).into_any_element())
+        } else if is_outdated {
+            Some(crate::ui::panels::panel_badge(t!("panel.checksum.pinned_badge").into_owned(), &theme).into_any_element())
+        } else {
+            None
+        };
 
         let compare_query = self.compare_input.read(cx).value().to_string();
         let compare_status = self
@@ -1304,80 +1300,433 @@ impl Render for ChecksumPanel {
             .map(|res| res.compare_query(&compare_query))
             .unwrap_or(ChecksumCompareStatus::Empty);
 
-        let compare_bar = if self.results.is_some() {
-            Some(self.render_compare_bar(&compare_status, &theme))
-        } else {
-            None
-        };
+        let view = cx.entity().clone();
+        let context_view = view.clone();
+        let context_focus_handle = self.focus_handle.clone();
+        let container = crate::ui::panels::panel_container(is_focused, &theme);
 
         let results_container = if let Some(res) = &self.results {
-            let view = cx.entity().clone();
             let matched_algos = match &compare_status {
                 ChecksumCompareStatus::Matched(list) => list.as_slice(),
                 _ => &[],
             };
 
-            let mut rows = v_flex().flex_1().min_h_0().min_w_0().py_2().pl_2().pr_1().gap_0p5();
+            if is_horizontal {
+                let mut render_col = |cat: ChecksumCategory, min_w: f32, has_border: bool| {
+                    let cat_algos: Vec<ChecksumAlgorithm> = ChecksumAlgorithm::ALL.iter().copied().filter(|a| a.category() == cat).collect();
+                    let mut col = v_flex()
+                        .flex_1()
+                        .min_w(px(min_w))
+                        .gap_0p5()
+                        .when(has_border, |el| el.border_r_1().border_color(theme.border).pr_2())
+                        .child(crate::ui::panels::panel_section_header_compact(checksum_category_label(cat), true, &theme));
+                    for algo in cat_algos {
+                        let is_matched = matched_algos.contains(&algo);
+                        if cat == ChecksumCategory::Crypto {
+                            col = col.child(self.render_crypto_card(algo, res, hex_case, is_matched, &font_family, &view, window, &theme));
+                        } else {
+                            col = col.child(self.render_row(algo, res, hex_case, is_matched, &font_family, &view, window, &theme));
+                        }
+                    }
+                    col
+                };
 
-            for &cat in ChecksumCategory::ALL {
-                let cat_algos: Vec<ChecksumAlgorithm> = ChecksumAlgorithm::ALL.iter().copied().filter(|a| a.category() == cat).collect();
-                if cat_algos.is_empty() {
-                    continue;
-                }
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scrollbar()
+                    .px_2()
+                    .py_1p5()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_start()
+                            .gap_2()
+                            .child(render_col(ChecksumCategory::Sums, 180.0, true))
+                            .child(render_col(ChecksumCategory::Crc, 200.0, true))
+                            .child(render_col(ChecksumCategory::Crypto, 260.0, false)),
+                    )
+                    .into_any_element()
+            } else {
+                let mut rows = v_flex().flex_1().min_h_0().min_w_0().py_2().pl_2().pr_1().gap_0p5();
 
-                rows = rows.child(crate::ui::panels::panel_section_header(checksum_category_label(cat), &theme));
+                for &cat in ChecksumCategory::ALL {
+                    let cat_algos: Vec<ChecksumAlgorithm> = ChecksumAlgorithm::ALL.iter().copied().filter(|a| a.category() == cat).collect();
+                    if cat_algos.is_empty() {
+                        continue;
+                    }
 
-                for algo in cat_algos {
-                    let is_matched = matched_algos.contains(&algo);
-                    if cat == ChecksumCategory::Crypto {
-                        rows = rows.child(self.render_crypto_card(algo, res, hex_case, is_matched, &font_family, &view, window, &theme));
-                    } else {
-                        rows = rows.child(self.render_row(algo, res, hex_case, is_matched, &font_family, &view, window, &theme));
+                    rows = rows.child(crate::ui::panels::panel_section_header(checksum_category_label(cat), &theme));
+
+                    for algo in cat_algos {
+                        let is_matched = matched_algos.contains(&algo);
+                        if cat == ChecksumCategory::Crypto {
+                            rows = rows.child(self.render_crypto_card(algo, res, hex_case, is_matched, &font_family, &view, window, &theme));
+                        } else {
+                            rows = rows.child(self.render_row(algo, res, hex_case, is_matched, &font_family, &view, window, &theme));
+                        }
                     }
                 }
-            }
 
-            rows.overflow_y_scrollbar().into_any_element()
+                rows.overflow_y_scrollbar().into_any_element()
+            }
         } else if self.is_calculating {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_2p5()
-                .p_6()
-                .child(Icon::new(IconName::LoaderCircle).size(px(24.0)).text_color(theme.primary))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(theme.foreground)
-                        .child(t!("panel.checksum.computing_title").into_owned()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("panel.checksum.computing_desc", size = format_byte_size(data_len)).into_owned()),
-                )
-                .child(
-                    Button::new("cancel_checksum_calc")
-                        .label(t!("common.cancel").into_owned())
-                        .ghost()
-                        .with_size(Size::XSmall)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel_in_flight_task();
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
+            let cancel_btn = Button::new("cancel_checksum_calc")
+                .label(t!("common.cancel").into_owned())
+                .ghost()
+                .with_size(Size::XSmall)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_in_flight_task();
+                    cx.notify();
+                }))
+                .into_any_element();
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
+                IconName::LoaderCircle,
+                t!("panel.checksum.computing_title").into_owned(),
+                Some(t!("panel.checksum.computing_desc", size = format_byte_size(data_len)).into_owned()),
+                Some(cancel_btn),
+                &theme,
+            )
+            .into_any_element()
         } else {
             self.render_empty_state(total_len, data_len, &theme, cx)
         };
 
-        let view = cx.entity().clone();
-        let context_view = view.clone();
-        let context_focus_handle = self.focus_handle.clone();
-        let container = crate::ui::panels::panel_container(is_focused, &theme);
+        let main_area = if is_horizontal {
+            let compact_target: AnyElement = if self.editor.is_none() {
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(theme.secondary)
+                    .child(Icon::new(IconName::Binary).size(px(12.0)).text_color(theme.muted_foreground))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .child(t!("panel.common.no_active_file_lower").into_owned()),
+                    )
+                    .into_any_element()
+            } else if total_len == 0 {
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(theme.secondary)
+                    .child(Icon::new(IconName::Binary).size(px(12.0)).text_color(theme.muted_foreground))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .child(t!("panel.common.empty_file_0b").into_owned()),
+                    )
+                    .into_any_element()
+            } else if data_len == 0 {
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(theme.secondary)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .child(t!("panel.checksum.no_bytes_selected").into_owned()),
+                    )
+                    .child(
+                        Button::new("switch_to_file")
+                            .label(t!("panel.checksum.use_entire_file").into_owned())
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.calculation_range = CalculationRange::EntireFile;
+                                this.invalidate_calculation(cx);
+                                if this.auto_calculate {
+                                    this.start_calculation(false, cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                let nav_range = target_range.clone();
+                let target_tooltip = t!("panel.checksum.target_range_tooltip").into_owned();
+                h_flex()
+                    .id("checksum_target_range_card")
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(theme.border)
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.muted))
+                    .tooltip(move |window, cx| Tooltip::new(target_tooltip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate_to_range(nav_range.clone(), false, cx);
+                    }))
+                    .child(
+                        div()
+                            .font_family(font_family.to_string())
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .whitespace_nowrap()
+                            .child(format!(
+                                "{} .. {}",
+                                hex_case.format_prefixed_pad(start_addr, 8),
+                                hex_case.format_prefixed_pad(end_addr, 8)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .font_family(font_family.to_string())
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .child(format_byte_size(data_len)),
+                    )
+                    .into_any_element()
+            };
+
+            let compare_inline_status: Option<AnyElement> = match &compare_status {
+                ChecksumCompareStatus::Empty => None,
+                ChecksumCompareStatus::InvalidHex => Some(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(Icon::new(IconName::TriangleAlert).size(px(12.0)).text_color(theme.danger))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .whitespace_nowrap()
+                                .child(t!("panel.checksum.invalid_hex").into_owned()),
+                        )
+                        .into_any_element(),
+                ),
+                ChecksumCompareStatus::NoMatch => Some(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(Icon::new(IconName::Close).size(px(12.0)).text_color(theme.danger))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .whitespace_nowrap()
+                                .child(t!("panel.checksum.no_match").into_owned()),
+                        )
+                        .into_any_element(),
+                ),
+                ChecksumCompareStatus::Matched(algos) => {
+                    let names = algos.iter().map(|a| a.label()).collect::<Vec<_>>().join(", ");
+                    Some(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(Icon::new(IconName::Check).size(px(12.0)).text_color(theme.success))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(theme.success)
+                                    .whitespace_nowrap()
+                                    .child(t!("panel.checksum.matched_prefix", algos = names).into_owned()),
+                            )
+                            .into_any_element(),
+                    )
+                }
+            };
+
+            let top_bar = h_flex()
+                .w_full()
+                .flex_wrap()
+                .px_2()
+                .py_1()
+                .gap_x_2()
+                .gap_y_1()
+                .items_center()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(self.render_segmented_control(&theme, cx))
+                .child(compact_target)
+                .child(self.render_action_controls(data_len, cx))
+                .when(self.results.is_some(), |el| {
+                    el.child(div().w_px().h_4().flex_shrink_0().bg(theme.border))
+                        .child(
+                            div()
+                                .w(px(180.0))
+                                .min_w(px(120.0))
+                                .child(Input::new(&self.compare_input).prefix(IconName::Search).cleanable(true).with_size(Size::XSmall)),
+                        )
+                        .children(compare_inline_status)
+                })
+                .when_some(header_badge, |el, b| el.child(b));
+
+            let pinned_banner = if is_outdated
+                && let Some(res) = &self.results
+                && let Some(editor_entity) = &self.editor
+            {
+                let editor = editor_entity.read(cx);
+                let res_start_addr = editor.offset_to_address(res.range_start);
+                let res_end_addr = editor.offset_to_address(res.range_end.saturating_sub(1));
+                let res_range = res.range_start..res.range_end;
+                let res_size = format_byte_size(res.data_len);
+                let pinned_tooltip = t!("panel.checksum.pinned_range_tooltip").into_owned();
+                Some(
+                    h_flex()
+                        .id("checksum_pinned_range_banner")
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_0p5()
+                        .bg(theme.secondary)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .justify_between()
+                        .items_center()
+                        .gap_1p5()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.secondary_hover))
+                        .tooltip(move |window, cx| Tooltip::new(pinned_tooltip.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.navigate_to_range(res_range.clone(), true, cx);
+                        }))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .font_family(font_family.to_string())
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    t!(
+                                        "panel.checksum.showing_range",
+                                        start = hex_case.format_prefixed_pad(res_start_addr, 8),
+                                        end = hex_case.format_prefixed_pad(res_end_addr, 8),
+                                        size = res_size
+                                    )
+                                    .into_owned(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(theme.link)
+                                .child(t!("panel.checksum.jump").into_owned()),
+                        ),
+                )
+            } else {
+                None
+            };
+
+            let can_clear = self.results.is_some() || self.is_calculating;
+            let mut rail_actions = Vec::new();
+            if let Some(all_str) = all_formatted {
+                rail_actions.push(
+                    Clipboard::new("copy_all_checksums_header")
+                        .value(all_str)
+                        .tooltip(t!("panel.checksum.copy_all_tooltip").into_owned())
+                        .with_size(Size::XSmall)
+                        .on_copied(|_, window, cx| {
+                            window.push_notification(Notification::info(t!("panel.checksum.copied_all").into_owned()), cx);
+                        })
+                        .into_any_element(),
+                );
+            }
+            rail_actions.push(
+                Button::new("clear_checksums_header")
+                    .ghost()
+                    .icon(IconName::Eraser)
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("panel.common.clear_results").into_owned())
+                    .disabled(!can_clear)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.invalidate_calculation(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            let rail = crate::ui::panels::panel_action_rail(crate::core::panel_layout::PanelId::Checksum, &theme, rail_actions);
+
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(top_bar)
+                        .children(pinned_banner)
+                        .child(results_container),
+                )
+                .child(rail)
+                .into_any_element()
+        } else {
+            let header = self.render_header(is_focused, is_outdated, all_formatted, &theme, cx);
+            let top_toolbar = h_flex()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .items_center()
+                .gap_x_2()
+                .gap_y_1p5()
+                .child(self.render_segmented_control(&theme, cx))
+                .child(self.render_action_controls(data_len, cx));
+
+            let target_card = self.render_target_card(total_len, target_range, start_addr, end_addr, is_outdated, &font_family, &theme, cx);
+
+            let control_card = v_flex()
+                .p_2p5()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(top_toolbar)
+                .child(target_card);
+
+            let compare_bar = if self.results.is_some() {
+                Some(self.render_compare_bar(&compare_status, &theme))
+            } else {
+                None
+            };
+
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(header)
+                .child(control_card)
+                .children(compare_bar)
+                .child(results_container)
+                .into_any_element()
+        };
 
         container
             .id("checksum-panel")
@@ -1443,10 +1792,7 @@ impl Render for ChecksumPanel {
                     Box::new(CopyAllChecksums { text: all_text }),
                 )
             })
-            .child(header)
-            .child(control_card)
-            .children(compare_bar)
-            .child(results_container)
+            .child(main_area)
     }
 }
 

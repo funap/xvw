@@ -187,12 +187,15 @@ impl PanelRegistry {
         });
         self.data_inspector.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Inspector), cx);
+            panel.set_orientation(layout.dock_of(PanelId::Inspector).orientation(), cx);
         });
         self.visual_map.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Map), cx);
+            panel.set_orientation(layout.dock_of(PanelId::Map).orientation(), cx);
         });
         self.checksum_panel.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Checksum), cx);
+            panel.set_orientation(layout.dock_of(PanelId::Checksum).orientation(), cx);
         });
         self.bookmark_panel.update(cx, |panel, cx| {
             panel.set_panel_active(layout.is_panel_visible(PanelId::Bookmarks), cx);
