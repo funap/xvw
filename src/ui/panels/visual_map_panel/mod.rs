@@ -669,7 +669,14 @@ impl Render for VisualMapPanel {
                 .into_any_element()
         });
 
-        let header = crate::ui::panels::panel_header(t!("panel.visual_map.header").into_owned(), is_focused, &theme, None, header_actions);
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Map,
+            t!("panel.visual_map.header").into_owned(),
+            is_focused,
+            &theme,
+            None,
+            header_actions,
+        );
 
         let editor = match &self.editor {
             Some(ed) => ed,

@@ -1711,10 +1711,14 @@ impl Render for YaraPanel {
             .gap_1p5()
             .child(
                 h_flex()
+                    .id("yara-panel-header")
                     .w_full()
                     .items_center()
                     .justify_between()
                     .gap_1()
+                    .context_menu(|menu, _, cx| {
+                        crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Yara, cx)
+                    })
                     .child(
                         div()
                             .text_xs()

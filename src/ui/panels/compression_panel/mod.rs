@@ -775,7 +775,8 @@ impl Render for CompressionPanel {
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.reset_results(cx);
             }));
-        let header = crate::ui::panels::panel_header(
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Compression,
             t!("panel.compression.header").into_owned(),
             is_focused,
             &theme,

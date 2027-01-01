@@ -690,7 +690,8 @@ impl Render for BookmarkPanel {
                     })),
             );
 
-        let header = crate::ui::panels::panel_header(
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Bookmarks,
             t!("panel.bookmark.header").into_owned(),
             is_focused,
             &theme,

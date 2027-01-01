@@ -670,7 +670,8 @@ impl Render for DataInspectorPanel {
         let font_family = cx.global::<Appearance>().font_family.clone();
         let read_only_badge =
             (active_editor.is_some() && is_read_only).then(|| crate::ui::panels::panel_badge(t!("common.read_only").into_owned(), theme).into_any_element());
-        let header = crate::ui::panels::panel_header(
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Inspector,
             t!("panel.inspector.header").into_owned(),
             is_focused,
             theme,

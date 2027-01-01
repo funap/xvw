@@ -1,12 +1,85 @@
+use std::sync::Mutex;
+
 use crate::core::panel_layout::{DockArea, PanelId, PanelLayoutSettings};
 use crate::ui::icon::IconName;
+use crate::ui::panels::build_panel_dock_context_menu;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::component::{ActiveTheme, Icon, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AppContext as _, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement, Render, StatefulInteractiveElement as _,
+    Styled, Window, div, px,
 };
+
+static ACTIVE_PANEL_DRAG: Mutex<Option<PanelId>> = Mutex::new(None);
+
+/// Drag payload for moving or reordering a dockable panel across rails and Bottom dock tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelDrag {
+    pub panel: PanelId,
+}
+
+/// Visual preview pill displayed while dragging a panel icon or tab.
+pub struct PanelDragPreview {
+    panel: PanelId,
+}
+
+impl PanelDragPreview {
+    pub fn new(panel: PanelId) -> Self {
+        if let Ok(mut guard) = ACTIVE_PANEL_DRAG.lock() {
+            *guard = Some(panel);
+        }
+        Self { panel }
+    }
+}
+
+impl Drop for PanelDragPreview {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = ACTIVE_PANEL_DRAG.lock()
+            && *guard == Some(self.panel)
+        {
+            *guard = None;
+        }
+    }
+}
+
+impl Render for PanelDragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .px_2p5()
+            .py_1()
+            .rounded_md()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .text_xs()
+            .font_medium()
+            .text_color(theme.foreground)
+            .child(Icon::new(panel_icon(self.panel)).size(px(14.0)).text_color(theme.foreground))
+            .child(panel_title(self.panel))
+    }
+}
+
+/// Returns the currently dragged panel iff a `PanelDrag` (not e.g. `TabDrag`) is active.
+pub fn active_panel_drag(cx: &App) -> Option<PanelId> {
+    if !cx.has_active_drag() {
+        return None;
+    }
+    ACTIVE_PANEL_DRAG.lock().ok().and_then(|guard| *guard)
+}
+
+/// Clears the active panel drag marker (e.g. immediately on drop).
+pub fn clear_active_panel_drag() {
+    if let Ok(mut guard) = ACTIVE_PANEL_DRAG.lock() {
+        *guard = None;
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RailKind {
@@ -70,6 +143,11 @@ pub fn panel_title(panel: PanelId) -> String {
 
 pub enum DockRailEvent {
     TogglePanel(PanelId),
+    MovePanel {
+        panel: PanelId,
+        target_area: DockArea,
+        target_index: Option<usize>,
+    },
 }
 
 pub struct DockRail {
@@ -91,9 +169,10 @@ impl DockRail {
         }
     }
 
-    fn render_icon(&self, panel: PanelId, area: DockArea, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_icon(&self, panel: PanelId, area: DockArea, index: usize, dragged: Option<PanelId>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let is_active = self.layout.is_panel_visible(panel);
+        let is_being_dragged = dragged == Some(panel);
         let active_bg = theme.sidebar_accent.opacity(0.8);
         let hover_bg = theme.sidebar_accent.opacity(0.65);
         let indicator_color = theme.sidebar_primary;
@@ -110,6 +189,22 @@ impl DockRail {
             .items_center()
             .justify_center()
             .relative()
+            .when(is_being_dragged, |el| el.opacity(0.35))
+            .drag_over::<PanelDrag>(move |style, drag, _, cx| {
+                if drag.panel == panel {
+                    style
+                } else {
+                    style.border_t_2().border_color(cx.theme().drag_border)
+                }
+            })
+            .on_drop(cx.listener(move |_, drag: &PanelDrag, _, cx| {
+                clear_active_panel_drag();
+                cx.emit(DockRailEvent::MovePanel {
+                    panel: drag.panel,
+                    target_area: area,
+                    target_index: Some(index),
+                });
+            }))
             .when(is_active, |this| match area {
                 DockArea::Left => this.child(
                     div()
@@ -156,11 +251,50 @@ impl DockRail {
                     .when(is_active, |this| this.bg(active_bg))
                     .hover(move |style| style.text_color(fg).bg(if is_active { active_bg } else { hover_bg }))
                     .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
+                    .on_drag(PanelDrag { panel }, move |_, _, _, cx| cx.new(|_| PanelDragPreview::new(panel)))
                     .on_click(cx.listener(move |_, _, _window, cx| {
                         cx.emit(DockRailEvent::TogglePanel(panel));
                     }))
-                    .child(Icon::new(icon).size(px(20.0))),
+                    .child(Icon::new(icon).size(px(20.0)))
+                    .context_menu(move |menu, _, cx| build_panel_dock_context_menu(menu, panel, cx)),
             )
+    }
+
+    fn render_empty_drop_zone(&self, area: DockArea, icon: IconName, label: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let border_color = theme.border;
+        let muted = theme.muted_foreground;
+        div()
+            .id(("dock-drop-zone", area as u32))
+            .w(px(36.0))
+            .min_h(px(56.0))
+            .py_2()
+            .px_0p5()
+            .rounded_md()
+            .border_1()
+            .border_dashed()
+            .border_color(border_color)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .text_color(muted)
+            .drag_over::<PanelDrag>(|style, _, _, cx| {
+                let theme = cx.theme();
+                style.bg(theme.drop_target).border_color(theme.drag_border).text_color(theme.foreground)
+            })
+            .on_drop(cx.listener(move |_, drag: &PanelDrag, _, cx| {
+                clear_active_panel_drag();
+                cx.emit(DockRailEvent::MovePanel {
+                    panel: drag.panel,
+                    target_area: area,
+                    target_index: None,
+                });
+            }))
+            .child(Icon::new(icon).size(px(16.0)))
+            .child(div().text_xs().child(label))
+            .into_any_element()
     }
 }
 
@@ -169,20 +303,37 @@ impl Render for DockRail {
         let theme = cx.theme();
         let bg_color = theme.sidebar;
         let border_color = theme.border;
+        let dragged = active_panel_drag(cx);
+        let is_dragging = dragged.is_some();
 
         match self.kind {
             RailKind::LeftAndBottom => {
                 let left_panels = self.layout.left.panels.clone();
                 let bottom_panels = self.layout.bottom.panels.clone();
                 let has_bottom = !bottom_panels.is_empty();
-                let left_items: Vec<gpui_kit::AnyElement> = left_panels
+
+                let left_items: Vec<AnyElement> = left_panels
                     .into_iter()
-                    .map(|panel| self.render_icon(panel, DockArea::Left, cx).into_any_element())
+                    .enumerate()
+                    .map(|(idx, panel)| self.render_icon(panel, DockArea::Left, idx, dragged, cx).into_any_element())
                     .collect();
-                let bottom_items: Vec<gpui_kit::AnyElement> = bottom_panels
+                let bottom_items: Vec<AnyElement> = bottom_panels
                     .into_iter()
-                    .map(|panel| self.render_icon(panel, DockArea::Bottom, cx).into_any_element())
+                    .enumerate()
+                    .map(|(idx, panel)| self.render_icon(panel, DockArea::Bottom, idx, dragged, cx).into_any_element())
                     .collect();
+
+                let left_drop_tail = is_dragging.then(|| {
+                    self.render_empty_drop_zone(DockArea::Left, IconName::PanelLeft, rust_i18n::t!("activity_bar.drop_left").into_owned(), cx)
+                });
+                let bottom_drop_zone = is_dragging.then(|| {
+                    self.render_empty_drop_zone(
+                        DockArea::Bottom,
+                        IconName::PanelBottom,
+                        rust_i18n::t!("activity_bar.drop_bottom").into_owned(),
+                        cx,
+                    )
+                });
 
                 div()
                     .id("left-dock-rail")
@@ -207,9 +358,19 @@ impl Render for DockRail {
                             .overflow_y_scroll()
                             .gap_1()
                             .items_center()
-                            .children(left_items),
+                            .drag_over::<PanelDrag>(|style, _, _, cx| style.bg(cx.theme().drop_target.opacity(0.45)))
+                            .on_drop(cx.listener(|_, drag: &PanelDrag, _, cx| {
+                                clear_active_panel_drag();
+                                cx.emit(DockRailEvent::MovePanel {
+                                    panel: drag.panel,
+                                    target_area: DockArea::Left,
+                                    target_index: None,
+                                });
+                            }))
+                            .children(left_items)
+                            .children(left_drop_tail),
                     )
-                    .when(has_bottom, |el| {
+                    .when(has_bottom || is_dragging, |el| {
                         el.child(div().w(px(20.0)).h_px().my_1p5().flex_shrink_0().bg(border_color)).child(
                             div()
                                 .id("bottom-dock-rail-items")
@@ -219,16 +380,35 @@ impl Render for DockRail {
                                 .w_full()
                                 .gap_1()
                                 .items_center()
-                                .children(bottom_items),
+                                .drag_over::<PanelDrag>(|style, _, _, cx| style.bg(cx.theme().drop_target.opacity(0.45)))
+                                .on_drop(cx.listener(|_, drag: &PanelDrag, _, cx| {
+                                    clear_active_panel_drag();
+                                    cx.emit(DockRailEvent::MovePanel {
+                                        panel: drag.panel,
+                                        target_area: DockArea::Bottom,
+                                        target_index: None,
+                                    });
+                                }))
+                                .children(bottom_items)
+                                .children(bottom_drop_zone),
                         )
                     })
             }
             RailKind::Right => {
                 let right_panels = self.layout.right.panels.clone();
-                let right_items: Vec<gpui_kit::AnyElement> = right_panels
+                let right_items: Vec<AnyElement> = right_panels
                     .into_iter()
-                    .map(|panel| self.render_icon(panel, DockArea::Right, cx).into_any_element())
+                    .enumerate()
+                    .map(|(idx, panel)| self.render_icon(panel, DockArea::Right, idx, dragged, cx).into_any_element())
                     .collect();
+                let right_drop_zone = is_dragging.then(|| {
+                    self.render_empty_drop_zone(
+                        DockArea::Right,
+                        IconName::PanelRight,
+                        rust_i18n::t!("activity_bar.drop_right").into_owned(),
+                        cx,
+                    )
+                });
 
                 div()
                     .id("right-dock-rail")
@@ -253,7 +433,17 @@ impl Render for DockRail {
                             .overflow_y_scroll()
                             .gap_1()
                             .items_center()
-                            .children(right_items),
+                            .drag_over::<PanelDrag>(|style, _, _, cx| style.bg(cx.theme().drop_target.opacity(0.45)))
+                            .on_drop(cx.listener(|_, drag: &PanelDrag, _, cx| {
+                                clear_active_panel_drag();
+                                cx.emit(DockRailEvent::MovePanel {
+                                    panel: drag.panel,
+                                    target_area: DockArea::Right,
+                                    target_index: None,
+                                });
+                            }))
+                            .children(right_items)
+                            .children(right_drop_zone),
                     )
             }
         }

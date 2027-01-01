@@ -1783,7 +1783,8 @@ impl Render for StructTreePanel {
             }
         };
 
-        let header = crate::ui::panels::panel_header(
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Structure,
             t!("panel.struct_tree.header").into_owned(),
             is_focused,
             &theme,

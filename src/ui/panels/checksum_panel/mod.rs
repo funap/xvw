@@ -744,7 +744,7 @@ impl ChecksumPanel {
         all_formatted: Option<String>,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
         let can_clear = self.results.is_some() || self.is_calculating;
         let mut actions_row = h_flex().items_center().gap_1();
 
@@ -781,7 +781,8 @@ impl ChecksumPanel {
             None
         };
 
-        crate::ui::panels::panel_header(
+        crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Checksum,
             t!("panel.checksum.header").into_owned(),
             is_focused,
             theme,

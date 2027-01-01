@@ -845,7 +845,8 @@ impl Render for SearchPanel {
                 this.clear_results(cx);
             }));
 
-        let header = crate::ui::panels::panel_header(
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Search,
             t!("panel.search.header").into_owned(),
             is_focused,
             theme,

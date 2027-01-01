@@ -119,6 +119,7 @@ pub struct ScratchpadView {
     split_state: Entity<ResizableState>,
     split_ratio: f32,
     split_width: Option<f32>,
+    is_docked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -252,8 +253,13 @@ impl ScratchpadView {
             split_state,
             split_ratio: initial_split_ratio,
             split_width: initial_split_width,
+            is_docked: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn set_is_docked(&mut self, is_docked: bool) {
+        self.is_docked = is_docked;
     }
 
     #[allow(dead_code)]
@@ -662,7 +668,8 @@ impl Render for ScratchpadView {
                     })),
             );
 
-        let toolbar = div()
+        let toolbar_base = div()
+            .id("scratchpad-toolbar")
             .flex()
             .flex_row()
             .items_center()
@@ -675,6 +682,15 @@ impl Render for ScratchpadView {
             .bg(theme.muted)
             .child(div().flex_1().min_w_0().overflow_hidden().child(switcher))
             .child(mode_controls);
+        let toolbar: AnyElement = if self.is_docked {
+            toolbar_base
+                .context_menu(|menu, _, cx| {
+                    crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Scratchpad, cx)
+                })
+                .into_any_element()
+        } else {
+            toolbar_base.into_any_element()
+        };
 
         let left_panel_size = if let Some(w) = self.split_width {
             px(w.clamp(50.0, 10000.0))

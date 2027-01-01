@@ -232,6 +232,7 @@ impl Workspace {
             crate::ui::views::scratchpad_view::ScratchpadView::new_with_file(id, path, content, window, cx)
         });
 
+        scratchpad_panel.update(cx, |sp, _| sp.set_is_docked(true));
         let panels = PanelRegistry::new(file_tree.clone(), scratchpad_panel, window, cx);
         panels.sync_active_states(&panel_layout, cx);
 
@@ -242,6 +243,13 @@ impl Workspace {
             cx.subscribe_in(rail, window, |this, _, event: &DockRailEvent, window, cx| match event {
                 DockRailEvent::TogglePanel(panel) => {
                     this.toggle_panel(*panel, window, cx);
+                }
+                DockRailEvent::MovePanel {
+                    panel,
+                    target_area,
+                    target_index,
+                } => {
+                    this.move_panel_to_dock(*panel, *target_area, *target_index, window, cx);
                 }
             })
             .detach();

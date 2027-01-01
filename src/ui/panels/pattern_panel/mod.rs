@@ -1080,7 +1080,8 @@ impl Render for PatternPanel {
                     })),
             );
 
-        let header = crate::ui::panels::panel_header(
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Patterns,
             t!("panel.pattern.header").into_owned(),
             is_focused,
             &theme,

@@ -1,4 +1,7 @@
+use crate::actions::{MovePanelToDock, ReorderPanelInDock, ResetPanelLayout, TogglePanelVisibility};
+use crate::core::panel_layout::{DockArea, PanelId, PanelLayoutSettings};
 use crate::ui::icon::IconName;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::{
     Icon, Sizable as _, Size, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -6,7 +9,67 @@ use gpui_kit::component::{
     theme::Theme,
     v_flex,
 };
-use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, Hsla, ParentElement, SharedString, Styled, Window, div, px};
+use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+
+/// Appends dock placement, reorder, visibility, and reset actions for `panel` to a popup menu.
+pub fn build_panel_dock_context_menu(menu: PopupMenu, panel: PanelId, cx: &App) -> PopupMenu {
+    let layout = cx.try_global::<PanelLayoutSettings>().cloned().unwrap_or_default();
+    let current_area = layout.dock_of(panel);
+    let can_move_up = layout.can_move_up(panel);
+    let can_move_down = layout.can_move_down(panel);
+    let is_visible = layout.is_panel_visible(panel);
+
+    menu.menu_with_icon_and_disabled(
+        rust_i18n::t!("activity_bar.menu_move_left").into_owned(),
+        IconName::PanelLeft,
+        Box::new(MovePanelToDock {
+            panel,
+            dock: DockArea::Left,
+        }),
+        current_area == DockArea::Left,
+    )
+    .menu_with_icon_and_disabled(
+        rust_i18n::t!("activity_bar.menu_move_bottom").into_owned(),
+        IconName::PanelBottom,
+        Box::new(MovePanelToDock {
+            panel,
+            dock: DockArea::Bottom,
+        }),
+        current_area == DockArea::Bottom,
+    )
+    .menu_with_icon_and_disabled(
+        rust_i18n::t!("activity_bar.menu_move_right").into_owned(),
+        IconName::PanelRight,
+        Box::new(MovePanelToDock {
+            panel,
+            dock: DockArea::Right,
+        }),
+        current_area == DockArea::Right,
+    )
+    .separator()
+    .menu_with_icon_and_disabled(
+        rust_i18n::t!("activity_bar.menu_move_up").into_owned(),
+        IconName::ChevronUp,
+        Box::new(ReorderPanelInDock { panel, delta: -1 }),
+        !can_move_up,
+    )
+    .menu_with_icon_and_disabled(
+        rust_i18n::t!("activity_bar.menu_move_down").into_owned(),
+        IconName::ChevronDown,
+        Box::new(ReorderPanelInDock { panel, delta: 1 }),
+        !can_move_down,
+    )
+    .separator()
+    .menu(
+        if is_visible {
+            rust_i18n::t!("activity_bar.menu_hide_panel").into_owned()
+        } else {
+            rust_i18n::t!("activity_bar.menu_show_panel").into_owned()
+        },
+        Box::new(TogglePanelVisibility { panel }),
+    )
+    .menu(rust_i18n::t!("activity_bar.menu_reset_layout").into_owned(), Box::new(ResetPanelLayout))
+}
 
 /// Returns the header text color based on the focus state.
 /// When focused, it returns `theme.foreground`. When not focused, it returns `theme.muted_foreground`.
@@ -53,6 +116,21 @@ pub fn panel_header(title: impl Into<SharedString>, is_focused: bool, theme: &Th
     }
 
     header
+}
+
+/// Creates a standardized panel header with the shared dock movement context menu attached.
+pub fn panel_header_for(
+    panel: PanelId,
+    title: impl Into<SharedString>,
+    is_focused: bool,
+    theme: &Theme,
+    badge: Option<AnyElement>,
+    actions: Option<AnyElement>,
+) -> AnyElement {
+    panel_header(title, is_focused, theme, badge, actions)
+        .id(("panel-header", panel as u32))
+        .context_menu(move |menu, _, cx| build_panel_dock_context_menu(menu, panel, cx))
+        .into_any_element()
 }
 
 /// Creates a standardized count/status badge for panel headers.

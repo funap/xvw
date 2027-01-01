@@ -842,7 +842,14 @@ impl Render for FileTreePanel {
             )
         };
 
-        let header = crate::ui::panels::panel_header(t!("panel.file_tree.header").into_owned(), is_focused, theme, None, header_actions);
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Files,
+            t!("panel.file_tree.header").into_owned(),
+            is_focused,
+            theme,
+            None,
+            header_actions,
+        );
 
         let root_strip = self.root_path.as_ref().map(|root| {
             let folder_name = path_file_name(root);

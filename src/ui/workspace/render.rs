@@ -4,6 +4,7 @@ use crate::core::panel_layout::{DockArea, PanelId};
 use crate::ui::components::EventInterceptionExt;
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, Size, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -213,7 +214,8 @@ impl Render for Workspace {
             .flex_col()
             .child(self.title_bar.clone())
             .child({
-                let show_right_rail = !self.panel_layout.right.panels.is_empty();
+                let dragged_panel = super::activity_bar::active_panel_drag(cx);
+                let show_right_rail = !self.panel_layout.right.panels.is_empty() || dragged_panel.is_some();
                 let center_content = if self.pane_tree.read(cx).is_empty() {
                     super::welcome::render_welcome_screen(self.recent_file_history.entries(), cx)
                 } else {
@@ -240,8 +242,14 @@ impl Render for Workspace {
                         .h_full()
                         .overflow_x_scroll()
                         .items_center()
-                        .children(bottom_panels.into_iter().map(|panel| {
+                        .drag_over::<super::activity_bar::PanelDrag>(|style, _, _, cx| style.bg(cx.theme().drop_target.opacity(0.45)))
+                        .on_drop(cx.listener(|this, drag: &super::activity_bar::PanelDrag, window, cx| {
+                            super::activity_bar::clear_active_panel_drag();
+                            this.move_panel_to_dock(drag.panel, DockArea::Bottom, None, window, cx);
+                        }))
+                        .children(bottom_panels.into_iter().enumerate().map(|(idx, panel)| {
                             let is_active = panel == active_bottom;
+                            let is_being_dragged = dragged_panel == Some(panel);
                             let icon = panel_icon(panel);
                             let label = panel_title(panel);
                             div()
@@ -255,16 +263,32 @@ impl Render for Workspace {
                                 .cursor_pointer()
                                 .flex_shrink_0()
                                 .text_xs()
+                                .when(is_being_dragged, |el| el.opacity(0.35))
                                 .when(is_active, |el| el.text_color(fg_color).font_medium())
                                 .when(!is_active, |el| el.text_color(muted_fg).hover(move |s| s.text_color(fg_color).bg(hover_bg)))
                                 .when(is_active, |el| {
                                     el.child(div().absolute().bottom_0().left_0().right_0().h(px(2.0)).bg(primary_color))
                                 })
+                                .on_drag(super::activity_bar::PanelDrag { panel }, move |_, _, _, cx| {
+                                    cx.new(|_| super::activity_bar::PanelDragPreview::new(panel))
+                                })
+                                .drag_over::<super::activity_bar::PanelDrag>(move |style, drag, _, cx| {
+                                    if drag.panel == panel {
+                                        style
+                                    } else {
+                                        style.border_l_2().border_color(cx.theme().drag_border)
+                                    }
+                                })
+                                .on_drop(cx.listener(move |this, drag: &super::activity_bar::PanelDrag, window, cx| {
+                                    super::activity_bar::clear_active_panel_drag();
+                                    this.move_panel_to_dock(drag.panel, DockArea::Bottom, Some(idx), window, cx);
+                                }))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.activate_panel(panel, window, cx);
                                 }))
                                 .child(Icon::new(icon).size(px(13.0)))
                                 .child(label)
+                                .context_menu(move |menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, panel, cx))
                         }));
 
                     let maximize_tooltip = if is_maximized {

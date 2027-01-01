@@ -940,7 +940,8 @@ impl Render for StringsPanel {
                 this.sync_selection_to_filter(cx);
                 cx.notify();
             }));
-        let header = crate::ui::panels::panel_header(
+        let header = crate::ui::panels::panel_header_for(
+            crate::core::panel_layout::PanelId::Strings,
             t!("panel.strings.header").into_owned(),
             is_focused,
             theme,
