@@ -210,3 +210,38 @@ fn test_compression_panel_key_context_predicate() {
     assert!(pred_desc.eval(&contexts));
     assert_eq!(pred_desc.depth_of(&contexts), Some(2));
 }
+
+#[test]
+fn test_replace_delegate_rows_returns_old_arc_only_when_results_changed() {
+    use super::model::replace_delegate_rows;
+
+    let initial: Arc<[CompressionResultRow]> = Arc::from(vec![make_row(CompressionAlgorithm::Zlib, 0x10, 12, 64, "abc")]);
+    let next: Arc<[CompressionResultRow]> = Arc::from(vec![make_row(CompressionAlgorithm::Gzip, 0x20, 20, 80, "def")]);
+    let mut target = Arc::clone(&initial);
+
+    let same = replace_delegate_rows(false, &mut target, Arc::clone(&initial));
+    assert!(same.is_none());
+
+    let old = replace_delegate_rows(true, &mut target, Arc::clone(&next));
+    assert!(old.is_some());
+    assert!(Arc::ptr_eq(&old.unwrap(), &initial));
+    assert!(Arc::ptr_eq(&target, &next));
+}
+
+#[test]
+fn test_should_apply_table_sort_rejects_stale_results_id() {
+    use super::model::should_apply_table_sort;
+
+    assert!(should_apply_table_sort(5, 5));
+    assert!(!should_apply_table_sort(4, 5));
+}
+
+#[test]
+fn test_decompress_menu_disabled_when_scanning_or_decompressing() {
+    use super::model::is_decompress_menu_disabled;
+
+    assert!(!is_decompress_menu_disabled(false, false));
+    assert!(is_decompress_menu_disabled(true, false));
+    assert!(is_decompress_menu_disabled(false, true));
+    assert!(is_decompress_menu_disabled(true, true));
+}

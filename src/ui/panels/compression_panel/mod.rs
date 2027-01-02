@@ -6,7 +6,8 @@ mod tests;
 pub use table::CompressionTableDelegate;
 
 use self::model::{
-    CachedCompressionState, CompressionResultRow, CompressionStateCache, MAX_CACHED_STATES, ScanSignature, build_compression_rows, sort_compression_indices,
+    CachedCompressionState, CompressionResultRow, CompressionStateCache, MAX_CACHED_STATES, ScanSignature, build_compression_rows, should_apply_table_sort,
+    sort_compression_indices,
 };
 use self::table::{CopyAddress, CopyPreview, DecompressEntry};
 use crate::app_state::AppState;
@@ -113,6 +114,7 @@ pub struct CompressionPanel {
     decompress_generation: usize,
     scan_signature: Option<ScanSignature>,
     cached_states: CompressionStateCache,
+    is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     _table_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
@@ -168,7 +170,9 @@ impl CompressionPanel {
             this.table_state.update(cx, |table, cx| {
                 table.refresh(cx);
             });
-            cx.notify();
+            if this.is_panel_active {
+                cx.notify();
+            }
         });
 
         let language_subscription = cx.observe_global::<Language>(|this, cx| {
@@ -202,6 +206,7 @@ impl CompressionPanel {
             decompress_generation: 0,
             scan_signature: None,
             cached_states: CompressionStateCache::new(MAX_CACHED_STATES),
+            is_panel_active: false,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _table_subscription: Some(table_subscription),
             _editor_subscription: None,
@@ -211,6 +216,24 @@ impl CompressionPanel {
 
         this.set_editor(editor, cx);
         this
+    }
+
+    pub(super) fn is_scanning(&self) -> bool {
+        self.is_scanning
+    }
+
+    pub(super) fn is_decompressing(&self) -> bool {
+        self.is_decompressing
+    }
+
+    pub fn set_panel_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.is_panel_active == active {
+            return;
+        }
+        self.is_panel_active = active;
+        if active {
+            cx.notify();
+        }
     }
 
     pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
@@ -245,7 +268,6 @@ impl CompressionPanel {
         let current_editor_id = self.editor.as_ref().map(Entity::entity_id);
         let next_editor_id = editor.as_ref().map(Entity::entity_id);
         if current_editor_id == next_editor_id {
-            cx.notify();
             return;
         }
 
@@ -338,7 +360,9 @@ impl CompressionPanel {
         }
         self.scan_signature = signature;
         self.sync_table_state(cx);
-        cx.notify();
+        if self.is_panel_active {
+            cx.notify();
+        }
     }
 
     fn invalidate_scan(&mut self) {
@@ -502,6 +526,9 @@ impl CompressionPanel {
                 if let Some(this) = this.upgrade() {
                     this.update(cx, |this, cx| {
                         if this.decompress_generation != generation {
+                            if let Ok(buffer) = result {
+                                discard_in_background(buffer);
+                            }
                             return;
                         }
                         this.decompress_task = None;
@@ -535,7 +562,23 @@ impl CompressionPanel {
         cx.notify();
     }
 
-    pub(super) fn on_table_sorted(&mut self, sort_col: Option<(usize, ColumnSort)>, selected_row: Option<usize>, cx: &mut Context<Self>) {
+    pub fn cancel_decompress(&mut self, cx: &mut Context<Self>) {
+        if !self.is_decompressing {
+            return;
+        }
+        self.decompress_generation = self.decompress_generation.wrapping_add(1);
+        if let Some(cancel) = self.decompress_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.decompress_task = None;
+        self.is_decompressing = false;
+        cx.notify();
+    }
+
+    pub(super) fn on_table_sorted(&mut self, results_id: u64, sort_col: Option<(usize, ColumnSort)>, selected_row: Option<usize>, cx: &mut Context<Self>) {
+        if !should_apply_table_sort(results_id, self.results_id) {
+            return;
+        }
         self.sort_column = sort_col;
         self.table_state.update(cx, |table, cx| {
             if let Some(row_ix) = selected_row {
@@ -645,7 +688,7 @@ impl CompressionPanel {
                 });
             }
             cx.emit(CompressionPanelEvent::NavigateTo { offset, len });
-            if selection_changed && !from_table_selection {
+            if selection_changed {
                 cx.notify();
             }
         } else if !from_table_selection {
@@ -664,6 +707,9 @@ impl CompressionPanel {
     }
 
     fn decompress_entry(&mut self, action: &DecompressEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_scanning || self.is_decompressing {
+            return;
+        }
         let Some(row) = self.rows.get(action.index) else {
             return;
         };
@@ -696,7 +742,7 @@ impl CompressionPanel {
         self.reset_results(cx);
     }
 
-    fn render_algorithm_selector(&self, theme: &gpui_kit::component::Theme, controls_disabled: bool, cx: &mut Context<Self>) -> Div {
+    fn render_algorithm_selector(&self, theme: &gpui_kit::component::Theme, controls_disabled: bool, is_horizontal: bool, cx: &mut Context<Self>) -> Div {
         let pills = h_flex()
             .p_0p5()
             .rounded_md()
@@ -738,15 +784,14 @@ impl CompressionPanel {
             }));
 
         h_flex()
-            .w_full()
-            .flex_wrap()
-            .justify_between()
+            .when(!is_horizontal, |el| el.w_full().flex_wrap().justify_between())
             .items_center()
             .gap_2()
             .child(
                 div()
                     .text_xs()
                     .font_medium()
+                    .whitespace_nowrap()
                     .text_color(theme.muted_foreground)
                     .child(t!("panel.compression.algorithm_label").into_owned()),
             )
@@ -817,11 +862,13 @@ impl Render for CompressionPanel {
         };
 
         let show_footer = !self.is_scanning && !self.rows.is_empty();
-        let algo_selector = self.render_algorithm_selector(&theme, controls_disabled, cx);
+        let algo_selector = self.render_algorithm_selector(&theme, controls_disabled, is_horizontal, cx);
         let (header_opt, scan_controls): (Option<AnyElement>, AnyElement) = if is_horizontal {
             let bar = h_flex()
                 .id("compression-horizontal-toolbar")
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .px_2()
                 .py_1()
                 .gap_1p5()
@@ -833,24 +880,29 @@ impl Render for CompressionPanel {
                 .child(div().flex_shrink_0().child(algo_selector))
                 .child(div().flex_shrink_0().child(scan_button))
                 .when(show_footer, |el| {
-                    el.child(div().w_px().h_4().mx_0p5().flex_shrink_0().bg(theme.border)).child(
-                        div().flex_shrink_0().child(
-                            Button::new("open-decompressed-stream")
-                                .label(if self.is_decompressing {
-                                    t!("panel.compression.decompressing_btn").into_owned()
-                                } else {
-                                    t!("panel.compression.open_decompressed_btn").into_owned()
-                                })
-                                .icon(IconName::ExternalLink)
-                                .outline()
-                                .with_size(Size::XSmall)
-                                .tooltip(t!("panel.compression.open_decompressed_tooltip").into_owned())
-                                .disabled(!can_decompress_selected)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.decompress_selected(window, cx);
-                                })),
-                        ),
-                    )
+                    let action_btn = if self.is_decompressing {
+                        Button::new("cancel-compression-decompress")
+                            .label(t!("common.cancel").into_owned())
+                            .icon(IconName::Close)
+                            .danger()
+                            .with_size(Size::XSmall)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_decompress(cx);
+                            }))
+                    } else {
+                        Button::new("open-decompressed-stream")
+                            .label(t!("panel.compression.open_decompressed_btn").into_owned())
+                            .icon(IconName::ExternalLink)
+                            .outline()
+                            .with_size(Size::XSmall)
+                            .tooltip(t!("panel.compression.open_decompressed_tooltip").into_owned())
+                            .disabled(!can_decompress_selected)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.decompress_selected(window, cx);
+                            }))
+                    };
+                    el.child(div().w_px().h_4().mx_0p5().flex_shrink_0().bg(theme.border))
+                        .child(div().flex_shrink_0().child(action_btn))
                 })
                 .child(div().flex_1())
                 .when_some(badge, |el, b| el.child(div().flex_shrink_0().child(b)))
@@ -1001,25 +1053,29 @@ impl Render for CompressionPanel {
                     .border_color(theme.border)
                     .bg(theme.sidebar)
                     .items_center()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Button::new("open-decompressed-stream")
-                                .label(if self.is_decompressing {
-                                    t!("panel.compression.decompressing_btn").into_owned()
-                                } else {
-                                    t!("panel.compression.open_decompressed_btn").into_owned()
-                                })
-                                .icon(IconName::ExternalLink)
-                                .primary()
-                                .with_size(Size::Small)
-                                .w_full()
-                                .tooltip(t!("panel.compression.open_decompressed_tooltip").into_owned())
-                                .disabled(!can_decompress_selected)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.decompress_selected(window, cx);
-                                })),
-                        ),
-                    );
+                    .child(div().flex_1().min_w_0().child(if self.is_decompressing {
+                        Button::new("cancel-compression-decompress")
+                            .label(t!("common.cancel").into_owned())
+                            .icon(IconName::Close)
+                            .danger()
+                            .with_size(Size::Small)
+                            .w_full()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_decompress(cx);
+                            }))
+                    } else {
+                        Button::new("open-decompressed-stream")
+                            .label(t!("panel.compression.open_decompressed_btn").into_owned())
+                            .icon(IconName::ExternalLink)
+                            .primary()
+                            .with_size(Size::Small)
+                            .w_full()
+                            .tooltip(t!("panel.compression.open_decompressed_tooltip").into_owned())
+                            .disabled(!can_decompress_selected)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.decompress_selected(window, cx);
+                            }))
+                    }));
                 this.child(footer)
             })
     }

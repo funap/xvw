@@ -187,6 +187,7 @@ impl PanelRegistry {
             panel.set_orientation(layout.dock_of(PanelId::Strings).orientation(), cx);
         });
         self.compression_panel.update(cx, |panel, cx| {
+            panel.set_panel_active(layout.is_panel_visible(PanelId::Compression), cx);
             panel.set_orientation(layout.dock_of(PanelId::Compression).orientation(), cx);
         });
         self.struct_tree.update(cx, |panel, cx| {
