@@ -26,8 +26,9 @@ struct ScratchpadOffsetDefinitionProvider;
 
 impl DefinitionProvider for ScratchpadOffsetDefinitionProvider {
     fn definitions(&self, text: &Rope, offset: usize, _window: &mut Window, cx: &mut App) -> Task<anyhow::Result<Vec<lsp_types::LocationLink>>> {
-        let full_text = text.to_string();
-        if let Some((range, target)) = crate::core::offset_link::find_offset_token_at(&full_text, offset) {
+        let (line_start, line_str, rel_offset) = extract_line_for_hover(text, offset);
+        if let Some((rel_range, target)) = crate::core::offset_link::find_offset_token_at(&line_str, rel_offset) {
+            let range = (line_start + rel_range.start)..(line_start + rel_range.end);
             let start_pos = text.offset_to_position(range.start);
             let end_pos = text.offset_to_position(range.end);
             let lsp_range = lsp_types::Range::new(start_pos, end_pos);
@@ -102,12 +103,64 @@ fn default_scratchpad_title(id: usize) -> String {
     t!("scratchpad.default_title", id = id).into_owned()
 }
 
+/// Returns whether an `InputEvent::Change` callback should process the update.
+fn should_handle_editor_change(suppress_editor_change: bool) -> bool {
+    !suppress_editor_change
+}
+
+/// Returns whether `load_file` may replace the active scratchpad contents.
+fn can_proceed_with_load(is_dirty: bool, save_succeeded: bool) -> bool {
+    !is_dirty || save_succeeded
+}
+
+/// Dropdown menu anchor used by the compact scratchpad switcher in horizontal dock mode.
+fn horizontal_switcher_anchor() -> Anchor {
+    Anchor::BottomRight
+}
+
+/// Builds the tooltip string for the scratchpad switcher button.
+fn build_switcher_tooltip(title: &str, filename: &str, is_horizontal_docked: bool, target_file_tooltip: Option<&str>, switch_tooltip: &str) -> String {
+    if is_horizontal_docked {
+        if let Some(tt) = target_file_tooltip {
+            format!("{title} ({filename}) — {tt} — {switch_tooltip}")
+        } else {
+            format!("{title} ({filename}) — {switch_tooltip}")
+        }
+    } else if let Some(tt) = target_file_tooltip {
+        tt.to_string()
+    } else {
+        switch_tooltip.to_string()
+    }
+}
+
+/// Computes the left pane width in Split mode from container width and `split_ratio`.
+fn resolve_split_left_width(container_width: f32, split_ratio: f32, min_width: f32) -> f32 {
+    let max_left = (container_width - min_width).max(min_width);
+    (container_width * split_ratio).clamp(min_width, max_left)
+}
+
+/// Extracts only the hovered line from `text` along with its byte start offset and relative cursor offset.
+fn extract_line_for_hover(text: &Rope, offset: usize) -> (usize, String, usize) {
+    let safe_offset = offset.min(text.len());
+    let point = text.offset_to_point(safe_offset);
+    let line_start = text.line_start_offset(point.row);
+    let line_str = text.slice_line(point.row).to_string();
+    let rel_offset = safe_offset.saturating_sub(line_start).min(line_str.len());
+    (line_start, line_str, rel_offset)
+}
+
 pub struct ScratchpadView {
     id: usize,
     file_path: PathBuf,
     title: String,
     target_file: Option<PathBuf>,
     cached_content: String,
+    cached_stats: (usize, usize, usize),
+    preview_dirty: bool,
+    suppress_editor_change: bool,
+    content_generation: u64,
+    cached_scratches: Vec<crate::service::scratch_service::ScratchEntry>,
+    scratches_refresh_task: Option<Task<()>>,
     debounce_task: Option<Task<()>>,
     is_dirty: bool,
     exists_on_disk: bool,
@@ -149,6 +202,7 @@ impl ScratchpadView {
     pub fn new_with_file(id: usize, file_path: PathBuf, content: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(id));
         let target_file = crate::service::ScratchService::extract_target_file(&content);
+        let cached_stats = calculate_text_stats(&content);
         let cached_content = content.clone();
         let focus_handle = cx.focus_handle();
         let scratchpad_weak = cx.weak_entity();
@@ -182,15 +236,25 @@ impl ScratchpadView {
 
         let sub_editor = cx.subscribe_in(&editor, window, |this, editor, event: &input::InputEvent, _window, cx| {
             if let input::InputEvent::Change = event {
+                if !should_handle_editor_change(this.suppress_editor_change) {
+                    return;
+                }
                 let content = editor.read(cx).value().to_string();
+                this.cached_stats = calculate_text_stats(&content);
                 this.cached_content = content.clone();
                 this.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(this.id));
                 this.target_file = crate::service::ScratchService::extract_target_file(&content);
                 this.is_dirty = true;
                 this.save_error = None;
-                this.text_view_state.update(cx, |tv, cx| {
-                    tv.set_text(&content, cx);
-                });
+                this.content_generation = this.content_generation.wrapping_add(1);
+                if this.mode == ScratchpadMode::Edit {
+                    this.preview_dirty = true;
+                } else {
+                    this.preview_dirty = false;
+                    this.text_view_state.update(cx, |tv, cx| {
+                        tv.set_text(&content, cx);
+                    });
+                }
                 this.schedule_auto_save(cx);
                 cx.notify();
             }
@@ -237,12 +301,18 @@ impl ScratchpadView {
 
         let exists_on_disk = file_path.exists();
 
-        Self {
+        let mut view = Self {
             id,
             file_path,
             title,
             target_file,
             cached_content,
+            cached_stats,
+            preview_dirty: false,
+            suppress_editor_change: false,
+            content_generation: 0,
+            cached_scratches: Vec::new(),
+            scratches_refresh_task: None,
             debounce_task: None,
             is_dirty: false,
             exists_on_disk,
@@ -257,7 +327,9 @@ impl ScratchpadView {
             is_docked: false,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _subscriptions: subscriptions,
-        }
+        };
+        view.refresh_scratches_async(cx);
+        view
     }
 
     pub fn set_is_docked(&mut self, is_docked: bool) {
@@ -279,24 +351,45 @@ impl ScratchpadView {
 
     /// Loads a new scratchpad file into the active view, saving any unsaved changes first.
     pub fn load_file(&mut self, id: usize, file_path: PathBuf, content: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.save_sync() {
+        let was_dirty = self.is_dirty;
+        let saved = self.save_sync();
+        if saved {
             crate::ui::menus::update_application_menus(cx);
+        }
+        if !can_proceed_with_load(was_dirty, saved) {
+            if let Some(err) = &self.save_error {
+                window.push_notification(
+                    crate::ui::notification::error(t!("view.scratchpad.save_failed_notify", detail = err).into_owned()),
+                    cx,
+                );
+            }
+            cx.notify();
+            return;
         }
         self.id = id;
         self.exists_on_disk = file_path.exists();
         self.file_path = file_path.clone();
         self.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(id));
         self.target_file = crate::service::ScratchService::extract_target_file(&content);
+        self.cached_stats = calculate_text_stats(&content);
         self.cached_content = content.clone();
+        self.content_generation = self.content_generation.wrapping_add(1);
         self.is_dirty = false;
         self.save_error = None;
         self.debounce_task = None;
+        self.suppress_editor_change = true;
         self.editor.update(cx, |ed, cx| {
             ed.set_value(content.clone(), window, cx);
         });
-        self.text_view_state.update(cx, |tv, cx| {
-            tv.set_text(&content, cx);
-        });
+        self.suppress_editor_change = false;
+        if self.mode == ScratchpadMode::Edit {
+            self.preview_dirty = true;
+        } else {
+            self.preview_dirty = false;
+            self.text_view_state.update(cx, |tv, cx| {
+                tv.set_text(&content, cx);
+            });
+        }
 
         if cx.has_global::<ScratchpadSettings>() {
             cx.update_global::<ScratchpadSettings, _>(|settings, _| {
@@ -305,6 +398,7 @@ impl ScratchpadView {
             crate::settings::save_current(cx);
         }
 
+        self.refresh_scratches_async(cx);
         cx.notify();
     }
 
@@ -341,14 +435,65 @@ impl ScratchpadView {
         !self.is_dirty && self.save_error.is_none() && !self.exists_on_disk
     }
 
+    fn refresh_scratches_async(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_executor()
+                .spawn(async move { crate::service::ScratchService::list_scratches() })
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    this.scratches_refresh_task = None;
+                    this.cached_scratches = entries;
+                    cx.notify();
+                });
+            }
+        });
+        self.scratches_refresh_task = Some(task);
+    }
+
     fn schedule_auto_save(&mut self, cx: &mut Context<Self>) {
         self.debounce_task = None;
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let Some(snapshot) = this.upgrade().and_then(|entity| {
+                entity.read_with(cx, |this, _| {
+                    if !this.is_dirty {
+                        return None;
+                    }
+                    Some((this.file_path.clone(), this.cached_content.clone(), this.content_generation))
+                })
+            }) else {
+                return;
+            };
+            let (path, content, generation) = snapshot;
+            let save_path = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::service::ScratchService::save_scratch_atomic(&save_path, &content) })
+                .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
-                    if this.save_sync() {
-                        crate::ui::menus::update_application_menus(cx);
+                    if this.file_path != path {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => {
+                            this.exists_on_disk = true;
+                            if this.content_generation == generation {
+                                this.is_dirty = false;
+                                this.save_error = None;
+                            }
+                            crate::ui::menus::update_application_menus(cx);
+                            this.refresh_scratches_async(cx);
+                        }
+                        Err(e) => {
+                            let detail = crate::ui::i18n::errors::format_scratch_service_error(&e);
+                            eprintln!("Failed to save scratchpad to {}: {}", path.display(), detail);
+                            if this.content_generation == generation {
+                                this.save_error = Some(detail);
+                            }
+                        }
                     }
                     cx.notify();
                 });
@@ -379,6 +524,7 @@ impl ScratchpadView {
         self.exists_on_disk = false;
         self.save_error = None;
         self.debounce_task = None;
+        self.content_generation = self.content_generation.wrapping_add(1);
     }
 
     #[allow(dead_code)]
@@ -411,9 +557,20 @@ impl ScratchpadView {
         cx.notify();
     }
 
+    fn sync_preview_if_dirty(&mut self, cx: &mut Context<Self>) {
+        if self.mode != ScratchpadMode::Edit && self.preview_dirty {
+            let content = self.cached_content.clone();
+            self.preview_dirty = false;
+            self.text_view_state.update(cx, |tv, cx| {
+                tv.set_text(&content, cx);
+            });
+        }
+    }
+
     pub fn set_mode(&mut self, mode: ScratchpadMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
+            self.sync_preview_if_dirty(cx);
             if cx.has_global::<ScratchpadSettings>() {
                 cx.update_global::<ScratchpadSettings, _>(|settings, _| {
                     settings.set_mode(mode);
@@ -424,32 +581,60 @@ impl ScratchpadView {
         }
     }
 
+    /// Switches scratchpad mode while preserving focus across `Edit`/`Split`/`Preview` transitions.
+    pub fn set_mode_in(&mut self, mode: ScratchpadMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        let had_focus = self.focus_handle.contains_focused(window, cx) || self.editor.read(cx).focus_handle(cx).is_focused(window);
+        self.set_mode(mode, cx);
+        if had_focus {
+            self.focus(window, cx);
+        }
+    }
+
     /// Cycles the scratchpad mode between Edit, Split, and Preview.
+    #[allow(dead_code)]
     pub fn cycle_mode(&mut self, cx: &mut Context<Self>) {
         let next_mode = self.mode.next();
         self.set_mode(next_mode, cx);
+    }
+
+    /// Cycles scratchpad mode while preserving focus so repeated `Cmd/Ctrl+E` round-trips work.
+    pub fn cycle_mode_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next_mode = self.mode.next();
+        self.set_mode_in(next_mode, window, cx);
     }
 
     /// Inserts text at the editor's current cursor position or replaces active selection,
     /// syncing cached content, preview, and triggering debounced auto-save.
     pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == ScratchpadMode::Preview {
-            self.set_mode(ScratchpadMode::Edit, cx);
+            self.set_mode_in(ScratchpadMode::Edit, window, cx);
         }
 
+        self.suppress_editor_change = true;
         self.editor.update(cx, |ed, cx| {
             ed.insert(text, window, cx);
             ed.focus(window, cx);
         });
+        self.suppress_editor_change = false;
         let content = self.editor.read(cx).value().to_string();
+        self.cached_stats = calculate_text_stats(&content);
         self.cached_content = content.clone();
         self.title = crate::service::ScratchService::extract_title(&content).unwrap_or_else(|| default_scratchpad_title(self.id));
         self.target_file = crate::service::ScratchService::extract_target_file(&content);
         self.is_dirty = true;
         self.save_error = None;
-        self.text_view_state.update(cx, |tv, cx| {
-            tv.set_text(&content, cx);
-        });
+        self.content_generation = self.content_generation.wrapping_add(1);
+        if self.mode == ScratchpadMode::Edit {
+            self.preview_dirty = true;
+        } else {
+            self.preview_dirty = false;
+            self.text_view_state.update(cx, |tv, cx| {
+                tv.set_text(&content, cx);
+            });
+        }
         self.schedule_auto_save(cx);
         cx.notify();
     }
@@ -521,6 +706,67 @@ impl ScratchpadView {
                 }
             })
     }
+
+    fn build_scratchpad_context_menu(
+        &self,
+        is_editable: bool,
+        cx: &Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let action_focus = if is_editable {
+            self.editor.read(cx).focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
+        };
+        move |menu, window, cx| {
+            let insert_disabled = !crate::ui::menus::last_menu_state().has_any_editor;
+            let menu = menu.action_context(action_focus.clone());
+            let menu = if is_editable {
+                menu.menu(t!("menu.edit.cut").into_owned(), Box::new(input::Cut))
+                    .menu(t!("menu.edit.copy").into_owned(), Box::new(input::Copy))
+                    .menu(t!("menu.edit.paste").into_owned(), Box::new(input::Paste))
+                    .menu(t!("menu.edit.select_all").into_owned(), Box::new(input::SelectAll))
+                    .separator()
+            } else {
+                menu
+            };
+            menu.submenu(
+                t!("view.scratchpad.menu_insert_from_editor").into_owned(),
+                window,
+                cx,
+                move |menu, _window, _cx| {
+                    menu.menu_with_icon_and_disabled(
+                        t!("menu.scratch.as_offset").into_owned(),
+                        IconName::Hash,
+                        Box::new(crate::actions::InsertActiveOffsetOnly),
+                        insert_disabled,
+                    )
+                    .menu_with_icon_and_disabled(
+                        t!("menu.scratch.as_hex_bytes").into_owned(),
+                        IconName::Binary,
+                        Box::new(crate::actions::InsertActiveHexBytes),
+                        insert_disabled,
+                    )
+                    .menu_with_icon_and_disabled(
+                        t!("menu.scratch.as_text_string").into_owned(),
+                        IconName::FileText,
+                        Box::new(crate::actions::InsertActiveText),
+                        insert_disabled,
+                    )
+                },
+            )
+            .separator()
+            .menu_with_icon(
+                t!("menu.scratch.new_scratchpad").into_owned(),
+                IconName::Plus,
+                Box::new(crate::actions::NewScratchpad),
+            )
+            .menu_with_icon(
+                t!("menu.scratch.export_scratchpad_as").into_owned(),
+                IconName::HardDriveDownload,
+                Box::new(crate::actions::ExportScratchpadAs),
+            )
+        }
+    }
 }
 
 impl Render for ScratchpadView {
@@ -540,21 +786,19 @@ impl Render for ScratchpadView {
         let mode_shortcut = if cfg!(target_os = "macos") { "⌘E" } else { "Ctrl+E" };
 
         let is_horizontal_docked = self.is_docked && self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
-        let switcher_tooltip = if let Some(ref tt) = target_file_tooltip {
-            tt.clone()
-        } else if is_horizontal_docked {
-            format!(
-                "{} ({}) — {}",
-                title_str,
-                filename_str,
-                t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut)
-            )
-        } else {
-            t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut).into_owned()
-        };
+        let switch_tooltip = t!("view.scratchpad.switch_tooltip", shortcut = switcher_shortcut).into_owned();
+        let switcher_tooltip = build_switcher_tooltip(&title_str, &filename_str, is_horizontal_docked, target_file_tooltip.as_deref(), &switch_tooltip);
 
-        let switcher_menu_builder = move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
-            let recent = crate::service::ScratchService::list_scratches();
+        let cached_recent = self.cached_scratches.clone();
+        let view_weak = cx.weak_entity();
+        let switcher_menu_builder = move |menu: PopupMenu, window: &mut Window, _cx: &mut Context<PopupMenu>| {
+            let weak_for_refresh = view_weak.clone();
+            window.defer(_cx, move |_, cx| {
+                let _ = weak_for_refresh.update(cx, |this, cx| {
+                    this.refresh_scratches_async(cx);
+                });
+            });
+            let recent = cached_recent.clone();
             let mut menu = menu
                 .menu_with_icon(
                     t!("view.scratchpad.switch_note_palette_shortcut", shortcut = switcher_shortcut).into_owned(),
@@ -606,8 +850,8 @@ impl Render for ScratchpadView {
                 .xsmall()
                 .when(mode == target_mode, |btn| btn.primary())
                 .when(mode != target_mode, |btn| btn.ghost())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_mode(target_mode, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_mode_in(target_mode, window, cx);
                 }))
         };
 
@@ -617,7 +861,7 @@ impl Render for ScratchpadView {
                 .xsmall()
                 .icon(IconName::FileText)
                 .tooltip(switcher_tooltip)
-                .dropdown_menu_with_anchor(Anchor::TopRight, switcher_menu_builder)
+                .dropdown_menu_with_anchor(horizontal_switcher_anchor(), switcher_menu_builder)
                 .into_any_element();
             let edit_btn = make_mode_btn(
                 "mode-edit",
@@ -666,10 +910,12 @@ impl Render for ScratchpadView {
                         .flex()
                         .items_center()
                         .min_w_0()
+                        .overflow_hidden()
                         .gap_1p5()
                         .child(Icon::new(IconName::FileText).size_3p5().flex_shrink_0().text_color(theme.muted_foreground))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_xs()
                                 .font_semibold()
                                 .text_color(theme.foreground)
@@ -680,6 +926,7 @@ impl Render for ScratchpadView {
                         .when_some(target_file_name, |el, target_name| {
                             el.child(
                                 div()
+                                    .min_w_0()
                                     .px_1()
                                     .py_0p5()
                                     .max_w(px(110.0))
@@ -693,9 +940,11 @@ impl Render for ScratchpadView {
                         })
                         .child(
                             div()
+                                .min_w_0()
                                 .px_1()
                                 .py_0p5()
-                                .flex_shrink_0()
+                                .max_w(px(120.0))
+                                .truncate()
                                 .rounded_md()
                                 .bg(theme.secondary)
                                 .text_xs()
@@ -760,97 +1009,93 @@ impl Render for ScratchpadView {
             (Some(toolbar), None)
         };
 
-        let left_panel_size = if let Some(w) = self.split_width {
-            px(w.clamp(50.0, 10000.0))
-        } else if self.split_state.read(cx).container_size().as_f32() > 0.0 {
-            let container = self.split_state.read(cx).container_size().as_f32();
-            px((container * self.split_ratio).clamp(50.0, (container - 50.0).max(50.0)))
-        } else {
-            let panel_w = cx
-                .try_global::<ScratchpadSettings>()
-                .map(|s| s.panel_width)
-                .unwrap_or(DEFAULT_SCRATCHPAD_PANEL_WIDTH);
-            px((panel_w * self.split_ratio).clamp(50.0, (panel_w - 50.0).max(50.0)))
+        let container_w = {
+            let measured = self.split_state.read(cx).container_size().as_f32();
+            if measured > 0.0 {
+                measured
+            } else {
+                cx.try_global::<ScratchpadSettings>()
+                    .map(|s| s.panel_width)
+                    .unwrap_or(DEFAULT_SCRATCHPAD_PANEL_WIDTH)
+            }
         };
+        let left_panel_size = px(resolve_split_left_width(container_w, self.split_ratio, 50.0));
 
         let content_view: AnyElement = match mode {
-            ScratchpadMode::Split => h_resizable("scratchpad-split")
-                .with_state(&self.split_state)
-                .on_resize({
-                    let view = cx.entity().clone();
-                    move |resizable_state, _window, cx| {
-                        let (ratio, left_px) = {
-                            let state = resizable_state.read(cx);
-                            let sizes = state.sizes();
-                            if sizes.len() >= 2 {
-                                let left = sizes[0].as_f32();
-                                let right = sizes[1].as_f32();
-                                let total = left + right;
-                                if total > 0.0 {
-                                    let ratio = (left / total).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
-                                    (Some(ratio), Some(left))
-                                } else {
-                                    (None, None)
-                                }
-                            } else {
-                                (None, None)
-                            }
-                        };
-                        if let (Some(ratio), Some(left_px)) = (ratio, left_px) {
-                            view.update(cx, |this, cx| {
-                                this.on_split_resized(ratio, left_px, cx);
-                            });
-                        }
-                    }
-                })
-                .child(
-                    resizable_panel().size(left_panel_size).child(
-                        div()
-                            .size_full()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            // Suppress Editor's native menu so ScratchpadView's unified PopupMenu handles right-click without duplicate menus.
-                            .child(Editor::new(&self.editor).size_full().bordered(false).context_menu(|menu, _, _| menu)),
-                    ),
-                )
-                .child(
-                    resizable_panel().child(
-                        div()
-                            .id("scratchpad_split_preview")
-                            .size_full()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .p_4()
-                            .child(self.render_text_view()),
-                    ),
-                )
-                .into_any_element(),
-            ScratchpadMode::Edit => Editor::new(&self.editor)
-                .size_full()
-                .bordered(false)
-                // Suppress Editor's native menu so ScratchpadView's unified PopupMenu handles right-click without duplicate menus.
-                .context_menu(|menu, _, _| menu)
-                .into_any_element(),
-            ScratchpadMode::Preview => div()
-                .id("scratchpad_preview")
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .p_4()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                    }),
-                )
-                .child(self.render_text_view())
-                .into_any_element(),
+            ScratchpadMode::Split => {
+                let editor_menu = self.build_scratchpad_context_menu(true, cx);
+                let preview_menu = self.build_scratchpad_context_menu(false, cx);
+                h_resizable("scratchpad-split")
+                    .with_state(&self.split_state)
+                    .child(
+                        resizable_panel().size(left_panel_size).child(
+                            div()
+                                .id("scratchpad_split_editor")
+                                .size_full()
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .context_menu(editor_menu)
+                                // Suppress Editor's native menu so ScratchpadView's unified PopupMenu handles right-click without duplicate menus.
+                                .child(Editor::new(&self.editor).size_full().bordered(false).context_menu(|menu, _, _| menu)),
+                        ),
+                    )
+                    .child(
+                        resizable_panel().child(
+                            div()
+                                .id("scratchpad_split_preview")
+                                .size_full()
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .p_4()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.focus_handle.focus(window, cx);
+                                    }),
+                                )
+                                .context_menu(preview_menu)
+                                .child(self.render_text_view()),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            ScratchpadMode::Edit => {
+                let editor_menu = self.build_scratchpad_context_menu(true, cx);
+                div()
+                    .id("scratchpad_edit_body")
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .context_menu(editor_menu)
+                    // Suppress Editor's native menu so ScratchpadView's unified PopupMenu handles right-click without duplicate menus.
+                    .child(Editor::new(&self.editor).size_full().bordered(false).context_menu(|menu, _, _| menu))
+                    .into_any_element()
+            }
+            ScratchpadMode::Preview => {
+                let preview_menu = self.build_scratchpad_context_menu(false, cx);
+                div()
+                    .id("scratchpad_preview")
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .p_4()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                        }),
+                    )
+                    .context_menu(preview_menu)
+                    .child(self.render_text_view())
+                    .into_any_element()
+            }
         };
 
-        let (lines, words, chars) = calculate_text_stats(&self.cached_content);
+        let (lines, words, chars) = self.cached_stats;
         let save_status: AnyElement = if let Some(err) = &self.save_error {
             let tooltip_err = t!("view.scratchpad.save_error_tooltip", detail = err).into_owned();
             div()
@@ -865,6 +1110,7 @@ impl Render for ScratchpadView {
                 .on_click(cx.listener(|this, _, window, cx| {
                     if this.save_sync() {
                         crate::ui::menus::update_application_menus(cx);
+                        this.refresh_scratches_async(cx);
                         window.push_notification(crate::ui::notification::success(t!("view.scratchpad.saved_notify").into_owned()), cx);
                     } else if let Some(err) = &this.save_error {
                         window.push_notification(
@@ -950,70 +1196,7 @@ impl Render for ScratchpadView {
             )
             .child(save_status);
 
-        let body_with_menu = div()
-            .flex_1()
-            .w_full()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .context_menu({
-                let is_editable_mode = self.mode != ScratchpadMode::Preview;
-                let action_focus = if is_editable_mode {
-                    self.editor.read(cx).focus_handle(cx)
-                } else {
-                    self.focus_handle.clone()
-                };
-                move |menu, window, cx| {
-                    let insert_disabled = !crate::ui::menus::last_menu_state().has_any_editor;
-                    let menu = menu.action_context(action_focus.clone());
-                    let menu = if is_editable_mode {
-                        menu.menu(t!("menu.edit.cut").into_owned(), Box::new(input::Cut))
-                            .menu(t!("menu.edit.copy").into_owned(), Box::new(input::Copy))
-                            .menu(t!("menu.edit.paste").into_owned(), Box::new(input::Paste))
-                            .menu(t!("menu.edit.select_all").into_owned(), Box::new(input::SelectAll))
-                            .separator()
-                    } else {
-                        menu
-                    };
-                    menu.submenu(
-                        t!("view.scratchpad.menu_insert_from_editor").into_owned(),
-                        window,
-                        cx,
-                        move |menu, _window, _cx| {
-                            menu.menu_with_icon_and_disabled(
-                                t!("menu.scratch.as_offset").into_owned(),
-                                IconName::Hash,
-                                Box::new(crate::actions::InsertActiveOffsetOnly),
-                                insert_disabled,
-                            )
-                            .menu_with_icon_and_disabled(
-                                t!("menu.scratch.as_hex_bytes").into_owned(),
-                                IconName::Binary,
-                                Box::new(crate::actions::InsertActiveHexBytes),
-                                insert_disabled,
-                            )
-                            .menu_with_icon_and_disabled(
-                                t!("menu.scratch.as_text_string").into_owned(),
-                                IconName::FileText,
-                                Box::new(crate::actions::InsertActiveText),
-                                insert_disabled,
-                            )
-                        },
-                    )
-                    .separator()
-                    .menu_with_icon(
-                        t!("menu.scratch.new_scratchpad").into_owned(),
-                        IconName::Plus,
-                        Box::new(crate::actions::NewScratchpad),
-                    )
-                    .menu_with_icon(
-                        t!("menu.scratch.export_scratchpad_as").into_owned(),
-                        IconName::HardDriveDownload,
-                        Box::new(crate::actions::ExportScratchpadAs),
-                    )
-                }
-            })
-            .child(content_view);
+        let body_with_menu = div().flex_1().w_full().min_w_0().min_h_0().overflow_hidden().child(content_view);
 
         let root = div()
             .flex()
@@ -1025,8 +1208,8 @@ impl Render for ScratchpadView {
             .bg(theme.background)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &crate::actions::ToggleScratchpadMode, _, cx| {
-                this.cycle_mode(cx);
+            .on_action(cx.listener(|this, _: &crate::actions::ToggleScratchpadMode, window, cx| {
+                this.cycle_mode_in(window, cx);
             }))
             .on_action(cx.listener(Self::dismiss));
 
@@ -1378,5 +1561,67 @@ mod tests {
         assert_eq!(format_count_label(2, "line", "lines"), "2 lines");
         assert_eq!(format_count_label(1, "word", "words"), "1 word");
         assert_eq!(format_count_label(1, "char", "chars"), "1 char");
+    }
+
+    #[test]
+    fn test_should_handle_editor_change_respects_suppress_flag() {
+        assert!(super::should_handle_editor_change(false));
+        assert!(!super::should_handle_editor_change(true));
+    }
+
+    #[test]
+    fn test_can_proceed_with_load_aborts_when_dirty_save_fails() {
+        assert!(super::can_proceed_with_load(false, false));
+        assert!(super::can_proceed_with_load(false, true));
+        assert!(super::can_proceed_with_load(true, true));
+        assert!(!super::can_proceed_with_load(true, false));
+    }
+
+    #[test]
+    fn test_horizontal_switcher_anchor_opens_upward() {
+        assert_eq!(super::horizontal_switcher_anchor(), gpui_kit::Anchor::BottomRight);
+    }
+
+    #[test]
+    fn test_build_switcher_tooltip_keeps_title_and_filename_with_target_file() {
+        let tip = super::build_switcher_tooltip("Header Notes", "scratch_2.md", true, Some("Linked: foo.bin"), "Switch note");
+        assert!(tip.contains("Header Notes"), "missing title: {tip}");
+        assert!(tip.contains("scratch_2.md"), "missing filename: {tip}");
+        assert!(tip.contains("Linked: foo.bin"), "missing target tooltip: {tip}");
+
+        let vertical_tip = super::build_switcher_tooltip("Header Notes", "scratch_2.md", false, Some("Linked: foo.bin"), "Switch note");
+        assert_eq!(vertical_tip, "Linked: foo.bin");
+
+        let plain_tip = super::build_switcher_tooltip("Header Notes", "scratch_2.md", false, None, "Switch note");
+        assert_eq!(plain_tip, "Switch note");
+    }
+
+    #[test]
+    fn test_resolve_split_left_width_uses_ratio_and_clamps_to_container() {
+        assert!((super::resolve_split_left_width(240.0, 0.5, 50.0) - 120.0).abs() < 1e-3);
+        assert!((super::resolve_split_left_width(240.0, 0.95, 50.0) - 190.0).abs() < 1e-3);
+        assert!((super::resolve_split_left_width(240.0, 0.05, 50.0) - 50.0).abs() < 1e-3);
+        assert!((super::resolve_split_left_width(80.0, 0.5, 50.0) - 50.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_extract_line_for_hover_returns_only_hovered_line_and_exact_offsets() {
+        use crate::core::offset_link::{OffsetLinkTarget, find_offset_token_at};
+        use gpui_kit::component::input::Rope;
+
+        let doc = "# メモ\nHeader: 0x1040\nPayload: 0x2000..0x2080\nEnd";
+        let rope = Rope::from(doc);
+
+        let offset = doc.find("0x2000..0x2080").unwrap() + 4;
+        let (line_start, line_str, rel_offset) = super::extract_line_for_hover(&rope, offset);
+
+        assert_eq!(line_str, "Payload: 0x2000..0x2080");
+        assert!(!line_str.contains('\n'));
+        assert_eq!(line_start, doc.find("Payload:").unwrap());
+        assert_eq!(line_start + rel_offset, offset);
+
+        let (rel_range, target) = find_offset_token_at(&line_str, rel_offset).expect("token found");
+        assert_eq!(target, OffsetLinkTarget::Range(0x2000..0x2081));
+        assert_eq!(&doc[line_start + rel_range.start..line_start + rel_range.end], "0x2000..0x2080");
     }
 }

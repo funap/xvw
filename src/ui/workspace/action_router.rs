@@ -1204,10 +1204,10 @@ impl Workspace {
         self.open_quick_open(window, cx);
     }
 
-    pub(crate) fn on_action_toggle_scratchpad_mode(&mut self, _: &crate::actions::ToggleScratchpadMode, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_action_toggle_scratchpad_mode(&mut self, _: &crate::actions::ToggleScratchpadMode, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(scratchpad) = self.active_scratchpad(cx) {
             scratchpad.update(cx, |sp, cx| {
-                sp.cycle_mode(cx);
+                sp.cycle_mode_in(window, cx);
             });
             cx.notify();
         }
