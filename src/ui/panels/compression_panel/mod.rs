@@ -100,6 +100,7 @@ pub struct CompressionPanel {
     results_id: u64,
     next_results_id: u64,
     is_truncated: bool,
+    truncation_notice_dismissed: bool,
     scan_max_results: usize,
     selected_index: Option<usize>,
     has_scanned: bool,
@@ -188,6 +189,7 @@ impl CompressionPanel {
             results_id: 0,
             next_results_id: 1,
             is_truncated: false,
+            truncation_notice_dismissed: false,
             scan_max_results: MAX_COMPRESSION_RESULTS,
             selected_index: None,
             has_scanned: false,
@@ -287,6 +289,7 @@ impl CompressionPanel {
                 results_id: self.results_id,
                 rows: std::mem::take(&mut self.rows),
                 is_truncated: self.is_truncated,
+                truncation_notice_dismissed: self.truncation_notice_dismissed,
                 scan_max_results: self.scan_max_results,
                 selected_index: self.selected_index,
                 scan_signature: self.scan_signature,
@@ -307,6 +310,7 @@ impl CompressionPanel {
         self.results_id = cached.results_id;
         self.rows = cached.rows;
         self.is_truncated = cached.is_truncated;
+        self.truncation_notice_dismissed = cached.truncation_notice_dismissed;
         self.scan_max_results = cached.scan_max_results;
         self.selected_index = cached.selected_index;
         self.has_scanned = true;
@@ -358,6 +362,7 @@ impl CompressionPanel {
             discard_in_background(old_rows);
         }
         self.is_truncated = false;
+        self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.has_scanned = false;
     }
@@ -873,7 +878,7 @@ impl Render for CompressionPanel {
             (Some(header), controls)
         };
 
-        let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
+        let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated && !self.truncation_notice_dismissed).then(|| {
             let settings_btn = crate::ui::panels::panel_banner_settings_button(
                 "compression-truncation-settings",
                 t!("panel.common.open_limit_settings_tooltip").into_owned(),
@@ -884,10 +889,19 @@ impl Render for CompressionPanel {
                 }),
             )
             .into_any_element();
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-compression-truncation-notice",
+                cx.listener(|this, _, _, cx| {
+                    this.truncation_notice_dismissed = true;
+                    cx.notify();
+                }),
+            )
+            .into_any_element();
             crate::ui::panels::panel_warning_banner(
                 t!("panel.compression.truncated_notice", max = self.scan_max_results).into_owned(),
                 &theme,
                 Some(settings_btn),
+                Some(close_btn),
             )
         });
 

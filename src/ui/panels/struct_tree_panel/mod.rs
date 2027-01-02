@@ -148,6 +148,7 @@ pub struct StructTreePanel {
     last_selection_scan_len: usize,
     export_status: StructureExportStatus,
     export_request_id: u64,
+    dismissed_parse_notice_key: Option<(Option<EntityId>, StructureMode, String, String)>,
     is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     needs_editor_sync: bool,
@@ -302,6 +303,7 @@ impl StructTreePanel {
             last_selection_scan_len: 0,
             export_status: StructureExportStatus::default(),
             export_request_id: 0,
+            dismissed_parse_notice_key: None,
             is_panel_active: true,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             needs_editor_sync: false,
@@ -613,6 +615,9 @@ impl StructTreePanel {
         };
         let old_flattened_fields = std::mem::take(&mut self.flattened_fields);
         let old_parse_result = std::mem::replace(&mut self.parse_result, parse_result);
+        if self.parse_result.is_none() {
+            self.dismissed_parse_notice_key = None;
+        }
         self.export_status = StructureExportStatus::default();
         self.export_request_id = self.export_request_id.wrapping_add(1);
 
@@ -1796,33 +1801,134 @@ impl Render for StructTreePanel {
 
         let address_map = self.current_address_map(cx);
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
-        let parse_notice = if self.mode == StructureMode::Protobuf
+        let parse_notice_banner: Option<AnyElement> = if self.mode == StructureMode::Protobuf
             && let Some(ref error) = self.proto_input_error
         {
-            Some((IconName::TriangleAlert, error.clone(), error.clone(), theme.danger))
-        } else if let Some((summary, full_details)) = visible_result
-            .as_ref()
-            .and_then(|res| format_parse_error_banner(&res.errors, &address_map, hex_case))
+            let full_details = error.clone();
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-struct-parse-notice",
+                cx.listener(|this, _, _, cx| {
+                    this.proto_input_error = None;
+                    cx.notify();
+                }),
+            );
+            Some(
+                h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .bg(theme.secondary)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(
+                        h_flex()
+                            .id("protobuf-notice-banner")
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
+                            .child(Icon::new(IconName::TriangleAlert).size(px(13.0)).flex_shrink_0())
+                            .child(div().flex_1().min_w_0().truncate().child(error.clone())),
+                    )
+                    .child(div().flex_shrink_0().child(close_btn))
+                    .into_any_element(),
+            )
+        } else if let Some(res) = visible_result.as_ref()
+            && let Some((summary, full_details)) = format_parse_error_banner(&res.errors, &address_map, hex_case)
         {
-            Some((IconName::TriangleAlert, summary, full_details, theme.warning))
+            let notice_key = (
+                self.editor.as_ref().map(Entity::entity_id),
+                self.mode,
+                res.definition_id.clone(),
+                full_details.clone(),
+            );
+            (self.dismissed_parse_notice_key.as_ref() != Some(&notice_key)).then(|| {
+                let dismiss_key = notice_key;
+                let close_btn = crate::ui::panels::panel_banner_close_button(
+                    "dismiss-struct-parse-notice",
+                    cx.listener(move |this, _, _, cx| {
+                        this.dismissed_parse_notice_key = Some(dismiss_key.clone());
+                        cx.notify();
+                    }),
+                );
+                h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .bg(theme.secondary)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(
+                        h_flex()
+                            .id("protobuf-notice-banner")
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
+                            .child(Icon::new(IconName::TriangleAlert).size(px(13.0)).flex_shrink_0())
+                            .child(div().flex_1().min_w_0().truncate().child(summary)),
+                    )
+                    .child(div().flex_shrink_0().child(close_btn))
+                    .into_any_element()
+            })
         } else {
             None
         };
 
-        let export_feedback = match &self.export_status {
-            StructureExportStatus::Idle => None,
-            StructureExportStatus::Copying => Some((
-                IconName::LoaderCircle,
-                t!("panel.struct_tree.preparing_text").into_owned(),
-                theme.secondary_foreground,
-            )),
-            StructureExportStatus::Exporting => Some((
-                IconName::LoaderCircle,
-                t!("panel.struct_tree.preparing_yaml").into_owned(),
-                theme.secondary_foreground,
-            )),
-            StructureExportStatus::Success(message) => Some((IconName::Check, message.clone(), theme.success)),
-            StructureExportStatus::Error(message) => Some((IconName::TriangleAlert, message.clone(), theme.danger)),
+        let export_feedback_banner: Option<AnyElement> = {
+            let feedback = match &self.export_status {
+                StructureExportStatus::Idle => None,
+                StructureExportStatus::Copying => Some((
+                    IconName::LoaderCircle,
+                    t!("panel.struct_tree.preparing_text").into_owned(),
+                    theme.secondary_foreground,
+                    false,
+                )),
+                StructureExportStatus::Exporting => Some((
+                    IconName::LoaderCircle,
+                    t!("panel.struct_tree.preparing_yaml").into_owned(),
+                    theme.secondary_foreground,
+                    false,
+                )),
+                StructureExportStatus::Success(message) => Some((IconName::Check, message.clone(), theme.success, true)),
+                StructureExportStatus::Error(message) => Some((IconName::TriangleAlert, message.clone(), theme.danger, true)),
+            };
+            feedback.map(|(icon, message, color, dismissible)| {
+                let mut bar = h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .bg(theme.secondary)
+                    .text_xs()
+                    .text_color(color)
+                    .child(Icon::new(icon).size(px(13.0)).flex_shrink_0())
+                    .child(div().flex_1().min_w_0().truncate().child(message));
+                if dismissible {
+                    bar = bar.child(div().flex_shrink_0().child(crate::ui::panels::panel_banner_close_button(
+                        "dismiss-struct-export-feedback",
+                        cx.listener(|this, _, _, cx| {
+                            this.export_status = StructureExportStatus::Idle;
+                            cx.notify();
+                        }),
+                    )));
+                }
+                bar.into_any_element()
+            })
         };
 
         let body_content: AnyElement = if show_parsing_placeholder {
@@ -2522,40 +2628,8 @@ impl Render for StructTreePanel {
                 .min_h_0()
                 .overflow_hidden()
                 .child(top_bar)
-                .when_some(parse_notice, |el, (icon, summary, full_details, color)| {
-                    el.child(
-                        h_flex()
-                            .id("protobuf-notice-banner")
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .bg(theme.secondary)
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .text_xs()
-                            .text_color(color)
-                            .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
-                            .child(Icon::new(icon).size(px(13.0)))
-                            .child(div().flex_1().truncate().child(summary)),
-                    )
-                })
-                .when_some(export_feedback, |el, (icon, message, color)| {
-                    el.child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .px_3()
-                            .py_1()
-                            .bg(theme.secondary)
-                            .text_xs()
-                            .text_color(color)
-                            .child(Icon::new(icon).size(px(13.0)))
-                            .child(div().flex_1().truncate().child(message)),
-                    )
-                })
+                .children(parse_notice_banner)
+                .children(export_feedback_banner)
                 .when_some(parse_progress, |el, (progress, parsed_bytes, total_bytes, is_finalizing)| {
                     el.child(
                         div()
@@ -2676,41 +2750,9 @@ impl Render for StructTreePanel {
             root.child(header)
                 .child(mode_selector)
                 .when_some(protobuf_controls, |el, controls| el.child(controls))
-                .when_some(parse_notice, |el, (icon, summary, full_details, color)| {
-                    el.child(
-                        h_flex()
-                            .id("protobuf-notice-banner")
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .bg(theme.secondary)
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .text_xs()
-                            .text_color(color)
-                            .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
-                            .child(Icon::new(icon).size(px(13.0)))
-                            .child(div().flex_1().truncate().child(summary)),
-                    )
-                })
+                .children(parse_notice_banner)
                 .when_some(structure_toolbar, |el, toolbar| el.child(toolbar))
-                .when_some(export_feedback, |el, (icon, message, color)| {
-                    el.child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .px_3()
-                            .py_1()
-                            .bg(theme.secondary)
-                            .text_xs()
-                            .text_color(color)
-                            .child(Icon::new(icon).size(px(13.0)))
-                            .child(div().flex_1().truncate().child(message)),
-                    )
-                })
+                .children(export_feedback_banner)
                 .when_some(parse_progress, |el, (progress, parsed_bytes, total_bytes, is_finalizing)| {
                     el.child(
                         div()

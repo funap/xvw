@@ -73,6 +73,7 @@ pub struct PatternPanel {
     group_rename: Option<GroupRenameSession>,
     // Single-shot next/prev jump background task
     jump_task: Option<Task<()>>,
+    dismissed_breaks_truncated_key: Option<(EntityId, u64)>,
     is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     _editor_subscription: Option<Subscription>,
@@ -152,6 +153,7 @@ impl PatternPanel {
             fg_color_picker,
             group_rename: None,
             jump_task: None,
+            dismissed_breaks_truncated_key: None,
             is_panel_active: false,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _editor_subscription: None,
@@ -1070,7 +1072,27 @@ impl Render for PatternPanel {
         let is_focused = self.focus_handle.is_focused(window);
         let has_editor = self.editor.is_some();
         let editor_encoding = self.current_encoding(cx);
-        let breaks_truncated = self.editor.as_ref().is_some_and(|ed| ed.read(cx).pattern_state.breaks_truncated);
+        let breaks_truncated_key = self.editor.as_ref().and_then(|ed| {
+            let st = &ed.read(cx).pattern_state;
+            st.breaks_truncated.then(|| (ed.entity_id(), st.generation))
+        });
+        let breaks_truncated_banner: Option<AnyElement> = breaks_truncated_key.filter(|key| self.dismissed_breaks_truncated_key != Some(*key)).map(|key| {
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-pattern-breaks-warning",
+                cx.listener(move |this, _, _, cx| {
+                    this.dismissed_breaks_truncated_key = Some(key);
+                    cx.notify();
+                }),
+            )
+            .into_any_element();
+            crate::ui::panels::panel_warning_banner(
+                t!("panel.pattern.breaks_truncated_warning", limit = MAX_PATTERN_LINE_BREAKS).into_owned(),
+                &theme,
+                None,
+                Some(close_btn),
+            )
+            .into_any_element()
+        });
 
         let collection = if cx.has_global::<PatternRegistry>() {
             self.collection(cx).clone()
@@ -1519,13 +1541,7 @@ impl Render for PatternPanel {
                 .min_h_0()
                 .overflow_hidden()
                 .child(top_bar)
-                .when(breaks_truncated, |el| {
-                    el.child(crate::ui::panels::panel_warning_banner(
-                        t!("panel.pattern.breaks_truncated_warning", limit = MAX_PATTERN_LINE_BREAKS).into_owned(),
-                        &theme,
-                        None,
-                    ))
-                })
+                .children(breaks_truncated_banner)
                 .child(body);
 
             root.child(crate::ui::panels::panel_with_action_rail(
@@ -1544,13 +1560,7 @@ impl Render for PatternPanel {
                         .border_color(theme.border)
                         .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
                 )
-                .when(breaks_truncated, |el| {
-                    el.child(crate::ui::panels::panel_warning_banner(
-                        t!("panel.pattern.breaks_truncated_warning", limit = MAX_PATTERN_LINE_BREAKS).into_owned(),
-                        &theme,
-                        None,
-                    ))
-                })
+                .children(breaks_truncated_banner)
                 .when_some(new_rule_form, |el, form| {
                     el.child(div().p_2().border_b_1().border_color(theme.border).child(form))
                 })

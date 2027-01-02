@@ -246,6 +246,8 @@ pub struct SearchPanel {
     pub is_searching: bool,
     pub results: Vec<SearchResultItem>,
     pub is_truncated: bool,
+    stale_notice_dismissed: bool,
+    truncation_notice_dismissed: bool,
     scan_max_results: usize,
     pub selected_index: Option<usize>,
     pub last_query: String,
@@ -351,6 +353,8 @@ impl SearchPanel {
             is_searching: false,
             results: Vec::new(),
             is_truncated: false,
+            stale_notice_dismissed: false,
+            truncation_notice_dismissed: false,
             scan_max_results: MAX_SEARCH_RESULTS,
             selected_index: None,
             last_query: String::new(),
@@ -435,6 +439,8 @@ impl SearchPanel {
         self.editor = editor.clone();
         self.results.clear();
         self.is_truncated = false;
+        self.stale_notice_dismissed = false;
+        self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.is_searching = false;
         self.last_query.clear();
@@ -523,6 +529,8 @@ impl SearchPanel {
         self.is_searching = true;
         self.results.clear();
         self.is_truncated = false;
+        self.stale_notice_dismissed = false;
+        self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.search_content_state = self.current_content_state(cx);
         self.sync_table_state(cx);
@@ -674,6 +682,8 @@ impl SearchPanel {
         self.is_searching = false;
         self.results.clear();
         self.is_truncated = false;
+        self.stale_notice_dismissed = false;
+        self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.last_query.clear();
         self.error_message = None;
@@ -993,9 +1003,10 @@ impl Render for SearchPanel {
         };
 
         let is_stale = !self.is_searching && self.is_results_stale(cx);
-        let stale_notice = is_stale.then(|| {
+        let stale_notice = (is_stale && !self.stale_notice_dismissed).then(|| {
             h_flex()
                 .w_full()
+                .flex_shrink_0()
                 .justify_between()
                 .items_center()
                 .gap_2()
@@ -1014,18 +1025,31 @@ impl Render for SearchPanel {
                         .child(t!("panel.search.stale_notice").into_owned()),
                 )
                 .child(
-                    Button::new("rescan-stale-search")
-                        .label(t!("panel.search.rescan_btn").into_owned())
-                        .ghost()
-                        .with_size(Size::XSmall)
-                        .disabled(is_query_empty)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.trigger_search(cx);
-                        })),
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("rescan-stale-search")
+                                .label(t!("panel.search.rescan_btn").into_owned())
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .disabled(is_query_empty)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.trigger_search(cx);
+                                })),
+                        )
+                        .child(crate::ui::panels::panel_banner_close_button(
+                            "dismiss-search-stale-notice",
+                            cx.listener(|this, _, _, cx| {
+                                this.stale_notice_dismissed = true;
+                                cx.notify();
+                            }),
+                        )),
                 )
         });
 
-        let truncation_notice = self.is_truncated.then(|| {
+        let truncation_notice = (self.is_truncated && !self.truncation_notice_dismissed).then(|| {
             let settings_btn = crate::ui::panels::panel_banner_settings_button(
                 "search-truncation-settings",
                 t!("panel.common.open_limit_settings_tooltip").into_owned(),
@@ -1036,10 +1060,19 @@ impl Render for SearchPanel {
                 }),
             )
             .into_any_element();
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-search-truncation-notice",
+                cx.listener(|this, _, _, cx| {
+                    this.truncation_notice_dismissed = true;
+                    cx.notify();
+                }),
+            )
+            .into_any_element();
             crate::ui::panels::panel_warning_banner(
                 t!("panel.search.truncated_notice", max = self.scan_max_results).into_owned(),
                 theme,
                 Some(settings_btn),
+                Some(close_btn),
             )
         });
 

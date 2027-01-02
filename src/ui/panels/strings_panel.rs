@@ -119,6 +119,7 @@ struct CachedStringsState {
     results: Arc<[StringMatch]>,
     cell_meta: Arc<[StringCellMeta]>,
     is_truncated: bool,
+    truncation_notice_dismissed: bool,
     scan_max_results: usize,
     selected_index: Option<usize>,
     has_scanned: bool,
@@ -380,6 +381,7 @@ pub struct StringsPanel {
     results_id: u64,
     next_results_id: u64,
     pub is_truncated: bool,
+    truncation_notice_dismissed: bool,
     scan_max_results: usize,
     pub selected_index: Option<usize>,
     pub has_scanned: bool,
@@ -497,6 +499,7 @@ impl StringsPanel {
             results_id: 0,
             next_results_id: 1,
             is_truncated: false,
+            truncation_notice_dismissed: false,
             scan_max_results: MAX_STRING_RESULTS,
             selected_index: None,
             has_scanned: false,
@@ -570,6 +573,7 @@ impl StringsPanel {
                 results: std::mem::take(&mut self.results),
                 cell_meta: std::mem::take(&mut self.cell_meta),
                 is_truncated: self.is_truncated,
+                truncation_notice_dismissed: self.truncation_notice_dismissed,
                 scan_max_results: self.scan_max_results,
                 selected_index: self.selected_index,
                 has_scanned: self.has_scanned,
@@ -593,6 +597,7 @@ impl StringsPanel {
         self.results = cached.results;
         self.cell_meta = cached.cell_meta;
         self.is_truncated = cached.is_truncated;
+        self.truncation_notice_dismissed = cached.truncation_notice_dismissed;
         self.scan_max_results = cached.scan_max_results;
         self.selected_index = cached.selected_index;
         self.has_scanned = cached.has_scanned;
@@ -629,6 +634,7 @@ impl StringsPanel {
         self.results = Arc::default();
         self.cell_meta = Arc::default();
         self.is_truncated = false;
+        self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.has_scanned = false;
         self.scan_min_length = None;
@@ -1054,7 +1060,7 @@ impl Render for StringsPanel {
             (Some(header), controls, filter)
         };
 
-        let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated).then(|| {
+        let truncation_notice = (self.has_scanned && !self.is_scanning && self.is_truncated && !self.truncation_notice_dismissed).then(|| {
             let settings_btn = crate::ui::panels::panel_banner_settings_button(
                 "strings-truncation-settings",
                 t!("panel.common.open_limit_settings_tooltip").into_owned(),
@@ -1065,10 +1071,19 @@ impl Render for StringsPanel {
                 }),
             )
             .into_any_element();
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-strings-truncation-notice",
+                cx.listener(|this, _, _, cx| {
+                    this.truncation_notice_dismissed = true;
+                    cx.notify();
+                }),
+            )
+            .into_any_element();
             crate::ui::panels::panel_warning_banner(
                 t!("panel.strings.truncated_notice", max = self.scan_max_results).into_owned(),
                 theme,
                 Some(settings_btn),
+                Some(close_btn),
             )
         });
 

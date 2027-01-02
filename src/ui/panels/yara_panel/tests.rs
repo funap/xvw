@@ -1,6 +1,6 @@
 use super::model::{
-    CachedYaraState, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed, format_yara_address,
-    step_selection, step_selection_by,
+    CachedYaraState, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraDismissedBanners, YaraStateCache, build_visible_result_rows, format_elapsed,
+    format_yara_address, step_selection, step_selection_by,
 };
 use crate::core::format::HexCase;
 use crate::core::yara::model::{YaraMatchSpan, YaraMetaValue, YaraPatternMatch, YaraRuleMatch};
@@ -168,6 +168,7 @@ fn yara_state_cache_evicts_oldest_entry() {
             expanded_patterns: HashSet::new(),
             selected_row: None,
             scroll_offset: point(px(0.), px(scroll_y)),
+            dismissed_banners: YaraDismissedBanners::default(),
         }
     };
 

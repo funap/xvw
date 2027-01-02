@@ -268,7 +268,7 @@ pub fn panel_section_header_compact(label: impl Into<SharedString>, first: bool,
 }
 
 /// Creates a standardized warning notice banner for panel bodies (e.g., truncated result limits).
-pub fn panel_warning_banner(message: impl Into<SharedString>, theme: &Theme, action: Option<AnyElement>) -> Div {
+pub fn panel_warning_banner(message: impl Into<SharedString>, theme: &Theme, action: Option<AnyElement>, close: Option<AnyElement>) -> Div {
     let mut bar = h_flex()
         .w_full()
         .flex_shrink_0()
@@ -286,6 +286,10 @@ pub fn panel_warning_banner(message: impl Into<SharedString>, theme: &Theme, act
         bar = bar.child(div().flex_shrink_0().child(act));
     }
 
+    if let Some(btn) = close {
+        bar = bar.child(div().flex_shrink_0().child(btn));
+    }
+
     bar
 }
 
@@ -300,5 +304,15 @@ pub fn panel_banner_settings_button(
         .ghost()
         .with_size(Size::XSmall)
         .tooltip(tooltip.into())
+        .on_click(on_click)
+}
+
+/// Creates a standardized compact close (`×`) button for dismissible panel banners.
+pub fn panel_banner_close_button(id: impl Into<ElementId>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Button {
+    Button::new(id)
+        .icon(IconName::Close)
+        .ghost()
+        .with_size(Size::XSmall)
+        .tooltip(rust_i18n::t!("common.close").into_owned())
         .on_click(on_click)
 }

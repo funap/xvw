@@ -5,8 +5,8 @@ pub mod model;
 mod tests;
 
 use self::model::{
-    CachedYaraState, MAX_CACHED_STATES, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed,
-    format_yara_address, step_selection, step_selection_by,
+    CachedYaraState, MAX_CACHED_STATES, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraDismissedBanners, YaraStateCache, build_visible_result_rows,
+    format_elapsed, format_yara_address, step_selection, step_selection_by,
 };
 use crate::app_state::AppState;
 use crate::core::dealloc::discard_in_background;
@@ -131,6 +131,7 @@ pub struct YaraPanel {
     cached_states: YaraStateCache,
     // Diagnostics indexed by canonical path from the latest scan
     diagnostics_by_path: HashMap<PathBuf, Vec<YaraCompileDiagnostic>>,
+    dismissed_banners: YaraDismissedBanners,
     is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     _editor_subscription: Option<Subscription>,
@@ -231,6 +232,7 @@ impl YaraPanel {
             result_rows_dirty: true,
             cached_states: YaraStateCache::new(MAX_CACHED_STATES),
             diagnostics_by_path: HashMap::new(),
+            dismissed_banners: YaraDismissedBanners::default(),
             is_panel_active: false,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _editor_subscription: None,
@@ -281,6 +283,7 @@ impl YaraPanel {
                 expanded_patterns: std::mem::take(&mut self.expanded_patterns),
                 selected_row: self.selected_row.take(),
                 scroll_offset: self.results_scroll_offset(),
+                dismissed_banners: self.dismissed_banners,
             };
             self.cached_states.insert(prev_id, snapshot);
         }
@@ -288,6 +291,7 @@ impl YaraPanel {
         self.editor = editor.clone();
         self.has_scanned = false;
         self.diagnostics_expanded = false;
+        self.dismissed_banners = YaraDismissedBanners::default();
         self.cached_result_rows.clear();
         self.invalidate_result_rows();
         self.rebuild_diagnostics_index();
@@ -300,6 +304,7 @@ impl YaraPanel {
                 self.expanded_rules = cached.expanded_rules;
                 self.expanded_patterns = cached.expanded_patterns;
                 self.selected_row = cached.selected_row;
+                self.dismissed_banners = cached.dismissed_banners;
                 self.set_results_scroll_offset(cached.scroll_offset);
                 self.rebuild_diagnostics_index();
             } else {
@@ -526,6 +531,7 @@ impl YaraPanel {
                     this.set_results_scroll_offset(point(px(0.), px(0.)));
                     this.scan_signature = signature;
                     this.has_scanned = true;
+                    this.dismissed_banners = YaraDismissedBanners::default();
                     if let Some(old) = this.result.replace(result_arc) {
                         discard_in_background(old);
                     }
@@ -1165,10 +1171,11 @@ impl YaraPanel {
         let mut container = v_flex().w_full().flex_1().min_h_0().overflow_hidden();
 
         // Stale banner
-        if is_stale {
+        if is_stale && !self.dismissed_banners.stale {
             container = container.child(
                 h_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .px_2()
                     .py_1()
                     .items_center()
@@ -1179,6 +1186,7 @@ impl YaraPanel {
                     .border_color(theme.warning.opacity(0.4))
                     .child(
                         div()
+                            .flex_1()
                             .text_xs()
                             .text_color(theme.warning)
                             .min_w_0()
@@ -1186,13 +1194,26 @@ impl YaraPanel {
                             .child(t!("panel.yara.stale_results").into_owned()),
                     )
                     .child(
-                        Button::new("yara-rescan-stale")
-                            .label(t!("panel.yara.rescan").into_owned())
-                            .outline()
-                            .with_size(Size::XSmall)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.start_scan(cx);
-                            })),
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("yara-rescan-stale")
+                                    .label(t!("panel.yara.rescan").into_owned())
+                                    .outline()
+                                    .with_size(Size::XSmall)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_scan(cx);
+                                    })),
+                            )
+                            .child(crate::ui::panels::panel_banner_close_button(
+                                "dismiss-yara-stale-banner",
+                                cx.listener(|this, _, _, cx| {
+                                    this.dismissed_banners.stale = true;
+                                    cx.notify();
+                                }),
+                            )),
                     ),
             );
         }
@@ -1212,78 +1233,94 @@ impl YaraPanel {
 
         // Skipped-files diagnostics banner
         let error_count = result.error_count();
-        if result.skipped_file_count > 0 || error_count > 0 {
-            container = container.child(
-                v_flex()
-                    .w_full()
-                    .bg(theme.danger.opacity(0.10))
-                    .border_b_1()
-                    .border_color(theme.danger.opacity(0.35))
-                    .child(
-                        h_flex()
-                            .id("yara-diag-banner")
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.diagnostics_expanded = !this.diagnostics_expanded;
-                                cx.notify();
-                            }))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .min_w_0()
-                                    .child(Icon::new(IconName::TriangleAlert).size_3p5().flex_shrink_0().text_color(theme.danger))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.danger)
-                                            .truncate()
-                                            .child(t!("panel.yara.skipped_files_banner", count = result.skipped_file_count.max(error_count)).into_owned()),
-                                    ),
-                            )
-                            .child(
-                                Icon::new(if self.diagnostics_expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size_3p5()
-                                .text_color(theme.danger),
-                            ),
-                    )
-                    .when(self.diagnostics_expanded, |el| {
-                        let mut list = v_flex()
-                            .id("yara-diag-list")
-                            .w_full()
-                            .max_h(px(120.0))
-                            .overflow_y_scroll()
-                            .px_2()
-                            .pb_1p5()
-                            .gap_1();
-                        for diag in result.diagnostics.iter().filter(|d| d.severity == YaraDiagnosticSeverity::Error) {
-                            let file_name = diag.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            list = list.child(
-                                v_flex()
-                                    .p_1p5()
-                                    .rounded_sm()
-                                    .bg(theme.background)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .child(div().text_xs().font_semibold().text_color(theme.danger).child(file_name))
-                                    .child(div().text_xs().text_color(theme.muted_foreground).child(diag.message.clone())),
-                            );
-                        }
-                        el.child(list)
-                    }),
-            );
+        if (result.skipped_file_count > 0 || error_count > 0) && !self.dismissed_banners.diagnostics {
+            container =
+                container.child(
+                    v_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(theme.danger.opacity(0.10))
+                        .border_b_1()
+                        .border_color(theme.danger.opacity(0.35))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .flex_shrink_0()
+                                .px_2()
+                                .py_1()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .id("yara-diag-banner")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.diagnostics_expanded = !this.diagnostics_expanded;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .min_w_0()
+                                                .child(Icon::new(IconName::TriangleAlert).size_3p5().flex_shrink_0().text_color(theme.danger))
+                                                .child(div().text_xs().text_color(theme.danger).truncate().child(
+                                                    t!("panel.yara.skipped_files_banner", count = result.skipped_file_count.max(error_count)).into_owned(),
+                                                )),
+                                        )
+                                        .child(
+                                            Icon::new(if self.diagnostics_expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .size_3p5()
+                                            .flex_shrink_0()
+                                            .text_color(theme.danger),
+                                        ),
+                                )
+                                .child(div().flex_shrink_0().child(crate::ui::panels::panel_banner_close_button(
+                                    "dismiss-yara-diag-banner",
+                                    cx.listener(|this, _, _, cx| {
+                                        this.dismissed_banners.diagnostics = true;
+                                        this.diagnostics_expanded = false;
+                                        cx.notify();
+                                    }),
+                                ))),
+                        )
+                        .when(self.diagnostics_expanded, |el| {
+                            let mut list = v_flex()
+                                .id("yara-diag-list")
+                                .w_full()
+                                .max_h(px(120.0))
+                                .overflow_y_scroll()
+                                .px_2()
+                                .pb_1p5()
+                                .gap_1();
+                            for diag in result.diagnostics.iter().filter(|d| d.severity == YaraDiagnosticSeverity::Error) {
+                                let file_name = diag.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                list = list.child(
+                                    v_flex()
+                                        .p_1p5()
+                                        .rounded_sm()
+                                        .bg(theme.background)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(div().text_xs().font_semibold().text_color(theme.danger).child(file_name))
+                                        .child(div().text_xs().text_color(theme.muted_foreground).child(diag.message.clone())),
+                                );
+                            }
+                            el.child(list)
+                        }),
+                );
         }
 
-        if result.timed_out {
+        if result.timed_out && !self.dismissed_banners.timed_out {
             let settings_btn = crate::ui::panels::panel_banner_settings_button(
                 "yara-timeout-settings",
                 t!("panel.yara.open_timeout_settings_tooltip").into_owned(),
@@ -1294,14 +1331,23 @@ impl YaraPanel {
                 }),
             )
             .into_any_element();
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-yara-timeout-banner",
+                cx.listener(|this, _, _, cx| {
+                    this.dismissed_banners.timed_out = true;
+                    cx.notify();
+                }),
+            )
+            .into_any_element();
             container = container.child(crate::ui::panels::panel_warning_banner(
                 t!("panel.yara.timed_out").into_owned(),
                 &theme,
                 Some(settings_btn),
+                Some(close_btn),
             ));
         }
 
-        if result.has_truncated_patterns() {
+        if result.has_truncated_patterns() && !self.dismissed_banners.truncated {
             let settings_btn = crate::ui::panels::panel_banner_settings_button(
                 "yara-truncation-settings",
                 t!("panel.common.open_limit_settings_tooltip").into_owned(),
@@ -1312,10 +1358,19 @@ impl YaraPanel {
                 }),
             )
             .into_any_element();
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-yara-truncation-banner",
+                cx.listener(|this, _, _, cx| {
+                    this.dismissed_banners.truncated = true;
+                    cx.notify();
+                }),
+            )
+            .into_any_element();
             container = container.child(crate::ui::panels::panel_warning_banner(
                 t!("panel.yara.truncated_notice").into_owned(),
                 &theme,
                 Some(settings_btn),
+                Some(close_btn),
             ));
         }
 
