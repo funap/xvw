@@ -20,6 +20,13 @@ impl VisualMapPanel {
             self.decrement_header_offset(cx);
         }
 
+        let max = self.max_header_offset();
+        let can_repeat = if is_increment { self.header_offset < max } else { self.header_offset > 0 };
+        if !can_repeat {
+            self._offset_repeat_task = None;
+            return;
+        }
+
         self._offset_repeat_task = Some(super::repeat::spawn_repeat_action(cx, move |this, cx| {
             let max = this.max_header_offset();
             if is_increment {
@@ -47,6 +54,12 @@ impl VisualMapPanel {
             self.increment_width(cx);
         } else {
             self.decrement_width(cx);
+        }
+
+        let can_repeat = if is_increment { self.cols < 4096 } else { self.cols > self.min_cols() };
+        if !can_repeat {
+            self._width_repeat_task = None;
+            return;
         }
 
         self._width_repeat_task = Some(super::repeat::spawn_repeat_action(cx, move |this, cx| {
@@ -247,11 +260,14 @@ impl VisualMapPanel {
         }
 
         h_flex()
+            .w_full()
+            .min_w_0()
             .justify_between()
             .items_center()
             .gap_2()
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_1p5()
                     .child(Icon::new(IconName::SlidersHorizontal).size(px(13.0)).text_color(muted_color))
@@ -265,11 +281,15 @@ impl VisualMapPanel {
             )
             .child(
                 h_flex()
+                    .min_w_0()
                     .items_center()
                     .gap_1()
                     .child(dec_btn)
                     .child(
                         div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .truncate()
                             .px_2()
                             .py_0p5()
                             .rounded_sm()
@@ -559,7 +579,7 @@ impl VisualMapPanel {
         }
 
         if let Some(leg) = legend {
-            sidebar = sidebar.child(div().w_full().mt_1().border_t_1().border_color(theme.border).child(leg));
+            sidebar = sidebar.child(div().w_full().mt_1().child(leg));
         }
 
         sidebar.into_any_element()

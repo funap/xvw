@@ -255,32 +255,36 @@ impl TableDelegate for StructTreeTableDelegate {
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let field_id = parsed_field.id.clone();
         let field_addr = self.display_address(parsed_field.offset);
+        let field_offset = parsed_field.offset;
+        let field_size = parsed_field.size;
         let field_value = value_text(parsed_field, self.value_radix, hex_case);
         let value_radix = self.value_radix;
         let offset_hex = hex_case.format_prefixed_pad(field_addr, 8);
         let context_focus = self.focus_handle.clone();
+        let format_focus = context_focus.clone();
 
         let value_format_submenu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
-            menu.menu_with_check(
-                display_radix_label(DisplayRadix::Hexadecimal),
-                value_radix == DisplayRadix::Hexadecimal,
-                Box::new(crate::actions::SetRadixHex),
-            )
-            .menu_with_check(
-                t!("labels.radix.dec").into_owned(),
-                value_radix == DisplayRadix::Decimal,
-                Box::new(crate::actions::SetRadixDec),
-            )
-            .menu_with_check(
-                display_radix_label(DisplayRadix::Octal),
-                value_radix == DisplayRadix::Octal,
-                Box::new(crate::actions::SetRadixOct),
-            )
-            .menu_with_check(
-                display_radix_label(DisplayRadix::Binary),
-                value_radix == DisplayRadix::Binary,
-                Box::new(crate::actions::SetRadixBin),
-            )
+            menu.action_context(format_focus.clone())
+                .menu_with_check(
+                    display_radix_label(DisplayRadix::Hexadecimal),
+                    value_radix == DisplayRadix::Hexadecimal,
+                    Box::new(crate::actions::SetRadixHex),
+                )
+                .menu_with_check(
+                    t!("labels.radix.dec").into_owned(),
+                    value_radix == DisplayRadix::Decimal,
+                    Box::new(crate::actions::SetRadixDec),
+                )
+                .menu_with_check(
+                    display_radix_label(DisplayRadix::Octal),
+                    value_radix == DisplayRadix::Octal,
+                    Box::new(crate::actions::SetRadixOct),
+                )
+                .menu_with_check(
+                    display_radix_label(DisplayRadix::Binary),
+                    value_radix == DisplayRadix::Binary,
+                    Box::new(crate::actions::SetRadixBin),
+                )
         });
 
         let can_expand_all = self.flattened_fields.iter().any(|f| f.has_children && f.is_collapsed);
@@ -292,9 +296,9 @@ impl TableDelegate for StructTreeTableDelegate {
             .menu_with_icon(
                 t!("panel.struct_tree.menu_goto_offset", offset = &offset_hex).into_owned(),
                 IconName::ChevronRight,
-                Box::new(crate::actions::NavigateToOffset {
-                    target: offset_hex.clone(),
-                    target_file: None,
+                Box::new(super::GoToFieldOffset {
+                    offset: field_offset,
+                    size: field_size,
                 }),
             )
             .separator()

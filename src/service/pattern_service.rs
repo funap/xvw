@@ -293,6 +293,7 @@ impl PatternService {
     }
 
     /// Single-shot background search for the next occurrence of `rule` from `from_offset`.
+    #[allow(clippy::too_many_arguments)]
     pub fn find_next_match(
         &self,
         buffer: Buffer,
@@ -300,13 +301,19 @@ impl PatternService {
         rule: PatternRule,
         default_encoding: Encoding,
         from_offset: usize,
+        cancel: Arc<AtomicBool>,
         cx: &App,
     ) -> Task<PatternJumpResult> {
-        cx.background_executor()
-            .spawn(async move { find_next_rule_match(buffer.data(), &rule, default_encoding, from_offset, &segments) })
+        cx.background_executor().spawn(async move {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            find_next_rule_match(buffer.data(), &rule, default_encoding, from_offset, &segments)
+        })
     }
 
     /// Single-shot background search for the previous occurrence of `rule` strictly before `before_offset`.
+    #[allow(clippy::too_many_arguments)]
     pub fn find_prev_match(
         &self,
         buffer: Buffer,
@@ -314,10 +321,15 @@ impl PatternService {
         rule: PatternRule,
         default_encoding: Encoding,
         before_offset: usize,
+        cancel: Arc<AtomicBool>,
         cx: &App,
     ) -> Task<PatternJumpResult> {
-        cx.background_executor()
-            .spawn(async move { find_prev_rule_match(buffer.data(), &rule, default_encoding, before_offset, &segments) })
+        cx.background_executor().spawn(async move {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            find_prev_rule_match(buffer.data(), &rule, default_encoding, before_offset, &segments)
+        })
     }
 }
 

@@ -230,3 +230,80 @@ fn test_yara_stale_banner_retriggers_on_signature_change() {
     assert_ne!(dismissed.stale_signature.as_ref(), Some(&scope_sig));
     assert_ne!(dismissed.stale_signature.as_ref(), Some(&base_sig));
 }
+
+#[test]
+fn test_stale_banner_hidden_while_scanning() {
+    use super::model::should_show_stale_banner;
+
+    let scan_sig = ScanSignature {
+        content_state: 1,
+        byte_len: 100,
+        scope: YaraScanScope::FullDocument,
+    };
+    let current_sig = ScanSignature {
+        content_state: 2,
+        byte_len: 120,
+        scope: YaraScanScope::FullDocument,
+    };
+
+    assert!(should_show_stale_banner(true, false, Some(&scan_sig), Some(&current_sig), None));
+    assert!(!should_show_stale_banner(true, true, Some(&scan_sig), Some(&current_sig), None));
+}
+
+#[test]
+fn test_unscanned_tab_is_not_cached_in_yara_state_cache() {
+    use super::model::should_cache_yara_state;
+
+    assert!(!should_cache_yara_state(false, false));
+    assert!(should_cache_yara_state(true, false));
+    assert!(should_cache_yara_state(false, true));
+}
+
+#[test]
+fn test_rule_tree_view_cache_reuses_snapshot_until_key_changes() {
+    use super::model::{RuleTreeCacheKey, RuleTreeViewCache};
+    use crate::core::yara::{FolderToggleState, YaraRuleNode, YaraRuleSelectionState};
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    let folder_path = PathBuf::from("/rules");
+    let file_path = PathBuf::from("/rules/test.yar");
+    let tree = vec![YaraRuleNode::Folder {
+        name: "rules".to_string(),
+        path: folder_path.clone(),
+        is_root: true,
+        is_missing: false,
+        children: vec![YaraRuleNode::File {
+            name: "test.yar".to_string(),
+            path: file_path.clone(),
+            is_root: false,
+            is_missing: false,
+        }],
+    }];
+    let selection = YaraRuleSelectionState::default();
+    let expanded: HashSet<PathBuf> = [folder_path.clone()].into_iter().collect();
+    let key1 = RuleTreeCacheKey {
+        registry_revision: 1,
+        expanded_version: 1,
+        filter_query: String::new(),
+    };
+
+    let mut cache = RuleTreeViewCache::default();
+    cache.ensure_fresh(key1.clone(), &tree, &selection, &expanded);
+    assert_eq!(cache.recompute_count, 1);
+    assert_eq!(cache.total_files, 1);
+    assert_eq!(cache.enabled_files_count, 1);
+    assert_eq!(cache.visible_rows.len(), 2);
+    assert_eq!(cache.folder_states.get(&folder_path), Some(&FolderToggleState::AllEnabled { total: 1 }));
+
+    cache.ensure_fresh(key1, &tree, &selection, &expanded);
+    assert_eq!(cache.recompute_count, 1);
+
+    let key2 = RuleTreeCacheKey {
+        registry_revision: 2,
+        expanded_version: 1,
+        filter_query: String::new(),
+    };
+    cache.ensure_fresh(key2, &tree, &selection, &expanded);
+    assert_eq!(cache.recompute_count, 2);
+}

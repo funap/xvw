@@ -10,7 +10,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, div, px,
+};
 
 /// Appends dock placement, reorder, visibility, and reset actions for `panel` to a popup menu.
 pub fn build_panel_dock_context_menu(menu: PopupMenu, panel: PanelId, cx: &App) -> PopupMenu {
@@ -145,6 +148,8 @@ pub fn panel_action_rail(panel: PanelId, theme: &Theme, actions: impl IntoIterat
         .id(("panel-action-rail", panel as u32))
         .flex_shrink_0()
         .h_full()
+        .min_h_0()
+        .overflow_y_scroll()
         .px_1()
         .py_1()
         .gap_1()

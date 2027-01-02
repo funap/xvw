@@ -31,6 +31,7 @@ pub(super) struct CachedChecksumState {
     pub(super) results: Option<ChecksumResults>,
     pub(super) computed_signature: Option<CalculationSignature>,
     pub(super) last_observed_signature: Option<CalculationSignature>,
+    pub(super) suppressed_signature: Option<CalculationSignature>,
     pub(super) selected_algorithm: Option<ChecksumAlgorithm>,
 }
 
@@ -67,29 +68,39 @@ pub(crate) fn resolve_target_range(range_mode: CalculationRange, selected_range:
     }
 }
 
-/// Splits a hex string into fixed-size chunks for responsive multi-line wrapping without ellipsis truncation.
+/// Splits a string into fixed-character chunks for responsive multi-line wrapping without ellipsis truncation.
 pub(crate) fn split_hex_chunks(hex: &str, chunk_size: usize) -> Vec<&str> {
     if hex.is_empty() || chunk_size == 0 {
         return Vec::new();
     }
-    let mut chunks = Vec::with_capacity(hex.len().div_ceil(chunk_size));
+    let mut chunks = Vec::new();
     let mut start = 0;
-    while start < hex.len() {
-        let end = (start + chunk_size).min(hex.len());
-        chunks.push(&hex[start..end]);
-        start = end;
+    let mut count = 0;
+    for (idx, _) in hex.char_indices() {
+        if count == chunk_size {
+            chunks.push(&hex[start..idx]);
+            start = idx;
+            count = 0;
+        }
+        count += 1;
+    }
+    if start < hex.len() {
+        chunks.push(&hex[start..]);
     }
     chunks
 }
 
-/// Truncates a long checksum value for compact context menu labels while preserving start and end digits.
+/// Truncates a long checksum value for compact context menu labels while preserving start and end characters.
 pub(crate) fn truncate_menu_preview(value: &str, max_len: usize) -> String {
-    if value.len() <= max_len || max_len < 8 {
+    let char_count = value.chars().count();
+    if char_count <= max_len || max_len < 8 {
         return value.to_string();
     }
-    let head = (max_len - 3) / 2;
-    let tail = max_len - 3 - head;
-    format!("{}...{}", &value[..head], &value[value.len() - tail..])
+    let head_chars = (max_len - 3) / 2;
+    let tail_chars = max_len - 3 - head_chars;
+    let head_end = value.char_indices().nth(head_chars).map(|(i, _)| i).unwrap_or(value.len());
+    let tail_start = value.char_indices().nth(char_count.saturating_sub(tail_chars)).map(|(i, _)| i).unwrap_or(0);
+    format!("{}...{}", &value[..head_end], &value[tail_start..])
 }
 
 pub(super) fn selected_range_for_checksum(editor: &Editor) -> Option<Range<usize>> {
@@ -105,4 +116,62 @@ pub(super) fn step_algorithm_selection(current: Option<ChecksumAlgorithm>, movin
         None => 0,
     };
     algos.get(next_idx).copied()
+}
+
+pub(super) const MAX_CACHED_CHECKSUM_STATES: usize = 32;
+
+pub(super) fn should_auto_start_calculation(
+    auto_calculate: bool,
+    current_sig: Option<&CalculationSignature>,
+    computed_sig: Option<&CalculationSignature>,
+    calculating_sig: Option<&CalculationSignature>,
+    suppressed_sig: Option<&CalculationSignature>,
+) -> bool {
+    if !auto_calculate {
+        return false;
+    }
+    let Some(sig) = current_sig else {
+        return false;
+    };
+    if suppressed_sig == Some(sig) {
+        return false;
+    }
+    computed_sig != Some(sig) && calculating_sig != Some(sig) && !sig.byte_range.is_empty() && sig.byte_range.len() <= AUTO_CALC_MAX_BYTES
+}
+
+pub(super) struct ChecksumStateCache {
+    max_entries: usize,
+    entries: Vec<(EntityId, CachedChecksumState)>,
+}
+
+impl ChecksumStateCache {
+    pub(super) fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            entries: Vec::new(),
+        }
+    }
+
+    pub(super) fn insert(&mut self, editor_id: EntityId, state: CachedChecksumState) {
+        if self.max_entries == 0 {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(id, _)| *id == editor_id) {
+            self.entries.remove(pos);
+        }
+        self.entries.push((editor_id, state));
+        while self.entries.len() > self.max_entries {
+            self.entries.remove(0);
+        }
+    }
+
+    pub(super) fn take(&mut self, editor_id: EntityId) -> Option<CachedChecksumState> {
+        let pos = self.entries.iter().position(|(id, _)| *id == editor_id)?;
+        Some(self.entries.remove(pos).1)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
 }

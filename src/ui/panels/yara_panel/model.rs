@@ -174,3 +174,87 @@ pub(super) fn step_selection_by(current: Option<usize>, len: usize, delta: isize
 pub(super) fn step_selection(current: Option<usize>, len: usize, down: bool) -> Option<usize> {
     step_selection_by(current, len, if down { 1 } else { -1 })
 }
+
+pub(super) fn should_show_stale_banner(
+    has_scanned: bool,
+    is_scanning: bool,
+    scan_sig: Option<&ScanSignature>,
+    current_sig: Option<&ScanSignature>,
+    dismissed_sig: Option<&ScanSignature>,
+) -> bool {
+    if is_scanning {
+        return false;
+    }
+    let is_stale = has_scanned
+        && match (scan_sig, current_sig) {
+            (Some(prev), Some(curr)) => prev != curr,
+            _ => false,
+        };
+    is_stale && dismissed_sig != current_sig
+}
+
+pub(super) fn should_cache_yara_state(has_scanned: bool, has_result: bool) -> bool {
+    has_scanned || has_result
+}
+
+pub(super) fn sync_stale_dismissal(dismissed: &mut YaraDismissedBanners, is_stale: bool) {
+    if !is_stale {
+        dismissed.stale_signature = None;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RuleTreeCacheKey {
+    pub registry_revision: u64,
+    pub expanded_version: u64,
+    pub filter_query: String,
+}
+
+#[derive(Default)]
+pub(super) struct RuleTreeViewCache {
+    key: Option<RuleTreeCacheKey>,
+    pub total_files: usize,
+    pub enabled_files_count: usize,
+    pub visible_rows: Vec<crate::core::yara::tree::FlattenedRuleRow>,
+    pub folder_states: std::collections::HashMap<std::path::PathBuf, crate::core::yara::FolderToggleState>,
+    #[cfg(test)]
+    pub recompute_count: usize,
+}
+
+impl RuleTreeViewCache {
+    pub(super) fn ensure_fresh(
+        &mut self,
+        key: RuleTreeCacheKey,
+        rule_tree: &[crate::core::yara::YaraRuleNode],
+        selection: &crate::core::yara::YaraRuleSelectionState,
+        expanded_folders: &HashSet<std::path::PathBuf>,
+    ) {
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        let all_files = crate::core::yara::collect_all_files(rule_tree);
+        self.total_files = all_files.len();
+        self.enabled_files_count = all_files.iter().filter(|p| selection.is_file_enabled(p)).count();
+        let rows = crate::core::yara::flatten_visible_rule_nodes(rule_tree, expanded_folders, &key.filter_query);
+        let mut folder_states = std::collections::HashMap::new();
+        let mut stack: Vec<&crate::core::yara::YaraRuleNode> = rule_tree.iter().collect();
+        while let Some(node) = stack.pop() {
+            if let crate::core::yara::YaraRuleNode::Folder { path, children, .. } = node {
+                let state = crate::core::yara::folder_toggle_state(node, selection);
+                folder_states.insert(path.clone(), state);
+                for child in children {
+                    if matches!(child, crate::core::yara::YaraRuleNode::Folder { .. }) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        self.visible_rows = rows;
+        self.folder_states = folder_states;
+        self.key = Some(key);
+        #[cfg(test)]
+        {
+            self.recompute_count += 1;
+        }
+    }
+}

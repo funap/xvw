@@ -44,6 +44,24 @@ fn default_entropy_window() -> usize {
     DEFAULT_ENTROPY_WINDOW
 }
 
+pub(super) fn compute_scrolled_offset(current: usize, total_rows: usize, visible_rows: usize, delta_rows: isize) -> usize {
+    let max_offset = total_rows.saturating_sub(visible_rows.max(1));
+    let next = if delta_rows >= 0 {
+        current.saturating_add(delta_rows.unsigned_abs())
+    } else {
+        current.saturating_sub(delta_rows.unsigned_abs())
+    };
+    next.min(max_offset)
+}
+
+pub(super) fn clamp_header_offset_for_buffer(header_offset: usize, buffer_len: usize) -> usize {
+    if buffer_len == 0 {
+        0
+    } else {
+        header_offset.min(buffer_len.saturating_sub(1))
+    }
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct VisualMapPanelState {
     pub path: std::path::PathBuf,
@@ -153,7 +171,13 @@ impl VisualMapPanel {
             return;
         }
         self.is_panel_active = active;
-        if active && self.needs_editor_sync {
+        if !active {
+            self.is_dragging = false;
+            self.is_dragging_scrollbar = false;
+            self.scrollbar_hovered = false;
+            self._width_repeat_task = None;
+            self._offset_repeat_task = None;
+        } else if self.needs_editor_sync {
             self.needs_editor_sync = false;
             cx.notify();
         }
@@ -167,15 +191,35 @@ impl VisualMapPanel {
     }
 
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
+        let same_editor = match (&self.editor, &editor) {
+            (Some(current), Some(next)) => current.entity_id() == next.entity_id(),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_editor {
+            return;
+        }
+
         self._editor_subscription = None;
+        self.is_dragging = false;
+        self.is_dragging_scrollbar = false;
+        self.scrollbar_hovered = false;
+        self._width_repeat_task = None;
+        self._offset_repeat_task = None;
         self.editor = editor.clone();
         if let Some(ed) = &editor {
             self._editor_subscription = Some(Self::subscribe_editor(ed, cx));
+            let next_len = ed.read(cx).document.read().ok().map(|d| d.buffer().len()).unwrap_or(0);
+            self.header_offset = clamp_header_offset_for_buffer(self.header_offset, next_len);
+        } else {
+            self.header_offset = 0;
         }
         self.hovered_info = None;
         self.scroll_offset = 0;
         self.scroll_remainder = 0.0;
-        self.cached_image.borrow_mut().take();
+        if let Some(old) = self.cached_image.borrow_mut().take() {
+            crate::core::dealloc::discard_in_background(old);
+        }
         if self.is_panel_active {
             self.needs_editor_sync = false;
             cx.notify();
@@ -327,16 +371,12 @@ impl VisualMapPanel {
         } else {
             30
         };
-        let max_offset = total_rows.saturating_sub(visible_rows.max(1)) as i32;
-
         let delta_y_pixels = event.delta.pixel_delta(pixel_size_px).y.as_f32();
         let total_delta = delta_y_pixels + self.scroll_remainder;
         let delta_rows = (total_delta / pixel_size_px.as_f32()) as i32;
         self.scroll_remainder = total_delta - (delta_rows as f32 * pixel_size_px.as_f32());
 
-        let new_scroll_offset = self.scroll_offset as i32 - delta_rows;
-
-        self.scroll_offset = cmp::max(0, cmp::min(new_scroll_offset, max_offset)) as usize;
+        self.scroll_offset = compute_scrolled_offset(self.scroll_offset, total_rows, visible_rows, -(delta_rows as isize));
         cx.notify();
     }
 
@@ -446,10 +486,15 @@ impl VisualMapPanel {
             return;
         }
 
+        if self.is_dragging && !event.dragging() {
+            self.is_dragging = false;
+        }
+
         if self.is_dragging
             && let Some(offset) = self.offset_from_point_clamped(event.position, cx)
             && let Some(editor) = &self.editor
         {
+            cx.emit(VisualMapPanelEvent::NavigateTo { offset });
             editor.update(cx, |editor, cx| {
                 editor.set_cursor_offset(offset);
                 editor.clear_selection();
@@ -697,8 +742,15 @@ impl Render for VisualMapPanel {
             Some(ed) => ed,
             None => {
                 let container = crate::ui::panels::panel_container(is_focused, &theme);
-
-                return container
+                let empty = crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
+                    IconName::Map,
+                    t!("panel.common.no_active_file").into_owned(),
+                    Some(t!("panel.visual_map.no_active_file_desc").into_owned()),
+                    None,
+                    &theme,
+                );
+                let root = container
                     .id("visual-map-panel")
                     .key_context(CONTEXT)
                     .track_focus(&self.focus_handle)
@@ -708,23 +760,32 @@ impl Render for VisualMapPanel {
                         cx.listener(|this, _, window, cx| {
                             this.focus_handle.focus(window, cx);
                         }),
-                    )
-                    .children(header)
-                    .child(crate::ui::panels::panel_empty_state_for(
-                        self.orientation,
-                        IconName::Map,
-                        t!("panel.common.no_active_file").into_owned(),
-                        Some(t!("panel.visual_map.no_active_file_desc").into_owned()),
-                        None,
+                    );
+
+                return if is_horizontal {
+                    root.child(crate::ui::panels::panel_with_action_rail(
+                        crate::core::panel_layout::PanelId::Map,
                         &theme,
-                    ));
+                        empty,
+                        std::iter::empty(),
+                    ))
+                } else {
+                    root.children(header).child(empty)
+                };
             }
         };
 
         if buffer_len == 0 {
             let container = crate::ui::panels::panel_container(is_focused, &theme);
-
-            return container
+            let empty = crate::ui::panels::panel_empty_state_for(
+                self.orientation,
+                IconName::Map,
+                t!("panel.common.empty_file").into_owned(),
+                Some(t!("panel.common.empty_file_desc").into_owned()),
+                None,
+                &theme,
+            );
+            let root = container
                 .id("visual-map-panel")
                 .key_context(CONTEXT)
                 .track_focus(&self.focus_handle)
@@ -734,16 +795,18 @@ impl Render for VisualMapPanel {
                     cx.listener(|this, _, window, cx| {
                         this.focus_handle.focus(window, cx);
                     }),
-                )
-                .children(header)
-                .child(crate::ui::panels::panel_empty_state_for(
-                    self.orientation,
-                    IconName::Map,
-                    t!("panel.common.empty_file").into_owned(),
-                    Some(t!("panel.common.empty_file_desc").into_owned()),
-                    None,
+                );
+
+            return if is_horizontal {
+                root.child(crate::ui::panels::panel_with_action_rail(
+                    crate::core::panel_layout::PanelId::Map,
                     &theme,
-                ));
+                    empty,
+                    std::iter::empty(),
+                ))
+            } else {
+                root.children(header).child(empty)
+            };
         }
 
         let active_len = self.active_buffer_len(cx);
@@ -805,6 +868,7 @@ impl Render for VisualMapPanel {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .child(VisualMapElement {
                 panel: cx.entity().downgrade(),
                 document: editor.read(cx).document.clone(),

@@ -200,3 +200,20 @@ pub(super) fn compression_cell_colors(theme: &Theme) -> CompressionCellColors {
         preview_color: theme.foreground,
     }
 }
+
+pub(super) fn replace_delegate_rows(
+    results_changed: bool,
+    target: &mut Arc<[CompressionResultRow]>,
+    next: Arc<[CompressionResultRow]>,
+) -> Option<Arc<[CompressionResultRow]>> {
+    let old = std::mem::replace(target, next);
+    if results_changed && !old.is_empty() { Some(old) } else { None }
+}
+
+pub(super) fn should_apply_table_sort(delegate_results_id: u64, panel_results_id: u64) -> bool {
+    delegate_results_id == panel_results_id
+}
+
+pub(super) fn is_decompress_menu_disabled(is_scanning: bool, is_decompressing: bool) -> bool {
+    is_scanning || is_decompressing
+}

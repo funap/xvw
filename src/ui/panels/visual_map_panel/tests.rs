@@ -52,3 +52,37 @@ fn test_entropy_badge_text_color_meets_wcag_aa_on_light_and_dark_themes() {
         }
     }
 }
+
+#[test]
+fn test_physical_dimensions_bounded_by_max_visible_cols() {
+    let (w, h) = super::element::compute_physical_dimensions(4096, 40, 100, 16, 16);
+    assert_eq!((w, h), (40 * 16, 100 * 16));
+}
+
+#[test]
+fn test_cache_key_differs_on_data_category_palette_change() {
+    use super::cache::VisualMapCacheKey;
+    use crate::core::visual_map::VisualMapColorMode as ColorMode;
+
+    let k1 = VisualMapCacheKey::new(64, 2, 0, ColorMode::DataCategory, 256, 1024, 1, 200.0, 400.0, 2.0, false, 0, Some(111));
+    let k2 = VisualMapCacheKey::new(64, 2, 0, ColorMode::DataCategory, 256, 1024, 1, 200.0, 400.0, 2.0, false, 0, Some(222));
+    assert_ne!(k1, k2);
+}
+
+#[test]
+fn test_scroll_offset_does_not_overflow_past_i32_max() {
+    let total_rows = 3_000_000_000usize;
+    let next = super::compute_scrolled_offset(100, total_rows, 50, 10);
+    assert_eq!(next, 110);
+    let prev = super::compute_scrolled_offset(100, total_rows, 50, -25);
+    assert_eq!(prev, 75);
+    let clamped = super::compute_scrolled_offset(total_rows, total_rows, 50, 100);
+    assert_eq!(clamped, total_rows - 50);
+}
+
+#[test]
+fn test_clamp_header_offset_for_smaller_buffer() {
+    assert_eq!(super::clamp_header_offset_for_buffer(100, 32), 31);
+    assert_eq!(super::clamp_header_offset_for_buffer(100, 0), 0);
+    assert_eq!(super::clamp_header_offset_for_buffer(8, 32), 8);
+}

@@ -1,8 +1,14 @@
 use crate::core::radix::{DisplayRadix, HexCase};
+use crate::core::structure::protobuf::schema::ProtoSchema;
+use crate::core::structure::protobuf::wire::ProtobufDecodeType;
 use crate::core::structure::{FieldValue, ParseResult, ParsedField};
-use gpui_kit::{Pixels, px};
+use gpui_kit::{EntityId, Pixels, px};
 use rust_i18n::t;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(super) const DEFAULT_PROTO_OFFSET_INPUT: &str = "";
 
 pub(super) const TREE_INDICATOR_WIDTH: f32 = 12.0;
 pub(super) const TREE_INDENT_WIDTH: f32 = 14.0;
@@ -315,4 +321,112 @@ pub(super) fn parse_protobuf_range_inputs(
     };
 
     Ok((start_offset, length))
+}
+
+fn sanitize_file_name_component(raw: &str) -> String {
+    let mut name: String = raw
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() || name == "." || name == ".." {
+        name = "structure".to_string();
+    }
+    name
+}
+
+pub(super) fn default_yaml_export_file_name(target_file_name: Option<&str>, definition_id: &str) -> String {
+    let sanitized_id = sanitize_file_name_component(definition_id);
+    if let Some(name) = target_file_name
+        && !name.is_empty()
+        && name != "Untitled"
+        && name != "untitled"
+    {
+        format!("{name}.{sanitized_id}.yaml")
+    } else {
+        default_yaml_file_name(&sanitized_id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ParseSyncKey {
+    pub parse_result_key: Option<(String, usize, usize, usize, usize, bool, usize)>,
+    pub structure_generation: usize,
+    pub is_parsing: bool,
+    pub is_finalizing: bool,
+    pub progress_offset: usize,
+    pub selection_len: Option<usize>,
+}
+
+impl ParseSyncKey {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_state(
+        parse_result_key: Option<(String, usize, usize, usize, usize, bool, usize)>,
+        structure_generation: usize,
+        is_parsing: bool,
+        is_finalizing: bool,
+        progress_offset: usize,
+        selection_len: Option<usize>,
+    ) -> Self {
+        Self {
+            parse_result_key,
+            structure_generation,
+            is_parsing,
+            is_finalizing,
+            progress_offset,
+            selection_len,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ParseNoticeKey {
+    editor_id: Option<EntityId>,
+    mode: StructureMode,
+    generation: usize,
+    error_count: usize,
+}
+
+pub(super) fn build_parse_notice_key(
+    editor_id: Option<EntityId>,
+    mode: StructureMode,
+    generation: usize,
+    _formatted_details: &str,
+    error_count: usize,
+) -> ParseNoticeKey {
+    ParseNoticeKey {
+        editor_id,
+        mode,
+        generation,
+        error_count,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ProtoDraftFields {
+    pub schema: Option<Arc<ProtoSchema>>,
+    pub schema_path: Option<PathBuf>,
+    pub root_message: Option<String>,
+    pub type_overrides: BTreeMap<Vec<u32>, ProtobufDecodeType>,
+    pub input_error: Option<String>,
+    pub pending_auto_expand_field_path: Option<Vec<u32>>,
+    pub pending_offset_text: Option<String>,
+    pub pending_length_text: Option<String>,
+}
+
+pub(super) fn handle_editor_without_proto_config(had_editor_proto_config: &mut bool, fields: &mut ProtoDraftFields) {
+    *had_editor_proto_config = false;
+    fields.schema = None;
+    fields.schema_path = None;
+    fields.root_message = None;
+    fields.type_overrides.clear();
+    fields.input_error = None;
+    fields.pending_auto_expand_field_path = None;
+    fields.pending_offset_text = Some(String::new());
+    fields.pending_length_text = Some(String::new());
 }

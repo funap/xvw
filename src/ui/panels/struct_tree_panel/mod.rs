@@ -75,12 +75,20 @@ pub struct SelectProtobufRootMessage {
     pub message_name: String,
 }
 
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = struct_tree_panel, no_json)]
+pub struct GoToFieldOffset {
+    pub offset: usize,
+    pub size: usize,
+}
+
 const CONTEXT: &str = "StructTreePanel";
 
-pub use model::{FlattenedField, StructColumn, StructTreePanelEvent, StructureMode};
 use model::{
-    StructureExportStatus, decode_field_number_path, default_yaml_file_name, parse_protobuf_range_inputs, path_from_string_file_name, resolve_field_at_path,
+    DEFAULT_PROTO_OFFSET_INPUT, ParseNoticeKey, ParseSyncKey, ProtoDraftFields, StructureExportStatus, build_parse_notice_key, decode_field_number_path,
+    default_yaml_export_file_name, handle_editor_without_proto_config, parse_protobuf_range_inputs, path_from_string_file_name, resolve_field_at_path,
 };
+pub use model::{FlattenedField, StructColumn, StructTreePanelEvent, StructureMode};
 pub use table::StructTreeTableDelegate;
 
 pub fn init(cx: &mut App) {
@@ -143,12 +151,12 @@ pub struct StructTreePanel {
     proto_type_overrides: BTreeMap<Vec<u32>, ProtobufDecodeType>,
     pending_auto_expand_field_path: Option<Vec<u32>>,
     had_editor_proto_config: bool,
-    last_parse_id: Option<(String, usize, usize, usize, usize, bool, usize)>,
+    last_parse_id: Option<ParseSyncKey>,
     last_selection_cursor: Option<usize>,
     last_selection_scan_len: usize,
     export_status: StructureExportStatus,
     export_request_id: u64,
-    dismissed_parse_notice_key: Option<(Option<EntityId>, StructureMode, usize, String)>,
+    dismissed_parse_notice_key: Option<ParseNoticeKey>,
     is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     needs_editor_sync: bool,
@@ -237,9 +245,11 @@ impl StructTreePanel {
         });
 
         let proto_offset_input = cx.new(|cx| InputState::new(window, cx).placeholder("0x0"));
-        proto_offset_input.update(cx, |input, cx| {
-            input.set_value("0x0".to_string(), window, cx);
-        });
+        if !DEFAULT_PROTO_OFFSET_INPUT.is_empty() {
+            proto_offset_input.update(cx, |input, cx| {
+                input.set_value(DEFAULT_PROTO_OFFSET_INPUT.to_string(), window, cx);
+            });
+        }
         let proto_length_input = cx.new(|cx| InputState::new(window, cx).placeholder("EOF"));
 
         let offset_sub = cx.subscribe_in(&proto_offset_input, window, |this, _, event: &input::InputEvent, _window, cx| match event {
@@ -351,7 +361,30 @@ impl StructTreePanel {
             if let Some(editor) = self.editor.clone() {
                 self.sync_fields(&editor, cx);
             }
+            cx.notify();
         }
+    }
+
+    fn clear_proto_panel_state(&mut self) {
+        let mut fields = ProtoDraftFields {
+            schema: self.proto_schema.take(),
+            schema_path: self.proto_schema_path.take(),
+            root_message: self.proto_root_message.take(),
+            type_overrides: std::mem::take(&mut self.proto_type_overrides),
+            input_error: self.proto_input_error.take(),
+            pending_auto_expand_field_path: self.pending_auto_expand_field_path.take(),
+            pending_offset_text: self.pending_proto_offset_text.take(),
+            pending_length_text: self.pending_proto_length_text.take(),
+        };
+        handle_editor_without_proto_config(&mut self.had_editor_proto_config, &mut fields);
+        self.proto_schema = fields.schema;
+        self.proto_schema_path = fields.schema_path;
+        self.proto_root_message = fields.root_message;
+        self.proto_type_overrides = fields.type_overrides;
+        self.proto_input_error = fields.input_error;
+        self.pending_auto_expand_field_path = fields.pending_auto_expand_field_path;
+        self.pending_proto_offset_text = fields.pending_offset_text;
+        self.pending_proto_length_text = fields.pending_length_text;
     }
 
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
@@ -377,9 +410,10 @@ impl StructTreePanel {
                 self.needs_editor_sync = true;
             }
         } else {
-            self.had_editor_proto_config = false;
+            self.clear_proto_panel_state();
             self.needs_editor_sync = false;
             self.last_parse_id = None;
+            self.dismissed_parse_notice_key = None;
             self.set_parse_result(None, cx);
         }
         if self.is_panel_active {
@@ -402,8 +436,9 @@ impl StructTreePanel {
             self.pending_proto_offset_text = Some(hex_case.format_prefixed(addr));
             self.pending_proto_length_text = Some(cfg.length.map(|l| l.to_string()).unwrap_or_default());
         } else {
-            self.had_editor_proto_config = false;
-            if ed.ksy_definition().is_some() {
+            let has_ksy_def = ed.ksy_definition().is_some();
+            self.clear_proto_panel_state();
+            if has_ksy_def {
                 self.mode = StructureMode::Kaitai;
             }
         }
@@ -431,22 +466,28 @@ impl StructTreePanel {
     }
 
     fn sync_fields(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let (current_parse_id, cursor_offset, has_proto_cfg, has_ksy_def) = {
+        let (current_parse_key, cursor_offset, has_proto_cfg, has_ksy_def) = {
             let editor_lock = editor.read(cx);
             let doc_version = editor_lock.document.read().ok().map(|d| d.history().version()).unwrap_or(0);
-            let parse_id = editor_lock.parse_result().map(|r| {
+            let is_parsing = editor_lock.structure.is_parsing();
+            let is_finalizing = editor_lock.structure.is_finalizing();
+            let progress_offset = editor_lock.structure.progress_offset;
+            let generation = editor_lock.structure.generation;
+            let selection_len = editor_lock.selection_range().filter(|r| r.start < r.end).map(|r| r.len());
+            let parse_result_key = editor_lock.parse_result().map(|r| {
                 (
                     r.definition_id.clone(),
                     r.total_parsed_bytes,
                     r.fields.len(),
                     doc_version,
-                    editor_lock.structure.generation,
-                    editor_lock.structure.is_parsing(),
+                    generation,
+                    is_parsing,
                     Arc::as_ptr(&r) as usize,
                 )
             });
+            let key = ParseSyncKey::from_state(parse_result_key, generation, is_parsing, is_finalizing, progress_offset, selection_len);
             (
-                parse_id,
+                key,
                 editor_lock.cursor.offset,
                 editor_lock.protobuf_config().is_some(),
                 editor_lock.ksy_definition().is_some(),
@@ -456,53 +497,59 @@ impl StructTreePanel {
         if has_proto_cfg {
             self.had_editor_proto_config = true;
         } else if self.had_editor_proto_config {
-            self.had_editor_proto_config = false;
-            self.proto_schema = None;
-            self.proto_schema_path = None;
-            self.proto_root_message = None;
-            self.proto_type_overrides.clear();
-            self.proto_input_error = None;
-            self.pending_auto_expand_field_path = None;
+            self.clear_proto_panel_state();
             if has_ksy_def {
                 self.mode = StructureMode::Kaitai;
             }
         }
 
-        if current_parse_id != self.last_parse_id {
-            let parse_res = editor.read(cx).parse_result();
-            let is_protobuf = parse_res.as_ref().is_some_and(|r| r.protobuf_meta.is_some());
-            let can_append = !is_protobuf
-                && match (&self.last_parse_id, &current_parse_id, &self.parse_result) {
-                    (Some(previous), Some(current), Some(existing)) => {
-                        previous.3 == current.3 && previous.4 == current.4 && current.2 >= previous.2 && existing.fields.len() == previous.2
+        if self.last_parse_id.as_ref() != Some(&current_parse_key) {
+            let parse_res_changed = self.last_parse_id.as_ref().map(|k| &k.parse_result_key) != Some(&current_parse_key.parse_result_key);
+            if parse_res_changed {
+                let parse_res = editor.read(cx).parse_result();
+                let is_protobuf = parse_res.as_ref().is_some_and(|r| r.protobuf_meta.is_some());
+                let can_append = !is_protobuf
+                    && match (
+                        self.last_parse_id.as_ref().and_then(|k| k.parse_result_key.as_ref()),
+                        current_parse_key.parse_result_key.as_ref(),
+                        &self.parse_result,
+                    ) {
+                        (Some(previous), Some(current), Some(existing)) => {
+                            previous.3 == current.3 && previous.4 == current.4 && current.2 >= previous.2 && existing.fields.len() == previous.2
+                        }
+                        _ => false,
+                    };
+                if can_append {
+                    let previous_field_count = self
+                        .last_parse_id
+                        .as_ref()
+                        .and_then(|k| k.parse_result_key.as_ref())
+                        .map(|parse_id| parse_id.2)
+                        .unwrap_or(0);
+                    let old = std::mem::replace(&mut self.parse_result, parse_res);
+                    if let Some(old) = old {
+                        Self::release_parse_result_in_background(old, cx);
                     }
-                    _ => false,
-                };
-            if can_append {
-                let previous_field_count = self.last_parse_id.as_ref().map(|parse_id| parse_id.2).unwrap_or(0);
-                let old = std::mem::replace(&mut self.parse_result, parse_res);
-                if let Some(old) = old {
-                    Self::release_parse_result_in_background(old, cx);
+                    if let Some(ref res) = self.parse_result
+                        && current_parse_key.parse_result_key.as_ref().map(|parse_id| parse_id.2).unwrap_or(0) > previous_field_count
+                        && Self::is_result_for_mode(res, self.mode)
+                    {
+                        Self::flatten_fields(
+                            res.fields.iter_from(previous_field_count),
+                            0,
+                            &[],
+                            &self.expanded_paths,
+                            &mut self.flattened_fields,
+                            previous_field_count,
+                        );
+                    }
+                    self.sync_table_state(cx);
+                } else {
+                    self.set_parse_result(parse_res, cx);
                 }
-                if let Some(ref res) = self.parse_result
-                    && current_parse_id.as_ref().map(|parse_id| parse_id.2).unwrap_or(0) > previous_field_count
-                    && Self::is_result_for_mode(res, self.mode)
-                {
-                    Self::flatten_fields(
-                        res.fields.iter_from(previous_field_count),
-                        0,
-                        &[],
-                        &self.expanded_paths,
-                        &mut self.flattened_fields,
-                        previous_field_count,
-                    );
-                }
-                self.sync_table_state(cx);
-                cx.notify();
-            } else {
-                self.set_parse_result(parse_res, cx);
             }
-            self.last_parse_id = current_parse_id;
+            self.last_parse_id = Some(current_parse_key);
+            cx.notify();
         }
 
         self.sync_selected_index_from_cursor(cursor_offset, cx);
@@ -615,9 +662,6 @@ impl StructTreePanel {
         };
         let old_flattened_fields = std::mem::take(&mut self.flattened_fields);
         let old_parse_result = std::mem::replace(&mut self.parse_result, parse_result);
-        if self.parse_result.is_none() {
-            self.dismissed_parse_notice_key = None;
-        }
         self.export_status = StructureExportStatus::default();
         self.export_request_id = self.export_request_id.wrapping_add(1);
 
@@ -737,15 +781,7 @@ impl StructTreePanel {
             .unwrap_or((None, None));
 
         let parent_dir = parent_dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
-        let default_file_name = if let Some(name) = target_file_name
-            && !name.is_empty()
-            && name != "Untitled"
-            && name != "untitled"
-        {
-            format!("{name}.{}.yaml", parse_result.definition_id)
-        } else {
-            default_yaml_file_name(&parse_result.definition_id)
-        };
+        let default_file_name = default_yaml_export_file_name(target_file_name.as_deref(), &parse_result.definition_id);
 
         let prompt = cx.prompt_for_new_path(&parent_dir, Some(&default_file_name));
 
@@ -834,7 +870,10 @@ impl StructTreePanel {
         {
             Self::flatten_fields(res.fields.iter(), 0, &[], &self.expanded_paths, &mut flattened, 0);
         }
-        self.flattened_fields = flattened;
+        let old = std::mem::replace(&mut self.flattened_fields, flattened);
+        if !old.is_empty() {
+            crate::core::dealloc::discard_in_background(old);
+        }
         self.last_selection_cursor = None;
         self.last_selection_scan_len = 0;
     }
@@ -1099,7 +1138,10 @@ impl StructTreePanel {
     }
 
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        self.expanded_paths.clear();
+        let old_expanded = std::mem::take(&mut self.expanded_paths);
+        if !old_expanded.is_empty() {
+            crate::core::dealloc::discard_in_background(old_expanded);
+        }
         self.rebuild_flattened();
         self.selected_index = self.selected_index.map(|idx| idx.min(self.flattened_fields.len().saturating_sub(1)));
         self.sync_table_state(cx);
@@ -1107,22 +1149,40 @@ impl StructTreePanel {
     }
 
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        let selected_path = self.selected_index.and_then(|idx| self.flattened_fields.get(idx)).map(|f| f.path.clone());
         if let Some(res) = self.visible_parse_result().cloned() {
-            fn collect_branches<'a>(fields: impl IntoIterator<Item = &'a ParsedField>, parent_path: Vec<usize>, out: &mut HashSet<Vec<usize>>) {
-                for (idx, field) in fields.into_iter().enumerate() {
-                    let mut path = parent_path.clone();
-                    path.push(idx);
-                    if !field.children.is_empty() {
-                        out.insert(path.clone());
-                        collect_branches(field.children.iter(), path, out);
+            let mut stack: Vec<(Vec<usize>, &ParsedField)> = res.fields.iter().enumerate().map(|(idx, field)| (vec![idx], field)).collect();
+            stack.reverse();
+            while let Some((path, field)) = stack.pop() {
+                if !field.children.is_empty() {
+                    self.expanded_paths.insert(path.clone());
+                    for (child_idx, child) in field.children.iter().enumerate().rev() {
+                        let mut child_path = path.clone();
+                        child_path.push(child_idx);
+                        stack.push((child_path, child));
                     }
                 }
             }
-            collect_branches(res.fields.iter(), Vec::new(), &mut self.expanded_paths);
         }
         self.rebuild_flattened();
+        if let Some(path) = selected_path {
+            self.selected_index = self.flattened_fields.iter().position(|f| f.path == path);
+        }
         self.sync_table_state(cx);
         cx.notify();
+    }
+
+    fn on_action_go_to_field_offset(&mut self, action: &GoToFieldOffset, _window: &mut Window, cx: &mut Context<Self>) {
+        let offset = action.offset;
+        let size = action.size.max(1);
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |ed, cx| {
+                ed.go_to_range(offset..offset.saturating_add(size));
+                cx.notify();
+            });
+        }
+        cx.emit(StructTreePanelEvent::NavigateTo { offset, size });
+        cx.emit(StructTreePanelEvent::FocusEditor);
     }
 
     fn dismiss(&mut self, _: &Dismiss, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1222,8 +1282,11 @@ impl StructTreePanel {
         cx.defer(move |cx| {
             table_state.update(cx, |table, cx| {
                 let delegate = table.delegate_mut();
-                delegate.flattened_fields = flattened_fields;
-                delegate.parse_result = parse_result;
+                let old_fields = std::mem::replace(&mut delegate.flattened_fields, flattened_fields);
+                let old_parse = std::mem::replace(&mut delegate.parse_result, parse_result);
+                if !old_fields.is_empty() || old_parse.is_some() {
+                    crate::core::dealloc::discard_in_background((old_fields, old_parse));
+                }
                 delegate.address_map = address_map;
                 delegate.value_radix = value_radix;
                 delegate.selected_index = selected_index;
@@ -1253,7 +1316,17 @@ impl StructTreePanel {
         cx.notify();
     }
 
-    pub fn apply_loaded_proto_schema(&mut self, path: PathBuf, schema: Arc<ProtoSchema>, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn apply_loaded_proto_schema(&mut self, path: PathBuf, schema: Arc<ProtoSchema>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(offset_text) = self.pending_proto_offset_text.take() {
+            self.proto_offset_input.update(cx, |input, cx| {
+                input.set_value(offset_text, window, cx);
+            });
+        }
+        if let Some(length_text) = self.pending_proto_length_text.take() {
+            self.proto_length_input.update(cx, |input, cx| {
+                input.set_value(length_text, window, cx);
+            });
+        }
         self.proto_schema = Some(schema.clone());
         self.proto_schema_path = Some(path);
         self.proto_root_message = schema.default_root_message().map(str::to_string);
@@ -1308,8 +1381,14 @@ impl StructTreePanel {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let offset_str = self.proto_offset_input.read(cx).value().to_string();
-        let length_str = self.proto_length_input.read(cx).value().to_string();
+        let offset_str = self
+            .pending_proto_offset_text
+            .clone()
+            .unwrap_or_else(|| self.proto_offset_input.read(cx).value().to_string());
+        let length_str = self
+            .pending_proto_length_text
+            .clone()
+            .unwrap_or_else(|| self.proto_length_input.read(cx).value().to_string());
 
         let range_result = {
             let ed = editor.read(cx);
@@ -1749,7 +1828,7 @@ impl Render for StructTreePanel {
                             .into_any_element(),
                     )
                 } else if has_active_editor {
-                    let shortcut = if cfg!(target_os = "macos") { "⌘⇧S" } else { "Ctrl+Shift+S" };
+                    let shortcut = if cfg!(target_os = "macos") { "⌘⇧K" } else { "Ctrl+Shift+K" };
                     Some(
                         Button::new("load-structure-header-btn")
                             .ghost()
@@ -1843,18 +1922,19 @@ impl Render for StructTreePanel {
             && let Some((summary, full_details)) = format_parse_error_banner(&res.errors, &address_map, hex_case)
         {
             let structure_generation = self.editor.as_ref().map(|ed| ed.read(cx).structure.generation).unwrap_or(0);
-            let notice_key = (
+            let notice_key = build_parse_notice_key(
                 self.editor.as_ref().map(Entity::entity_id),
                 self.mode,
                 structure_generation,
-                full_details.clone(),
+                &full_details,
+                res.errors.len(),
             );
-            (self.dismissed_parse_notice_key.as_ref() != Some(&notice_key)).then(|| {
+            (self.dismissed_parse_notice_key != Some(notice_key)).then(|| {
                 let dismiss_key = notice_key;
                 let close_btn = crate::ui::panels::panel_banner_close_button(
                     "dismiss-struct-parse-notice",
                     cx.listener(move |this, _, _, cx| {
-                        this.dismissed_parse_notice_key = Some(dismiss_key.clone());
+                        this.dismissed_parse_notice_key = Some(dismiss_key);
                         cx.notify();
                     }),
                 );
@@ -2260,6 +2340,7 @@ impl Render for StructTreePanel {
             .on_action(cx.listener(Self::on_action_set_protobuf_field_type))
             .on_action(cx.listener(Self::on_action_reset_protobuf_field_type))
             .on_action(cx.listener(Self::on_action_select_protobuf_root_message))
+            .on_action(cx.listener(Self::on_action_go_to_field_offset))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -2526,7 +2607,7 @@ impl Render for StructTreePanel {
                                 .into_any_element(),
                         );
                     } else if has_active_editor {
-                        let shortcut = if cfg!(target_os = "macos") { "⌘⇧S" } else { "Ctrl+Shift+S" };
+                        let shortcut = if cfg!(target_os = "macos") { "⌘⇧K" } else { "Ctrl+Shift+K" };
                         rail_actions.push(
                             Button::new("load-structure-header-btn")
                                 .ghost()

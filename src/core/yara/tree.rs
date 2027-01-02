@@ -28,13 +28,6 @@ impl YaraRuleNode {
         }
     }
 
-    /// Returns the canonical (or configured) path of this node.
-    pub fn path(&self) -> &Path {
-        match self {
-            Self::Folder { path, .. } | Self::File { path, .. } => path,
-        }
-    }
-
     /// Returns whether this node points to a missing path on disk.
     #[cfg(test)]
     pub fn is_missing(&self) -> bool {

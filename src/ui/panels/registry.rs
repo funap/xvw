@@ -102,6 +102,9 @@ impl PanelRegistry {
             self.scratchpad_panel.update(cx, |sp, cx| {
                 sp.focus(window, cx);
             });
+        } else if id == PanelId::Search {
+            let input_handle = self.search_panel.read(cx).input.read(cx).focus_handle(cx);
+            input_handle.focus(window, cx);
         } else {
             let handle = self.focus_handle(id, cx);
             handle.focus(window, cx);
@@ -180,9 +183,11 @@ impl PanelRegistry {
             panel.set_orientation(layout.dock_of(PanelId::Search).orientation(), cx);
         });
         self.strings_panel.update(cx, |panel, cx| {
+            panel.set_panel_active(layout.is_panel_visible(PanelId::Strings), cx);
             panel.set_orientation(layout.dock_of(PanelId::Strings).orientation(), cx);
         });
         self.compression_panel.update(cx, |panel, cx| {
+            panel.set_panel_active(layout.is_panel_visible(PanelId::Compression), cx);
             panel.set_orientation(layout.dock_of(PanelId::Compression).orientation(), cx);
         });
         self.struct_tree.update(cx, |panel, cx| {
@@ -217,14 +222,60 @@ impl PanelRegistry {
             panel.set_orientation(layout.dock_of(PanelId::Scratchpad).orientation(), cx);
         });
     }
+}
+
+/// Panels whose focus-dependent visuals must refresh when workspace focus changes.
+pub(crate) const FOCUS_NOTIFY_PANELS: &[PanelId] = &[
+    PanelId::Files,
+    PanelId::Search,
+    PanelId::Strings,
+    PanelId::Compression,
+    PanelId::Structure,
+    PanelId::Inspector,
+    PanelId::Map,
+    PanelId::Checksum,
+    PanelId::Bookmarks,
+    PanelId::Patterns,
+    PanelId::Yara,
+];
+
+impl PanelRegistry {
+    fn notify_panel(&self, id: PanelId, cx: &mut App) {
+        match id {
+            PanelId::Files => self.file_tree.update(cx, |_, cx| cx.notify()),
+            PanelId::Search => self.search_panel.update(cx, |_, cx| cx.notify()),
+            PanelId::Strings => self.strings_panel.update(cx, |_, cx| cx.notify()),
+            PanelId::Compression => self.compression_panel.update(cx, |_, cx| cx.notify()),
+            PanelId::Structure => self.struct_tree.update(cx, |_, cx| cx.notify()),
+            PanelId::Inspector => self.data_inspector.update(cx, |_, cx| cx.notify()),
+            PanelId::Map => self.visual_map.update(cx, |_, cx| cx.notify()),
+            PanelId::Checksum => self.checksum_panel.update(cx, |_, cx| cx.notify()),
+            PanelId::Bookmarks => self.bookmark_panel.update(cx, |_, cx| cx.notify()),
+            PanelId::Patterns => self.pattern_panel.update(cx, |_, cx| cx.notify()),
+            PanelId::Yara => self.yara_panel.update(cx, |_, cx| cx.notify()),
+            PanelId::Scratchpad => self.scratchpad_panel.update(cx, |_, cx| cx.notify()),
+        }
+    }
 
     pub fn notify_focus_change(&self, cx: &mut App) {
-        self.file_tree.update(cx, |_, cx| cx.notify());
-        self.strings_panel.update(cx, |_, cx| cx.notify());
-        self.compression_panel.update(cx, |_, cx| cx.notify());
-        self.struct_tree.update(cx, |_, cx| cx.notify());
-        self.data_inspector.update(cx, |_, cx| cx.notify());
-        self.visual_map.update(cx, |_, cx| cx.notify());
-        self.checksum_panel.update(cx, |_, cx| cx.notify());
+        for &panel in FOCUS_NOTIFY_PANELS {
+            self.notify_panel(panel, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FOCUS_NOTIFY_PANELS;
+    use crate::core::panel_layout::PanelId;
+
+    #[test]
+    fn focus_notify_panels_covers_all_tool_panels() {
+        for panel in PanelId::ALL {
+            if panel == PanelId::Scratchpad {
+                continue;
+            }
+            assert!(FOCUS_NOTIFY_PANELS.contains(&panel), "missing {panel:?} in FOCUS_NOTIFY_PANELS");
+        }
     }
 }

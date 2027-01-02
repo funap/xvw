@@ -122,9 +122,15 @@ impl DataInspectorPanel {
     }
 
     fn sync_edit_state(&mut self, ed: &Entity<Editor>, cx: &App) {
-        if self.editing_field.is_some() {
+        if let Some(field) = self.editing_field {
             let ed_read = ed.read(cx);
-            if ed_read.cursor.offset != self.editing_offset || ed_read.is_read_only() {
+            if !is_edit_still_valid(
+                self.editing_offset,
+                field.byte_len(),
+                ed_read.cursor.offset,
+                ed_read.total_size(),
+                ed_read.is_read_only(),
+            ) {
                 self.editing_field = None;
                 self.original_selection = None;
                 self.edit_error = None;
@@ -155,6 +161,15 @@ impl DataInspectorPanel {
     }
 
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
+        let same_editor = match (&self.editor, &editor) {
+            (Some(current), Some(next)) => current.entity_id() == next.entity_id(),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_editor {
+            return;
+        }
+
         if self.editing_field.is_some() {
             self.cancel_edit_internal(cx);
         }
@@ -265,14 +280,11 @@ impl DataInspectorPanel {
         let orig_sel = self.original_selection.take();
 
         let changed = ed.update(cx, |editor, cx| {
-            if let Some(orig) = orig_sel {
-                editor.set_selection(orig.anchor(), orig.active());
-            }
-            let success = editor.replace_range_with_cursor(cursor_offset..cursor_offset + byte_len, replacement, cursor_offset);
-            if success {
+            let (changed, should_notify) = apply_inspector_commit(editor, cursor_offset, byte_len, replacement, orig_sel);
+            if should_notify {
                 cx.notify();
             }
-            success
+            changed
         });
 
         if changed {
@@ -327,9 +339,14 @@ impl DataInspectorPanel {
         let is_editing = field.is_some() && self.editing_field == field;
         let can_copy = value != "--" && value != "-" && !value.is_empty();
 
+        let label_width = if self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal {
+            px(86.0)
+        } else {
+            px(100.0)
+        };
         let label_el = div()
             .flex_shrink_0()
-            .w(px(100.0))
+            .w(label_width)
             .text_xs()
             .whitespace_nowrap()
             .text_color(theme.muted_foreground)
@@ -636,50 +653,10 @@ impl Render for DataInspectorPanel {
         let is_input_focused = self.edit_input.read(cx).focus_handle(cx).is_focused(window);
         let is_focused = self.focus_handle.is_focused(window) || is_input_focused;
 
-        let endian_controls = h_flex()
-            .items_center()
-            .gap_1()
-            .child(
-                Button::new("endian_little")
-                    .label("LE")
-                    .ghost()
-                    .selected(!is_big_endian)
-                    .with_size(gpui_kit::component::Size::XSmall)
-                    .tooltip(t!("labels.byte_order.little").into_owned())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.is_big_endian {
-                            if this.editing_field.is_some() {
-                                this.cancel_edit_internal(cx);
-                            }
-                            this.is_big_endian = false;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                Button::new("endian_big")
-                    .label("BE")
-                    .ghost()
-                    .selected(is_big_endian)
-                    .with_size(gpui_kit::component::Size::XSmall)
-                    .tooltip(t!("labels.byte_order.big").into_owned())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.is_big_endian {
-                            if this.editing_field.is_some() {
-                                this.cancel_edit_internal(cx);
-                            }
-                            this.is_big_endian = true;
-                            cx.notify();
-                        }
-                    })),
-            );
-
         let view = cx.entity().clone();
 
         let font_family = cx.global::<Appearance>().font_family.clone();
         let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
-        let read_only_badge =
-            (active_editor.is_some() && is_read_only).then(|| crate::ui::panels::panel_badge(t!("common.read_only").into_owned(), theme).into_any_element());
         let container = crate::ui::panels::panel_container(is_focused, theme);
 
         let body: AnyElement = if active_editor.is_none() {
@@ -705,9 +682,7 @@ impl Render for DataInspectorPanel {
         } else if is_horizontal {
             let col_integers = v_flex()
                 .flex_1()
-                .min_w(px(190.0))
-                .border_r_1()
-                .border_color(theme.border)
+                .min_w(px(260.0))
                 .pr_2()
                 .child(crate::ui::panels::panel_section_header_compact(
                     t!("panel.inspector.section_integers").into_owned(),
@@ -795,9 +770,7 @@ impl Render for DataInspectorPanel {
 
             let col_hex_floats = v_flex()
                 .flex_1()
-                .min_w(px(190.0))
-                .border_r_1()
-                .border_color(theme.border)
+                .min_w(px(260.0))
                 .pr_2()
                 .child(crate::ui::panels::panel_section_header_compact(
                     t!("panel.inspector.section_hex").into_owned(),
@@ -878,7 +851,7 @@ impl Render for DataInspectorPanel {
 
             let col_time_text = v_flex()
                 .flex_1()
-                .min_w(px(190.0))
+                .min_w(px(260.0))
                 .child(crate::ui::panels::panel_section_header_compact(
                     t!("panel.inspector.section_time").into_owned(),
                     true,
@@ -1102,43 +1075,49 @@ impl Render for DataInspectorPanel {
                 }),
             );
 
+        let endian_little = Button::new("endian_little")
+            .label("LE")
+            .ghost()
+            .selected(!is_big_endian)
+            .with_size(gpui_kit::component::Size::XSmall)
+            .tooltip(t!("labels.byte_order.little").into_owned())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.is_big_endian {
+                    if this.editing_field.is_some() {
+                        this.cancel_edit_internal(cx);
+                    }
+                    this.is_big_endian = false;
+                    cx.notify();
+                }
+            }));
+        let endian_big = Button::new("endian_big")
+            .label("BE")
+            .ghost()
+            .selected(is_big_endian)
+            .with_size(gpui_kit::component::Size::XSmall)
+            .tooltip(t!("labels.byte_order.big").into_owned())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.is_big_endian {
+                    if this.editing_field.is_some() {
+                        this.cancel_edit_internal(cx);
+                    }
+                    this.is_big_endian = true;
+                    cx.notify();
+                }
+            }));
+
         if is_horizontal {
-            let mut rail_items = vec![
-                Button::new("endian_little")
-                    .label("LE")
-                    .ghost()
-                    .selected(!is_big_endian)
-                    .with_size(gpui_kit::component::Size::XSmall)
-                    .tooltip(t!("labels.byte_order.little").into_owned())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.is_big_endian {
-                            if this.editing_field.is_some() {
-                                this.cancel_edit_internal(cx);
-                            }
-                            this.is_big_endian = false;
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-                Button::new("endian_big")
-                    .label("BE")
-                    .ghost()
-                    .selected(is_big_endian)
-                    .with_size(gpui_kit::component::Size::XSmall)
-                    .tooltip(t!("labels.byte_order.big").into_owned())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.is_big_endian {
-                            if this.editing_field.is_some() {
-                                this.cancel_edit_internal(cx);
-                            }
-                            this.is_big_endian = true;
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-            ];
-            if let Some(badge) = read_only_badge {
-                rail_items.push(badge);
+            let mut rail_items = vec![endian_little.into_any_element(), endian_big.into_any_element()];
+            if active_editor.is_some() && is_read_only {
+                rail_items.push(
+                    Button::new("inspector-read-only")
+                        .icon(IconName::PenOff)
+                        .ghost()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .tooltip(t!("common.read_only").into_owned())
+                        .disabled(true)
+                        .into_any_element(),
+                );
             }
             root.child(crate::ui::panels::panel_with_action_rail(
                 crate::core::panel_layout::PanelId::Inspector,
@@ -1147,6 +1126,9 @@ impl Render for DataInspectorPanel {
                 rail_items,
             ))
         } else {
+            let read_only_badge = (active_editor.is_some() && is_read_only)
+                .then(|| crate::ui::panels::panel_badge(t!("common.read_only").into_owned(), theme).into_any_element());
+            let endian_controls = h_flex().items_center().gap_1().child(endian_little).child(endian_big);
             let header = crate::ui::panels::panel_header_for(
                 crate::core::panel_layout::PanelId::Inspector,
                 t!("panel.inspector.header").into_owned(),
@@ -1205,10 +1187,45 @@ pub(crate) fn decode_encoding_preview(bytes: &[u8], encoding: crate::core::encod
     (".".to_string(), 1)
 }
 
+fn is_edit_still_valid(editing_offset: usize, byte_len: usize, cursor_offset: usize, total_size: usize, is_read_only: bool) -> bool {
+    cursor_offset == editing_offset && !is_read_only && editing_offset.saturating_add(byte_len) <= total_size
+}
+
+fn apply_inspector_commit(editor: &mut Editor, cursor_offset: usize, byte_len: usize, replacement: Vec<u8>, orig_sel: Option<Selection>) -> (bool, bool) {
+    let total = editor.total_size();
+    if editor.is_read_only() || cursor_offset.saturating_add(byte_len) > total {
+        if let Some(orig) = orig_sel {
+            editor.set_selection(orig.anchor().min(total), orig.active().min(total));
+        } else {
+            editor.clear_selection();
+        }
+        return (false, true);
+    }
+
+    let success = editor.replace_range_with_cursor(cursor_offset..cursor_offset + byte_len, replacement, cursor_offset);
+    let updated_total = editor.total_size();
+    if let Some(orig) = orig_sel {
+        editor.set_selection(orig.anchor().min(updated_total), orig.active().min(updated_total));
+    }
+    // Always notify because start_editing mutated the editor's temporary field selection.
+    (success, true)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{InspectorField, decode_encoding_preview, decode_utf8_preview};
+    use super::{InspectorField, apply_inspector_commit, decode_encoding_preview, decode_utf8_preview, is_edit_still_valid};
+    use crate::core::buffer::Buffer;
+    use crate::core::document::Document;
+    use crate::core::editor::Editor;
     use crate::core::encoding::Encoding;
+    use crate::core::selection::Selection;
+    use std::path::PathBuf;
+    use std::sync::{Arc, RwLock};
+
+    fn make_editor(bytes: &[u8]) -> Editor {
+        let doc = Arc::new(RwLock::new(Document::new(PathBuf::from("test.bin"), Buffer::new(bytes.to_vec()))));
+        Editor::new(doc)
+    }
 
     #[test]
     fn test_inspector_field_reexport() {
@@ -1246,5 +1263,40 @@ mod tests {
         assert_eq!(decode_encoding_preview(&[0x82, 0xA0], Encoding::ShiftJis), ("'あ'".to_string(), 2));
         assert_eq!(decode_encoding_preview(b"X", Encoding::ShiftJis), ("'X'".to_string(), 1));
         assert_eq!(decode_encoding_preview(&[], Encoding::ShiftJis), (".".to_string(), 1));
+    }
+
+    #[test]
+    fn test_edit_invalidated_when_buffer_shrinks() {
+        assert!(!is_edit_still_valid(0, 8, 0, 4, false));
+        assert!(is_edit_still_valid(0, 4, 0, 4, false));
+        assert!(!is_edit_still_valid(2, 4, 2, 5, false));
+    }
+
+    #[test]
+    fn test_commit_rejects_shrunk_buffer_without_inserting() {
+        let mut ed = make_editor(&[1, 2, 3, 4]);
+        let (changed, should_notify) = apply_inspector_commit(&mut ed, 0, 8, vec![9; 8], Some(Selection::new(1, 3)));
+        assert!(!changed);
+        assert!(should_notify);
+        assert_eq!(ed.total_size(), 4);
+    }
+
+    #[test]
+    fn test_commit_unchanged_restores_selection_and_notifies() {
+        let mut ed = make_editor(&[1, 2, 3, 4]);
+        ed.set_selection(0, 4);
+        let (changed, should_notify) = apply_inspector_commit(&mut ed, 0, 4, vec![1, 2, 3, 4], Some(Selection::new(1, 3)));
+        assert!(!changed);
+        assert!(should_notify);
+        assert_eq!(ed.selection_range(), Some(1..3));
+    }
+
+    #[test]
+    fn test_commit_changed_restores_selection() {
+        let mut ed = make_editor(&[1, 2, 3, 4]);
+        let (changed, should_notify) = apply_inspector_commit(&mut ed, 0, 4, vec![5, 6, 7, 8], Some(Selection::new(1, 3)));
+        assert!(changed);
+        assert!(should_notify);
+        assert_eq!(ed.selection_range(), Some(1..3));
     }
 }

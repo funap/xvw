@@ -5,8 +5,9 @@ pub mod model;
 mod tests;
 
 use self::model::{
-    CachedYaraState, MAX_CACHED_STATES, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraDismissedBanners, YaraStateCache, build_visible_result_rows,
-    format_elapsed, format_yara_address, step_selection, step_selection_by,
+    CachedYaraState, MAX_CACHED_STATES, RESULT_PAGE_STEP, ResultRowItem, RuleTreeCacheKey, RuleTreeViewCache, ScanSignature, YaraDismissedBanners,
+    YaraStateCache, build_visible_result_rows, format_elapsed, format_yara_address, should_cache_yara_state, should_show_stale_banner, step_selection,
+    step_selection_by, sync_stale_dismissal,
 };
 use crate::app_state::AppState;
 use crate::core::dealloc::discard_in_background;
@@ -14,7 +15,7 @@ use crate::core::editor::Editor;
 use crate::core::format::HexCase;
 use crate::core::yara::{
     FolderToggleState, YaraCompileDiagnostic, YaraDiagnosticSeverity, YaraResultSort, YaraRuleNode, YaraScanResult, YaraScanScope, YaraSettings,
-    collect_all_files, collect_enabled_files, flatten_visible_rule_nodes, folder_toggle_state, format_yara_cache_size,
+    collect_enabled_files, format_yara_cache_size,
 };
 use crate::service::YaraRegistry;
 use crate::service::yara_service::{YaraScanPhase, YaraScanProgress};
@@ -34,7 +35,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -103,6 +104,8 @@ pub struct YaraPanel {
     result_filter_input: Entity<InputState>,
     rules_section_expanded: bool,
     expanded_folders: HashSet<PathBuf>,
+    expanded_folders_version: u64,
+    rule_tree_cache: RuleTreeViewCache,
     diagnostics_expanded: bool,
     scope_mode: ScanScopeMode,
     sort_mode: YaraResultSort,
@@ -121,6 +124,7 @@ pub struct YaraPanel {
     // Current editor results
     result: Option<Arc<YaraScanResult>>,
     scan_signature: Option<ScanSignature>,
+    last_observed_editor_sig: Option<ScanSignature>,
     has_scanned: bool,
     expanded_rules: HashSet<usize>,
     expanded_patterns: HashSet<(usize, usize)>,
@@ -169,8 +173,10 @@ impl YaraPanel {
                 cx.notify();
             }
         }));
-        subscriptions.push(cx.observe_global::<YaraRegistry>(|_, cx| {
-            cx.notify();
+        subscriptions.push(cx.observe_global::<YaraRegistry>(|this, cx| {
+            if this.is_panel_active {
+                cx.notify();
+            }
         }));
         subscriptions.push(cx.observe_global::<YaraSettings>(|this, cx| {
             let sources = cx.try_global::<YaraSettings>().map(|s| s.rule_sources.clone()).unwrap_or_default();
@@ -179,15 +185,19 @@ impl YaraPanel {
                 if this.has_loaded_rules_once || this.is_panel_active {
                     this.refresh_rule_tree(cx);
                 }
-            } else {
+            } else if this.is_panel_active {
                 cx.notify();
             }
         }));
-        subscriptions.push(cx.observe_global::<HexCase>(|_, cx| {
-            cx.notify();
+        subscriptions.push(cx.observe_global::<HexCase>(|this, cx| {
+            if this.is_panel_active {
+                cx.notify();
+            }
         }));
-        subscriptions.push(cx.observe_global::<Appearance>(|_, cx| {
-            cx.notify();
+        subscriptions.push(cx.observe_global::<Appearance>(|this, cx| {
+            if this.is_panel_active {
+                cx.notify();
+            }
         }));
         subscriptions.push(cx.observe_global_in::<Language>(window, |this, window, cx| {
             this.rule_filter_input.update(cx, |input, cx| {
@@ -208,6 +218,8 @@ impl YaraPanel {
             result_filter_input,
             rules_section_expanded: true,
             expanded_folders: HashSet::new(),
+            expanded_folders_version: 0,
+            rule_tree_cache: RuleTreeViewCache::default(),
             diagnostics_expanded: false,
             scope_mode: ScanScopeMode::Full,
             sort_mode: YaraResultSort::default(),
@@ -223,6 +235,7 @@ impl YaraPanel {
             has_loaded_rules_once: false,
             result: None,
             scan_signature: None,
+            last_observed_editor_sig: None,
             has_scanned: false,
             expanded_rules: HashSet::new(),
             expanded_patterns: HashSet::new(),
@@ -240,6 +253,30 @@ impl YaraPanel {
         };
         panel.set_editor(editor, cx);
         panel
+    }
+
+    fn bump_expanded_folders_version(&mut self) {
+        self.expanded_folders_version = self.expanded_folders_version.wrapping_add(1);
+    }
+
+    fn ensure_rule_tree_cache(&mut self, cx: &App) {
+        let filter_query = self.rule_filter_input.read(cx).value().to_string();
+        if let Some(reg) = cx.try_global::<YaraRegistry>() {
+            let key = RuleTreeCacheKey {
+                registry_revision: reg.revision,
+                expanded_version: self.expanded_folders_version,
+                filter_query,
+            };
+            self.rule_tree_cache.ensure_fresh(key, &reg.rule_tree, &reg.selection, &self.expanded_folders);
+        } else {
+            let key = RuleTreeCacheKey {
+                registry_revision: 0,
+                expanded_version: self.expanded_folders_version,
+                filter_query,
+            };
+            let empty_selection = crate::core::yara::YaraRuleSelectionState::default();
+            self.rule_tree_cache.ensure_fresh(key, &[], &empty_selection, &self.expanded_folders);
+        }
     }
 
     pub fn set_panel_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -275,17 +312,28 @@ impl YaraPanel {
         if let Some(prev_editor) = self.editor.take() {
             let prev_id = prev_editor.entity_id();
             self.cancel_scan_silently();
-            let snapshot = CachedYaraState {
-                result: self.result.take(),
-                scan_signature: self.scan_signature.take(),
-                has_scanned: self.has_scanned,
-                expanded_rules: std::mem::take(&mut self.expanded_rules),
-                expanded_patterns: std::mem::take(&mut self.expanded_patterns),
-                selected_row: self.selected_row.take(),
-                scroll_offset: self.results_scroll_offset(),
-                dismissed_banners: std::mem::take(&mut self.dismissed_banners),
-            };
-            self.cached_states.insert(prev_id, snapshot);
+            if should_cache_yara_state(self.has_scanned, self.result.is_some()) {
+                let snapshot = CachedYaraState {
+                    result: self.result.take(),
+                    scan_signature: self.scan_signature.take(),
+                    has_scanned: self.has_scanned,
+                    expanded_rules: std::mem::take(&mut self.expanded_rules),
+                    expanded_patterns: std::mem::take(&mut self.expanded_patterns),
+                    selected_row: self.selected_row.take(),
+                    scroll_offset: self.results_scroll_offset(),
+                    dismissed_banners: std::mem::take(&mut self.dismissed_banners),
+                };
+                self.cached_states.insert(prev_id, snapshot);
+            } else {
+                if let Some(res) = self.result.take() {
+                    discard_in_background(res);
+                }
+                self.scan_signature = None;
+                self.expanded_rules.clear();
+                self.expanded_patterns.clear();
+                self.selected_row = None;
+                self.dismissed_banners = YaraDismissedBanners::default();
+            }
         }
 
         self.editor = editor.clone();
@@ -310,12 +358,24 @@ impl YaraPanel {
             } else {
                 self.set_results_scroll_offset(point(px(0.), px(0.)));
             }
+            self.last_observed_editor_sig = self.current_signature(cx);
             self._editor_subscription = Some(cx.observe(next_editor, |this, _, cx| {
-                if this.is_panel_active {
-                    cx.notify();
+                let curr_sig = this.current_signature(cx);
+                if curr_sig != this.last_observed_editor_sig {
+                    this.last_observed_editor_sig = curr_sig.clone();
+                    let is_stale = this.has_scanned
+                        && match (&this.scan_signature, &curr_sig) {
+                            (Some(prev), Some(curr)) => prev != curr,
+                            _ => false,
+                        };
+                    sync_stale_dismissal(&mut this.dismissed_banners, is_stale);
+                    if this.is_panel_active {
+                        cx.notify();
+                    }
                 }
             }));
         } else {
+            self.last_observed_editor_sig = None;
             self.set_results_scroll_offset(point(px(0.), px(0.)));
             self._editor_subscription = None;
         }
@@ -336,6 +396,13 @@ impl YaraPanel {
     fn cancel_scan(&mut self, cx: &mut Context<Self>) {
         self.cancel_scan_silently();
         cx.notify();
+    }
+
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        if self.is_scanning {
+            return;
+        }
+        self.start_scan(cx);
     }
 
     fn refresh_rule_tree(&mut self, cx: &mut Context<Self>) {
@@ -359,10 +426,14 @@ impl YaraPanel {
                     this.discover_task = None;
                     // Auto-expand root folders on first discovery when none are expanded yet.
                     if this.expanded_folders.is_empty() {
+                        let mut expanded_any = false;
                         for node in &tree {
                             if let YaraRuleNode::Folder { path, .. } = node {
-                                this.expanded_folders.insert(path.clone());
+                                expanded_any |= this.expanded_folders.insert(path.clone());
                             }
+                        }
+                        if expanded_any {
+                            this.bump_expanded_folders_version();
                         }
                     }
                     YaraRegistry::set_rule_tree(cx, tree);
@@ -411,15 +482,17 @@ impl YaraPanel {
             multiple: true,
             prompt: Some(t!(prompt_key).into_owned().into()),
         });
-        let view = cx.entity().clone();
+        let bg_executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |_, window| {
             if let Some(paths) = prompt.await.ok().and_then(|r| r.ok()).flatten() {
+                let canonical_paths = bg_executor
+                    .spawn(async move { paths.into_iter().map(|path| path.canonicalize().unwrap_or(path)).collect::<Vec<_>>() })
+                    .await;
                 window
                     .update(|_, cx| {
                         let mut changed = false;
                         cx.update_global::<YaraSettings, _>(|settings, _| {
-                            for path in paths {
-                                let canonical = path.canonicalize().unwrap_or(path);
+                            for canonical in canonical_paths {
                                 if settings.add_rule_source(canonical) {
                                     changed = true;
                                 }
@@ -427,9 +500,6 @@ impl YaraPanel {
                         });
                         if changed {
                             crate::settings::save_current(cx);
-                            view.update(cx, |this, cx| {
-                                this.refresh_rule_tree(cx);
-                            });
                         }
                     })
                     .ok();
@@ -732,16 +802,15 @@ impl YaraPanel {
 
     fn render_rules_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.ensure_rule_tree_cache(cx);
         let (rule_tree, selection, is_loading) = cx
             .try_global::<YaraRegistry>()
             .map(|reg| (Arc::clone(&reg.rule_tree), reg.selection.clone(), reg.is_loading_rules))
             .unwrap_or_default();
 
-        let all_files = collect_all_files(&rule_tree);
-        let total_files = all_files.len();
-        let enabled_files_count = all_files.iter().filter(|p| selection.is_file_enabled(p)).count();
-        let rule_filter = self.rule_filter_input.read(cx).value().to_string();
-        let visible_rows = flatten_visible_rule_nodes(&rule_tree, &self.expanded_folders, &rule_filter);
+        let total_files = self.rule_tree_cache.total_files;
+        let enabled_files_count = self.rule_tree_cache.enabled_files_count;
+        let visible_rows = self.rule_tree_cache.visible_rows.clone();
         let has_sources = cx.try_global::<YaraSettings>().is_some_and(|s| !s.rule_sources.is_empty());
 
         let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
@@ -898,8 +967,7 @@ impl YaraPanel {
                 let is_folder = row.is_folder;
 
                 if is_folder {
-                    let node_opt = find_node_by_path(&rule_tree, &row_path);
-                    let toggle_state = node_opt.map(|n| folder_toggle_state(n, &selection)).unwrap_or(FolderToggleState::Empty);
+                    let toggle_state = self.rule_tree_cache.folder_states.get(&row_path).copied().unwrap_or(FolderToggleState::Empty);
                     let (en, tot) = toggle_state.counts();
                     let is_partial = matches!(toggle_state, FolderToggleState::Partial { .. });
                     let checked = toggle_state.switch_checked();
@@ -910,7 +978,6 @@ impl YaraPanel {
                     let path_for_expand = row_path.clone();
                     let path_for_copy = row_path.clone();
                     let path_for_remove = row_path.clone();
-                    let view_for_menu = cx.entity().clone();
 
                     let row_el = h_flex()
                         .id(SharedString::from(format!("yara-rule-folder-{idx}")))
@@ -935,6 +1002,7 @@ impl YaraPanel {
                                     if !this.expanded_folders.remove(&path_for_expand) {
                                         this.expanded_folders.insert(path_for_expand.clone());
                                     }
+                                    this.bump_expanded_folders_version();
                                     cx.notify();
                                 }))
                                 .child(
@@ -984,7 +1052,6 @@ impl YaraPanel {
                         .context_menu(move |menu, _window, _cx| {
                             let copy_str = path_for_copy.to_string_lossy().into_owned();
                             let remove_path = path_for_remove.clone();
-                            let view = view_for_menu.clone();
                             let mut m = menu.item(PopupMenuItem::new(t!("panel.yara.copy_path").into_owned()).on_click(move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_str.clone()));
                                 window.push_notification(Notification::info(t!("panel.yara.copied_path").into_owned()), cx);
@@ -998,7 +1065,6 @@ impl YaraPanel {
                                     });
                                     if removed {
                                         crate::settings::save_current(cx);
-                                        view.update(cx, |this, cx| this.refresh_rule_tree(cx));
                                     }
                                 }));
                             }
@@ -1020,7 +1086,6 @@ impl YaraPanel {
                     let path_for_only = row_path.clone();
                     let path_for_remove = row_path.clone();
                     let tree_for_only = Arc::clone(&rule_tree);
-                    let view_for_menu = cx.entity().clone();
 
                     let row_el = h_flex()
                         .id(SharedString::from(format!("yara-rule-file-{idx}")))
@@ -1096,7 +1161,6 @@ impl YaraPanel {
                             let only_path = path_for_only.clone();
                             let only_tree = Arc::clone(&tree_for_only);
                             let remove_path = path_for_remove.clone();
-                            let view = view_for_menu.clone();
                             let mut m = menu.item(PopupMenuItem::new(t!("panel.yara.copy_path").into_owned()).on_click(move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_str.clone()));
                                 window.push_notification(Notification::info(t!("panel.yara.copied_path").into_owned()), cx);
@@ -1117,7 +1181,6 @@ impl YaraPanel {
                                     });
                                     if removed {
                                         crate::settings::save_current(cx);
-                                        view.update(cx, |this, cx| this.refresh_rule_tree(cx));
                                     }
                                 }));
                             }
@@ -1168,14 +1231,19 @@ impl YaraPanel {
                 (Some(prev), Some(curr)) => prev != curr,
                 _ => false,
             };
-        if !is_stale {
-            self.dismissed_banners.stale_signature = None;
-        }
+        sync_stale_dismissal(&mut self.dismissed_banners, is_stale);
+        let enabled_files_count = self.rule_tree_cache.enabled_files_count;
 
         let mut container = v_flex().w_full().flex_1().min_h_0().overflow_hidden();
 
         // Stale banner
-        if is_stale && self.dismissed_banners.stale_signature != current_sig {
+        if should_show_stale_banner(
+            self.has_scanned,
+            self.is_scanning,
+            self.scan_signature.as_ref(),
+            current_sig.as_ref(),
+            self.dismissed_banners.stale_signature.as_ref(),
+        ) {
             let dismissed_sig = current_sig.clone();
             container = container.child(
                 h_flex()
@@ -1208,8 +1276,9 @@ impl YaraPanel {
                                     .label(t!("panel.yara.rescan").into_owned())
                                     .outline()
                                     .with_size(Size::XSmall)
+                                    .disabled(enabled_files_count == 0)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.start_scan(cx);
+                                        this.rescan(cx);
                                     })),
                             )
                             .child(crate::ui::panels::panel_banner_close_button(
@@ -1408,6 +1477,8 @@ impl YaraPanel {
             container = container.child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex_shrink_0()
                     .px_2()
                     .py_1()
@@ -1433,7 +1504,7 @@ impl YaraPanel {
                                 .into_owned(),
                             ),
                     )
-                    .child(div().flex_1().min_w(px(120.0)).max_w(px(280.0)).child(result_filter))
+                    .child(div().flex_1().min_w_0().max_w(px(280.0)).child(result_filter))
                     .child(div().flex_shrink_0().child(sort_btn)),
             );
         } else {
@@ -1493,6 +1564,10 @@ impl YaraPanel {
                 };
                 let theme = cx.theme().clone();
                 let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+                let font_family = cx
+                    .try_global::<Appearance>()
+                    .map(|a| a.font_family.clone())
+                    .unwrap_or_else(|| "monospace".to_string());
                 let doc_arc = this.editor.as_ref().map(|e| Arc::clone(&e.read(cx).document));
                 let doc_guard = doc_arc.as_ref().and_then(|d| d.read().ok());
 
@@ -1501,7 +1576,7 @@ impl YaraPanel {
                     let Some(row) = this.cached_result_rows.get(row_idx).copied() else {
                         continue;
                     };
-                    items.push(this.render_result_row(row_idx, row, &result, doc_guard.as_deref(), hex_case, &theme, cx));
+                    items.push(this.render_result_row(row_idx, row, &result, doc_guard.as_deref(), hex_case, &font_family, &theme, cx));
                 }
                 items
             }),
@@ -1533,6 +1608,7 @@ impl YaraPanel {
         result: &YaraScanResult,
         doc: Option<&crate::core::document::Document>,
         hex_case: HexCase,
+        font_family: &str,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1743,11 +1819,19 @@ impl YaraPanel {
                         );
                         cx.notify();
                     }))
-                    .child(div().text_xs().flex_shrink_0().text_color(theme.link).child(addr_str))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(font_family.to_string())
+                            .flex_shrink_0()
+                            .text_color(theme.link)
+                            .child(addr_str),
+                    )
                     .child(div().text_xs().flex_shrink_0().text_color(theme.muted_foreground).child(format!("({len} B)")))
                     .child(
                         div()
                             .text_xs()
+                            .font_family(font_family.to_string())
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -1772,20 +1856,6 @@ impl YaraPanel {
     }
 }
 
-fn find_node_by_path<'a>(nodes: &'a [YaraRuleNode], target: &Path) -> Option<&'a YaraRuleNode> {
-    for node in nodes {
-        if node.path() == target {
-            return Some(node);
-        }
-        if let YaraRuleNode::Folder { children, .. } = node
-            && let Some(found) = find_node_by_path(children, target)
-        {
-            return Some(found);
-        }
-    }
-    None
-}
-
 impl Focusable for YaraPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1805,10 +1875,8 @@ impl Render for YaraPanel {
         let has_selection = selection_len.is_some();
         let effective_scope = effective_scan_scope(self.scope_mode, has_selection);
 
-        let enabled_files_count = cx
-            .try_global::<YaraRegistry>()
-            .map(|reg| collect_enabled_files(&reg.rule_tree, &reg.selection).len())
-            .unwrap_or(0);
+        self.ensure_rule_tree_cache(cx);
+        let enabled_files_count = self.rule_tree_cache.enabled_files_count;
         let can_scan = has_editor && enabled_files_count > 0;
 
         let (phase, done, total) = self.scan_progress.snapshot();
@@ -1825,6 +1893,7 @@ impl Render for YaraPanel {
         };
 
         let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+        let is_focused = self.focus_handle.contains_focused(window, cx);
         let build_header_icons = |cx: &mut Context<Self>| -> Vec<AnyElement> {
             let cache_tooltip = cx
                 .try_global::<YaraRegistry>()
@@ -1887,7 +1956,16 @@ impl Render for YaraPanel {
             .id("yara-panel")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                }),
+            )
             .on_action(cx.listener(Self::on_action_dismiss))
+            .on_action(cx.listener(|this, _: &gpui_kit::base::actions::Cancel, window, cx| {
+                this.on_action_dismiss(&Dismiss, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.on_action_move(false, cx)))
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.on_action_move(true, cx)))
             .on_action(cx.listener(Self::on_action_move_top))
@@ -1905,6 +1983,7 @@ impl Render for YaraPanel {
         if is_horizontal {
             let scan_bar = h_flex()
                 .w_full()
+                .min_w_0()
                 .flex_shrink_0()
                 .px_2()
                 .py_1()
@@ -1912,6 +1991,7 @@ impl Render for YaraPanel {
                 .items_center()
                 .child(
                     Button::new("yara-scan-btn")
+                        .flex_shrink_0()
                         .label(if self.is_scanning {
                             t!("panel.yara.cancel").into_owned()
                         } else {
@@ -1928,6 +2008,7 @@ impl Render for YaraPanel {
                 .child(
                     Button::new("yara-scope-full")
                         .flex_1()
+                        .min_w_0()
                         .label(t!("panel.yara.scope_full").into_owned())
                         .with_size(Size::XSmall)
                         .when(effective_scope == ScanScopeMode::Full, |b| b.primary())
@@ -1940,6 +2021,7 @@ impl Render for YaraPanel {
                 .child(
                     Button::new("yara-scope-selection")
                         .flex_1()
+                        .min_w_0()
                         .label(match selection_len {
                             Some(n) => t!("panel.yara.scope_selection_len", len = n).into_owned(),
                             None => t!("panel.yara.scope_selection").into_owned(),
@@ -1954,8 +2036,9 @@ impl Render for YaraPanel {
                         })),
                 );
 
+            let left_col_width = if self.rules_section_expanded { px(270.0) } else { px(210.0) };
             let left_col = v_flex()
-                .w(px(270.0))
+                .w(left_col_width)
                 .flex_shrink_0()
                 .h_full()
                 .min_h_0()
@@ -2005,28 +2088,19 @@ impl Render for YaraPanel {
             ))
         } else {
             let header_icons = build_header_icons(cx);
+            let header = crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Yara,
+                t!("panel.yara.title").into_owned(),
+                is_focused,
+                &theme,
+                None,
+                Some(h_flex().items_center().gap_0p5().children(header_icons).into_any_element()),
+            );
             let toolbar = v_flex()
                 .w_full()
                 .px_2()
                 .py_2()
                 .gap_1p5()
-                .child(
-                    h_flex()
-                        .id("yara-panel-header")
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(theme.foreground)
-                                .child(t!("panel.yara.title").into_owned()),
-                        )
-                        .child(h_flex().items_center().gap_0p5().children(header_icons))
-                        .context_menu(|menu, _, cx| crate::ui::panels::build_panel_dock_context_menu(menu, crate::core::panel_layout::PanelId::Yara, cx)),
-                )
                 .child(
                     h_flex().w_full().items_center().gap_1p5().child(
                         Button::new("yara-scan-btn")
@@ -2089,7 +2163,8 @@ impl Render for YaraPanel {
                     )
                 });
 
-            root.child(toolbar)
+            root.child(header)
+                .child(toolbar)
                 .child(self.render_rules_section(window, cx))
                 .child(self.render_results_section(cx))
         }

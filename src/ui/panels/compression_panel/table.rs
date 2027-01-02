@@ -1,6 +1,9 @@
 use super::CompressionPanel;
-use super::model::{AddressLabelCache, CompressionResultRow, compression_cell_colors, sort_compression_indices};
+use super::model::{
+    AddressLabelCache, CompressionResultRow, compression_cell_colors, is_decompress_menu_disabled, replace_delegate_rows, sort_compression_indices,
+};
 use crate::core::compression::CompressionAlgorithm;
+use crate::core::dealloc::discard_in_background;
 use crate::core::editor::Editor;
 use crate::core::format::HexCase;
 use crate::settings::appearance::Appearance;
@@ -80,11 +83,14 @@ impl CompressionTableDelegate {
         selected_index: Option<usize>,
     ) {
         let editor_changed = self.editor.as_ref().map(Entity::entity_id) != editor.as_ref().map(Entity::entity_id);
-        if self.results_id != results_id || editor_changed {
+        let results_changed = self.results_id != results_id;
+        if results_changed || editor_changed {
             self.address_cache = None;
         }
         self.results_id = results_id;
-        self.rows = rows;
+        if let Some(old_rows) = replace_delegate_rows(results_changed, &mut self.rows, rows) {
+            discard_in_background(old_rows);
+        }
         self.visible_indices = visible_indices;
         self.sort_column = sort_column;
         self.editor = editor;
@@ -161,11 +167,12 @@ impl TableDelegate for CompressionTableDelegate {
         self.sort_column = sort_col;
         sort_compression_indices(&self.rows, &mut self.visible_indices, self.sort_column);
 
+        let delegate_results_id = self.results_id;
         let selected_row = self.selected_index.and_then(|idx| self.visible_indices.iter().position(|&i| i == idx));
         if let Some(panel) = self.panel.upgrade() {
             cx.defer(move |cx| {
                 panel.update(cx, |panel, cx| {
-                    panel.on_table_sorted(sort_col, selected_row, cx);
+                    panel.on_table_sorted(delegate_results_id, sort_col, selected_row, cx);
                 });
             });
         }
@@ -232,9 +239,17 @@ impl TableDelegate for CompressionTableDelegate {
             .unwrap_or_default();
 
         let preview_empty = preview_value.is_empty();
+        let decompress_disabled = self
+            .panel
+            .upgrade()
+            .map(|p| {
+                let p = p.read(cx);
+                is_decompress_menu_disabled(p.is_scanning(), p.is_decompressing())
+            })
+            .unwrap_or(false);
 
         menu.action_context(self.focus_handle.clone())
-            .menu_with_icon(
+            .menu_with_icon_and_disabled(
                 t!("panel.compression.menu_decompress").into_owned(),
                 IconName::ExternalLink,
                 Box::new(DecompressEntry {
@@ -243,6 +258,7 @@ impl TableDelegate for CompressionTableDelegate {
                     offset,
                     compressed_len,
                 }),
+                decompress_disabled,
             )
             .separator()
             .menu_with_icon(

@@ -14,6 +14,22 @@ use gpui_kit::*;
 use std::ops::Range;
 use std::sync::Arc;
 
+pub(super) fn compute_physical_dimensions(cols: usize, max_visible_cols: usize, visible_rows: usize, cell_width: usize, cell_height: usize) -> (usize, usize) {
+    let rendered_cols = cols.min(max_visible_cols);
+    (rendered_cols * cell_width, visible_rows * cell_height)
+}
+
+fn hash_category_palette(palette: &CategoryPalette) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for group in [palette.null, palette.control, palette.space, palette.ascii, palette.extended] {
+        for byte in group {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
 pub(crate) fn category_palette_from_theme(theme: &gpui_kit::component::Theme) -> CategoryPalette {
     let to_bgra = |hsla: Hsla| {
         let rgb = hsla.to_rgb();
@@ -130,12 +146,14 @@ impl Element for VisualMapElement {
         let cell_width = (pixel_size * scale_factor).round().max(1.0) as usize;
         let cell_height = (pixel_size * scale_factor).round().max(1.0) as usize;
 
-        let physical_width = cols * cell_width;
-        let physical_height = visible_rows * cell_height;
+        let (physical_width, physical_height) = compute_physical_dimensions(cols, max_visible_cols, visible_rows, cell_width, cell_height);
 
         let mut cached_image = None;
         if let Some(panel) = self.panel.upgrade() {
             let panel_ref = panel.read(cx);
+            let category_palette = (self.color_mode == ColorMode::DataCategory).then(|| category_palette_from_theme(theme));
+            let palette_hash = category_palette.as_ref().map(hash_category_palette);
+
             let cache_key = VisualMapCacheKey::new(
                 self.cols,
                 self.pixel_size,
@@ -149,6 +167,7 @@ impl Element for VisualMapElement {
                 scale_factor,
                 self.is_big_endian,
                 self.header_offset,
+                palette_hash,
             );
 
             let mut cache = panel_ref.cached_image.borrow_mut();
@@ -159,12 +178,7 @@ impl Element for VisualMapElement {
             }
 
             if cached_image.is_none() && physical_width > 0 && physical_height > 0 {
-                let custom_lut = if self.color_mode == ColorMode::DataCategory {
-                    let palette = category_palette_from_theme(theme);
-                    Some(category_bgra_lut(&palette))
-                } else {
-                    None
-                };
+                let custom_lut = category_palette.as_ref().map(category_bgra_lut);
 
                 let params = VisualMapRenderParams {
                     cols,
@@ -187,7 +201,9 @@ impl Element for VisualMapElement {
                 if let Some(rgba_img) = image::RgbaImage::from_raw(physical_width as u32, physical_height as u32, pixels) {
                     let frame = image::Frame::new(rgba_img);
                     let render_img = Arc::new(RenderImage::new(vec![frame]));
-                    *cache = Some((render_img.clone(), cache_key));
+                    if let Some(old) = cache.replace((render_img.clone(), cache_key)) {
+                        crate::core::dealloc::discard_in_background(old);
+                    }
                     cached_image = Some(render_img);
                 }
             }

@@ -74,6 +74,14 @@ pub fn pattern_color_from_picker(target: ColorTarget, color: Option<Hsla>) -> Pa
     }
 }
 
+/// Returns the popover anchor matching the panel's dock orientation.
+pub fn color_picker_anchor(orientation: crate::core::panel_layout::PanelOrientation) -> Anchor {
+    match orientation {
+        crate::core::panel_layout::PanelOrientation::Horizontal => Anchor::BottomLeft,
+        crate::core::panel_layout::PanelOrientation::Vertical => Anchor::TopLeft,
+    }
+}
+
 /// Renders a compact color row powered by `gpui_kit::component::color_picker::ColorPicker`
 /// along with a hex readout and a "None" clear toggle.
 pub fn render_color_picker_row(
@@ -81,6 +89,7 @@ pub fn render_color_picker_row(
     label: String,
     current: PatternColor,
     picker_state: &Entity<ColorPickerState>,
+    orientation: crate::core::panel_layout::PanelOrientation,
     cx: &mut Context<PatternPanel>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
@@ -113,7 +122,7 @@ pub fn render_color_picker_row(
                     ColorPicker::new(picker_state)
                         .small()
                         .featured_colors(featured_colors_for(target))
-                        .anchor(Anchor::TopLeft)
+                        .anchor(color_picker_anchor(orientation))
                         .accessibility_label(label),
                 )
                 .child(div().w(px(64.0)).truncate().text_xs().text_color(theme.muted_foreground).child(hex_label))

@@ -1,8 +1,9 @@
 use crate::core::address_map::AddressMap;
+use crate::core::dealloc::discard_in_background;
 use crate::core::editor::Editor;
 use crate::core::encoding::Encoding;
 use crate::core::format::HexCase;
-use crate::core::strings::{DEFAULT_MIN_STRING_LENGTH, StringMatch, find_strings_segmented_limited};
+use crate::core::strings::{DEFAULT_MIN_STRING_LENGTH, StringMatch, find_strings_segmented_limited_cancellable};
 use crate::settings::appearance::Appearance;
 use crate::settings::language::Language;
 use crate::ui::icon::IconName;
@@ -16,8 +17,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable, Size, StyledEx
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
-use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 actions!(strings_panel, [FocusTable, ClearResults, ConfirmSelect, DismissTable]);
 
@@ -41,7 +42,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", DismissTable, Some("StringsPanel")),
         KeyBinding::new("escape", DismissTable, Some("StringsPanel > DataTable")),
         KeyBinding::new("enter", ConfirmSelect, Some("StringsPanel > DataTable")),
-        KeyBinding::new("down", FocusTable, Some("StringsPanel > Input")),
+        KeyBinding::new("down", FocusTable, Some("StringsFilterInput > Input")),
     ]);
 }
 
@@ -125,6 +126,70 @@ struct CachedStringsState {
     has_scanned: bool,
     scan_signature: Option<ScanSignature>,
     scan_min_length: Option<usize>,
+}
+
+const MAX_CACHED_STRINGS_STATES: usize = 32;
+
+fn should_cache_strings_state(has_scanned: bool, has_results: bool) -> bool {
+    has_scanned || has_results
+}
+
+fn should_rebuild_visible_indices_on_sort_sync(
+    delegate_results_id: u64,
+    panel_results_id: u64,
+    delegate_sort: Option<(usize, ColumnSort)>,
+    panel_sort: Option<(usize, ColumnSort)>,
+) -> bool {
+    delegate_results_id != panel_results_id || delegate_sort != panel_sort
+}
+
+fn discard_strings_state(state: CachedStringsState) {
+    if !state.results.is_empty() {
+        discard_in_background(state.results);
+    }
+    if !state.cell_meta.is_empty() {
+        discard_in_background(state.cell_meta);
+    }
+}
+
+struct StringsStateCache {
+    max_entries: usize,
+    entries: Vec<(EntityId, CachedStringsState)>,
+}
+
+impl StringsStateCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            entries: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, editor_id: EntityId, state: CachedStringsState) {
+        if self.max_entries == 0 {
+            discard_strings_state(state);
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(id, _)| *id == editor_id) {
+            let (_, old) = self.entries.remove(pos);
+            discard_strings_state(old);
+        }
+        self.entries.push((editor_id, state));
+        while self.entries.len() > self.max_entries {
+            let (_, evicted) = self.entries.remove(0);
+            discard_strings_state(evicted);
+        }
+    }
+
+    fn take(&mut self, editor_id: EntityId) -> Option<CachedStringsState> {
+        let pos = self.entries.iter().position(|(id, _)| *id == editor_id)?;
+        Some(self.entries.remove(pos).1)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,11 +318,22 @@ impl TableDelegate for StringsTableDelegate {
         let sort_col = if sort == ColumnSort::Default { None } else { Some((col_ix, sort)) };
         self.sort_column = sort_col;
         self.sort_indices();
+        let delegate_results_id = self.results_id;
+        let selected_row_ix = self.selected_index.and_then(|idx| self.visible_indices.iter().position(|&i| i == idx));
         if let Some(panel) = self.panel.upgrade() {
             cx.defer(move |cx| {
                 panel.update(cx, |panel, cx| {
+                    let latest_delegate_sort = panel.table_state.read(cx).delegate().sort_column;
+                    let needs_rebuild = should_rebuild_visible_indices_on_sort_sync(delegate_results_id, panel.results_id, sort_col, latest_delegate_sort);
                     panel.sort_column = sort_col;
-                    panel.sync_selection_to_filter(cx);
+                    if needs_rebuild {
+                        panel.sync_selection_to_filter(cx);
+                    } else if let Some(row_ix) = selected_row_ix {
+                        panel.table_state.update(cx, |table, cx| {
+                            table.set_selected_row(row_ix, cx);
+                            table.scroll_to_row(row_ix, cx);
+                        });
+                    }
                     cx.notify();
                 });
             });
@@ -326,7 +402,7 @@ impl TableDelegate for StringsTableDelegate {
             )
     }
 
-    fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_td(&mut self, row_ix: usize, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         if col_ix > 2 {
             return div().into_any_element();
         }
@@ -340,7 +416,8 @@ impl TableDelegate for StringsTableDelegate {
         let theme = cx.theme();
         let font_family = cx.global::<Appearance>().font_family.clone();
         let is_selected = self.selected_index == Some(index);
-        let colors = strings_row_colors(is_selected, false, theme);
+        let is_table_focused = self.focus_handle.contains_focused(window, cx);
+        let colors = strings_row_colors(is_selected, is_table_focused, theme);
 
         let (color, text): (Hsla, SharedString) = match col_ix {
             0 => {
@@ -386,11 +463,13 @@ pub struct StringsPanel {
     pub selected_index: Option<usize>,
     pub has_scanned: bool,
     pub scan_task: Option<Task<()>>,
+    scan_cancel: Option<Arc<AtomicBool>>,
     pub sort_column: Option<(usize, ColumnSort)>,
     scan_generation: usize,
     scan_signature: Option<ScanSignature>,
     scan_min_length: Option<usize>,
-    cached_states: HashMap<EntityId, CachedStringsState>,
+    cached_states: StringsStateCache,
+    is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     _table_subscription: Option<Subscription>,
     _input_subscription: Option<Subscription>,
@@ -398,6 +477,14 @@ pub struct StringsPanel {
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
     _language_subscription: Subscription,
+}
+
+impl Drop for StringsPanel {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.scan_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl EventEmitter<StringsPanelEvent> for StringsPanel {}
@@ -474,7 +561,9 @@ impl StringsPanel {
             this.table_state.update(cx, |table, cx| {
                 table.refresh(cx);
             });
-            cx.notify();
+            if this.is_panel_active {
+                cx.notify();
+            }
         });
 
         let language_subscription = cx.observe_global_in::<Language>(window, |this, window, cx| {
@@ -504,10 +593,12 @@ impl StringsPanel {
             selected_index: None,
             has_scanned: false,
             scan_task: None,
+            scan_cancel: None,
             scan_generation: 0,
             scan_signature: None,
             scan_min_length: None,
-            cached_states: HashMap::new(),
+            cached_states: StringsStateCache::new(MAX_CACHED_STRINGS_STATES),
+            is_panel_active: false,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             sort_column: None,
             _table_subscription: Some(table_subscription),
@@ -522,6 +613,16 @@ impl StringsPanel {
         this
     }
 
+    pub fn set_panel_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.is_panel_active == active {
+            return;
+        }
+        self.is_panel_active = active;
+        if active {
+            cx.notify();
+        }
+    }
+
     pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
         if self.orientation != orientation {
             self.orientation = orientation;
@@ -533,7 +634,6 @@ impl StringsPanel {
         let current_editor_id = self.editor.as_ref().map(Entity::entity_id);
         let next_editor_id = editor.as_ref().map(Entity::entity_id);
         if current_editor_id == next_editor_id {
-            cx.notify();
             return;
         }
 
@@ -565,6 +665,9 @@ impl StringsPanel {
         let Some(editor) = &self.editor else {
             return;
         };
+        if !should_cache_strings_state(self.has_scanned, !self.results.is_empty()) {
+            return;
+        }
 
         self.cached_states.insert(
             editor.entity_id(),
@@ -584,12 +687,13 @@ impl StringsPanel {
     }
 
     fn restore_cached_state(&mut self, editor_id: EntityId, cx: &mut Context<Self>) {
-        let Some(cached) = self.cached_states.remove(&editor_id) else {
+        let Some(cached) = self.cached_states.take(editor_id) else {
             return;
         };
 
         let is_current_scan = cached.has_scanned && cached.scan_signature == self.scan_signature && cached.scan_min_length == self.minimum_length(cx);
         if !is_current_scan && cached.has_scanned {
+            discard_strings_state(cached);
             return;
         }
 
@@ -623,16 +727,27 @@ impl StringsPanel {
         self.invalidate_scan();
         self.scan_signature = signature;
         self.sync_selection_to_filter(cx);
-        cx.notify();
+        if self.is_panel_active {
+            cx.notify();
+        }
     }
 
     fn invalidate_scan(&mut self) {
         self.scan_generation = self.scan_generation.wrapping_add(1);
+        if let Some(cancel) = self.scan_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.scan_task = None;
         self.is_scanning = false;
         self.results_id = self.alloc_results_id();
-        self.results = Arc::default();
-        self.cell_meta = Arc::default();
+        let old_results = std::mem::take(&mut self.results);
+        let old_meta = std::mem::take(&mut self.cell_meta);
+        if !old_results.is_empty() {
+            discard_in_background(old_results);
+        }
+        if !old_meta.is_empty() {
+            discard_in_background(old_meta);
+        }
         self.is_truncated = false;
         self.truncation_notice_dismissed = false;
         self.selected_index = None;
@@ -665,32 +780,54 @@ impl StringsPanel {
             (editor.options.encoding, document.buffer().clone(), document.address_map.segment_ranges())
         };
 
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        self.scan_cancel = Some(cancel);
         self.is_scanning = true;
         let configured_limit = crate::settings::ScanLimitsSettings::strings_max_results_from(cx);
         let effective_limit = if configured_limit == 0 { usize::MAX } else { configured_limit };
         self.scan_max_results = configured_limit;
         let task = cx.spawn(async move |this, cx| {
-            let (results, cell_meta, is_truncated) = cx
+            let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let (results, is_truncated) = find_strings_segmented_limited(buffer_data.data(), &segment_ranges, encoding, min_length, effective_limit);
+                    let (results, is_truncated) =
+                        find_strings_segmented_limited_cancellable(buffer_data.data(), &segment_ranges, encoding, min_length, effective_limit, &cancel_bg)?;
                     let cell_meta = build_string_cell_meta(&results);
-                    (Arc::from(results), cell_meta, is_truncated)
+                    Some((Arc::from(results), cell_meta, is_truncated))
                 })
                 .await;
+
+            let Some((results, cell_meta, is_truncated)) = outcome else {
+                return;
+            };
 
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
                     if this.scan_generation != generation {
+                        let r: Arc<[StringMatch]> = results;
+                        if !r.is_empty() {
+                            discard_in_background(r);
+                        }
+                        if !cell_meta.is_empty() {
+                            discard_in_background(cell_meta);
+                        }
                         return;
                     }
 
                     this.scan_task = None;
+                    this.scan_cancel = None;
                     this.is_scanning = false;
                     this.is_truncated = is_truncated;
                     this.results_id = this.alloc_results_id();
-                    this.results = results;
-                    this.cell_meta = cell_meta;
+                    let old_results = std::mem::replace(&mut this.results, results);
+                    let old_meta = std::mem::replace(&mut this.cell_meta, cell_meta);
+                    if !old_results.is_empty() {
+                        discard_in_background(old_results);
+                    }
+                    if !old_meta.is_empty() {
+                        discard_in_background(old_meta);
+                    }
                     this.has_scanned = true;
                     this.sync_selection_to_filter(cx);
                     cx.notify();
@@ -757,12 +894,21 @@ impl StringsPanel {
         self.table_state.update(cx, |table, cx| {
             let delegate = table.delegate_mut();
             let editor_changed = delegate.editor.as_ref().map(Entity::entity_id) != editor.as_ref().map(Entity::entity_id);
-            if delegate.results_id != results_id || editor_changed {
+            let results_changed = delegate.results_id != results_id;
+            if results_changed || editor_changed {
                 delegate.address_cache = None;
             }
             delegate.results_id = results_id;
-            delegate.results = results;
-            delegate.cell_meta = cell_meta;
+            let old_results = std::mem::replace(&mut delegate.results, results);
+            let old_meta = std::mem::replace(&mut delegate.cell_meta, cell_meta);
+            if results_changed {
+                if !old_results.is_empty() {
+                    discard_in_background(old_results);
+                }
+                if !old_meta.is_empty() {
+                    discard_in_background(old_meta);
+                }
+            }
             delegate.visible_indices = visible_indices;
             delegate.sort_column = sort_column;
             delegate.editor = editor;
@@ -1010,6 +1156,8 @@ impl Render for StringsPanel {
             let bar = h_flex()
                 .id("strings-horizontal-toolbar")
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .px_2()
                 .py_1()
                 .gap_1p5()
@@ -1022,7 +1170,7 @@ impl Render for StringsPanel {
                 .child(div().flex_shrink_0().child(scan_button))
                 .when(has_filter, |el| {
                     el.child(div().w_px().h_4().mx_0p5().flex_shrink_0().bg(theme.border))
-                        .child(div().flex_1().min_w_0().child(filter_input))
+                        .child(div().flex_1().min_w_0().key_context("StringsFilterInput").child(filter_input))
                 })
                 .when(!has_filter, |el| el.child(div().flex_1()))
                 .when_some(badge, |el, b| el.child(div().flex_shrink_0().child(b)))
@@ -1054,7 +1202,7 @@ impl Render for StringsPanel {
                     .items_center()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().child(filter_input))
+                    .child(div().flex_1().min_w_0().key_context("StringsFilterInput").child(filter_input))
                     .into_any_element()
             });
             (Some(header), controls, filter)
@@ -1469,5 +1617,52 @@ mod tests {
         assert!(cache.labels[0].is_none());
         assert_eq!(cache.labels[1].as_ref().map(|s| s.as_ref()), Some("0x0800001a"));
         assert_eq!(cache.get_or_format(1, 0x1A).as_ref(), "0x0800001a");
+    }
+
+    #[test]
+    fn test_strings_state_cache_evicts_lru_and_skips_unscanned_tabs() {
+        use super::{CachedStringsState, StringsStateCache, should_cache_strings_state};
+        use std::sync::Arc;
+
+        assert!(!should_cache_strings_state(false, false));
+        assert!(should_cache_strings_state(true, false));
+        assert!(should_cache_strings_state(false, true));
+
+        let make_state = |results_id: u64| CachedStringsState {
+            results_id,
+            results: Arc::default(),
+            cell_meta: Arc::default(),
+            is_truncated: false,
+            truncation_notice_dismissed: false,
+            scan_max_results: 100,
+            selected_index: None,
+            has_scanned: true,
+            scan_signature: None,
+            scan_min_length: Some(4),
+        };
+
+        let mut cache = StringsStateCache::new(2);
+        let id1 = gpui_kit::EntityId::from(1u64);
+        let id2 = gpui_kit::EntityId::from(2u64);
+        let id3 = gpui_kit::EntityId::from(3u64);
+        cache.insert(id1, make_state(1));
+        cache.insert(id2, make_state(2));
+        cache.insert(id3, make_state(3));
+
+        assert_eq!(cache.len(), 2);
+        assert!(cache.take(id1).is_none());
+        assert!(cache.take(id2).is_some());
+        assert!(cache.take(id3).is_some());
+    }
+
+    #[test]
+    fn test_sort_sync_avoids_redundant_filter_and_sort_when_results_match() {
+        use super::should_rebuild_visible_indices_on_sort_sync;
+        use gpui_kit::component::table::ColumnSort;
+
+        let sort = Some((1, ColumnSort::Descending));
+        assert!(!should_rebuild_visible_indices_on_sort_sync(7, 7, sort, sort));
+        assert!(should_rebuild_visible_indices_on_sort_sync(6, 7, sort, sort));
+        assert!(should_rebuild_visible_indices_on_sort_sync(7, 7, sort, Some((0, ColumnSort::Ascending))));
     }
 }

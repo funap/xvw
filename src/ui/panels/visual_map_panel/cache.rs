@@ -19,6 +19,7 @@ pub struct VisualMapCacheKey {
     pub scale_factor_bits: u32,
     pub is_big_endian: bool,
     pub header_offset: usize,
+    pub palette_hash: Option<u64>,
 }
 
 impl VisualMapCacheKey {
@@ -36,6 +37,7 @@ impl VisualMapCacheKey {
         scale_factor: f32,
         is_big_endian: bool,
         header_offset: usize,
+        palette_hash: Option<u64>,
     ) -> Self {
         Self {
             cols,
@@ -50,6 +52,7 @@ impl VisualMapCacheKey {
             scale_factor_bits: scale_factor.to_bits(),
             is_big_endian,
             header_offset,
+            palette_hash,
         }
     }
 }

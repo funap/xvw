@@ -318,6 +318,108 @@ impl ChecksumResults {
         }
     }
 
+    /// Computes all checksums and hashes in chunks while honoring a cooperative cancel flag.
+    pub fn compute_cancellable(data: &[u8], range_start: usize, range_end: usize, cancel: &std::sync::atomic::AtomicBool) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::Ordering;
+
+        const CHUNK_SIZE: usize = 64 * 1024;
+
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+
+        let mut s8 = 0u8;
+        let mut s16 = 0u16;
+        let mut s32 = 0u32;
+        let mut s64 = 0u64;
+        let mut a1 = 1u32;
+        let mut b1 = 0u32;
+        let mut c16_ccitt = 0xFFFFu16;
+        let mut c16_arc = 0x0000u16;
+        let mut c32 = 0xFFFFFFFFu32;
+        let mut md5_state = [0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32];
+        let mut sha_hasher = Sha256::new();
+
+        for chunk in data.chunks(CHUNK_SIZE) {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            for &byte in chunk {
+                s8 = s8.wrapping_add(byte);
+                s16 = s16.wrapping_add(byte as u16);
+                s32 = s32.wrapping_add(byte as u32);
+                s64 = s64.wrapping_add(byte as u64);
+
+                a1 = (a1 + byte as u32) % 65521;
+                b1 = (b1 + a1) % 65521;
+
+                let mut x = ((c16_ccitt >> 8) ^ byte as u16) & 0xFF;
+                x ^= x >> 4;
+                c16_ccitt = (c16_ccitt << 8) ^ (x << 12) ^ (x << 5) ^ x;
+
+                c16_arc ^= byte as u16;
+                for _ in 0..8 {
+                    if c16_arc & 1 != 0 {
+                        c16_arc = (c16_arc >> 1) ^ 0xA001;
+                    } else {
+                        c16_arc >>= 1;
+                    }
+                }
+
+                let idx = ((c32 ^ byte as u32) & 0xFF) as usize;
+                c32 = (c32 >> 8) ^ CRC32_TABLE[idx];
+            }
+            sha_hasher.update(chunk);
+        }
+
+        let (md5_blocks, remainder) = data.as_chunks::<64>();
+        for (i, block) in md5_blocks.iter().enumerate() {
+            if i & 0x3FF == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            process_md5_block(&mut md5_state, block);
+        }
+        let bit_len = (data.len() as u64).wrapping_mul(8);
+        let mut tail = [0u8; 128];
+        let rem_len = remainder.len();
+        tail[..rem_len].copy_from_slice(remainder);
+        tail[rem_len] = 0x80;
+        if rem_len < 56 {
+            tail[56..64].copy_from_slice(&bit_len.to_le_bytes());
+            let first_block: &[u8; 64] = tail[0..64].try_into().expect("64-byte block");
+            process_md5_block(&mut md5_state, first_block);
+        } else {
+            tail[120..128].copy_from_slice(&bit_len.to_le_bytes());
+            let first_block: &[u8; 64] = tail[0..64].try_into().expect("64-byte block");
+            let second_block: &[u8; 64] = tail[64..128].try_into().expect("64-byte block");
+            process_md5_block(&mut md5_state, first_block);
+            process_md5_block(&mut md5_state, second_block);
+        }
+
+        let mut md5_out = [0u8; 16];
+        md5_out[0..4].copy_from_slice(&md5_state[0].to_le_bytes());
+        md5_out[4..8].copy_from_slice(&md5_state[1].to_le_bytes());
+        md5_out[8..12].copy_from_slice(&md5_state[2].to_le_bytes());
+        md5_out[12..16].copy_from_slice(&md5_state[3].to_le_bytes());
+
+        Some(Self {
+            sum8: s8,
+            sum16: s16,
+            sum32: s32,
+            sum64: s64,
+            adler32: (b1 << 16) | a1,
+            crc16_ccitt: c16_ccitt,
+            crc16_arc: c16_arc,
+            crc32: !c32,
+            md5: md5_out,
+            sha256: sha_hasher.finalize().into(),
+            data_len: data.len(),
+            range_start,
+            range_end,
+        })
+    }
+
     /// Formats the result of a specific algorithm for UI display with a given HexCase.
     pub fn format_display_with_case(&self, algo: ChecksumAlgorithm, hex_case: HexCase) -> String {
         self.format_hex_with_case(algo, hex_case)
@@ -586,5 +688,20 @@ mod tests {
 
         // Padded 4-digit "01DD" matches specifically Sum16
         assert_eq!(results.compare_query("01DD"), ChecksumCompareStatus::Matched(vec![ChecksumAlgorithm::Sum16]));
+    }
+
+    #[test]
+    fn compute_cancellable_stops_when_cancelled() {
+        use std::sync::atomic::AtomicBool;
+
+        let data = b"123456789abcdef0";
+        let not_cancelled = AtomicBool::new(false);
+        assert_eq!(
+            ChecksumResults::compute_cancellable(data, 0, data.len(), &not_cancelled),
+            Some(ChecksumResults::compute(data, 0, data.len()))
+        );
+
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(ChecksumResults::compute_cancellable(data, 0, data.len(), &cancelled), None);
     }
 }
