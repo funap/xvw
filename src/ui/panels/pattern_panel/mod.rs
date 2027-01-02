@@ -9,7 +9,7 @@ mod tests;
 use self::color_palette::{ColorTarget, pattern_color_from_picker, picker_hsla_for, render_color_picker_row};
 use self::model::{
     MAX_SELECTION_PATTERN_BYTES, PatternFormDraft, format_pattern_encoding_label, format_pattern_rule_tooltip, format_selection_bytes_as_hex,
-    pattern_line_break_badge, pattern_line_break_label, pattern_mode_badge, pattern_mode_label, pattern_rule_matches_filter, validate_pattern_query,
+    pattern_line_break_label, pattern_mode_badge, pattern_mode_label, pattern_rule_matches_filter, validate_pattern_query,
 };
 use crate::app_state::AppState;
 use crate::core::editor::Editor;
@@ -842,7 +842,17 @@ impl PatternPanel {
 
         let badge_bg = rule.bg_color.resolve_bg().map(Hsla::from);
         let badge_fg = rule.fg_color.resolve_fg().map(Hsla::from).unwrap_or(theme.foreground);
-        let lb_badge = pattern_line_break_badge(rule.line_break);
+        let break_before = rule.line_break.breaks_before();
+        let break_after = rule.line_break.breaks_after();
+        let break_mark_color = if badge_bg.is_none() && rule.fg_color == PatternColor::None {
+            theme.primary
+        } else {
+            badge_fg
+        };
+        let swatch_tooltip: Option<SharedString> = rule
+            .line_break
+            .is_enabled()
+            .then(|| format!("{}: {}", t!("panel.pattern.field_line_break"), pattern_line_break_label(rule.line_break)).into());
         let rule_tooltip: SharedString = format_pattern_rule_tooltip(rule).into();
 
         let rule_for_prev = rule.clone();
@@ -869,21 +879,26 @@ impl PatternPanel {
                     })),
             )
             .child(
-                div()
+                h_flex()
+                    .id(SharedString::from(format!("pat-swatch-{}", rule.id)))
                     .px_1()
+                    .gap_0p5()
                     .flex_shrink_0()
                     .rounded_sm()
                     .border_1()
                     .border_color(theme.border)
-                    .flex()
                     .items_center()
                     .justify_center()
                     .text_xs()
-                    .font_semibold()
                     .when_some(badge_bg, |el, bg| el.bg(bg))
                     .text_color(badge_fg)
                     .when(!effectively_active, |el| el.opacity(0.45))
-                    .child("Aa"),
+                    .when_some(swatch_tooltip, |el, tip| {
+                        el.tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
+                    })
+                    .child(div().text_color(break_mark_color).when(!break_before, |el| el.opacity(0.0)).child("↵"))
+                    .child(div().font_semibold().child("Aa"))
+                    .child(div().text_color(break_mark_color).when(!break_after, |el| el.opacity(0.0)).child("↵")),
             )
             .child(
                 h_flex()
@@ -912,19 +927,6 @@ impl PatternPanel {
                                 .text_color(theme.danger)
                                 .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
                                 .child(Icon::new(IconName::TriangleAlert).size(px(12.0))),
-                        )
-                    })
-                    .when_some(lb_badge, |el, badge_text| {
-                        el.child(
-                            div()
-                                .px_1()
-                                .rounded_sm()
-                                .bg(theme.primary.opacity(0.16))
-                                .text_color(theme.primary)
-                                .text_xs()
-                                .whitespace_nowrap()
-                                .flex_shrink_0()
-                                .child(badge_text),
                         )
                     }),
             );

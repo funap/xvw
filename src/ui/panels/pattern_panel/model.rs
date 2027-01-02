@@ -57,16 +57,6 @@ pub fn pattern_line_break_label(lb: PatternLineBreak) -> String {
     }
 }
 
-/// Compact badge shown on rule rows when logical line break is enabled.
-pub fn pattern_line_break_badge(lb: PatternLineBreak) -> Option<String> {
-    match lb {
-        PatternLineBreak::None => None,
-        PatternLineBreak::Before => Some(format!("↵ {}", t!("panel.pattern.line_break_before"))),
-        PatternLineBreak::After => Some(format!("↵ {}", t!("panel.pattern.line_break_after"))),
-        PatternLineBreak::Both => Some(format!("↵ {}", t!("panel.pattern.line_break_both"))),
-    }
-}
-
 /// Returns true if `rule` matches the case-insensitive filter string by name, query, mode badge, or group name.
 pub fn pattern_rule_matches_filter(rule: &PatternRule, group_name: &str, filter: &str) -> bool {
     let q = filter.trim();
