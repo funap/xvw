@@ -111,6 +111,7 @@ pub struct BookmarkPanel {
     pub editing_id: Option<String>,
     pub comment_input: Entity<InputState>,
     filter_input: Entity<InputState>,
+    scroll_handle: ScrollHandle,
     pub color_picker_id: Option<String>,
     last_bookmark_version: Option<u64>,
     is_panel_active: bool,
@@ -134,13 +135,33 @@ impl BookmarkPanel {
                 this.save_editing_comment(window, cx);
             }
         }));
-        subscriptions.push(cx.subscribe_in(&filter_input, window, |_this, _, event: &input::InputEvent, _window, cx| {
-            if matches!(event, input::InputEvent::Change) {
+        subscriptions.push(
+            cx.subscribe_in(&filter_input, window, |this, _, event: &input::InputEvent, _window, cx| match event {
+                input::InputEvent::Change => {
+                    if this.editing_id.is_some() {
+                        let visible = this.filtered_bookmarks(cx);
+                        let visible_ids: Vec<&str> = visible.iter().map(|b| b.id.as_str()).collect();
+                        if should_cancel_editing(this.editing_id.as_deref(), this.is_panel_active, &visible_ids) {
+                            this.editing_id = None;
+                        }
+                    }
+                    cx.notify();
+                }
+                input::InputEvent::Focus | input::InputEvent::Blur => {
+                    cx.notify();
+                }
+                _ => {}
+            }),
+        );
+        subscriptions.push(cx.observe_global::<HexCase>(|this, cx| {
+            if this.is_panel_active {
                 cx.notify();
             }
         }));
-        subscriptions.push(cx.observe_global::<HexCase>(|_, cx| {
-            cx.notify();
+        subscriptions.push(cx.observe_global::<Appearance>(|this, cx| {
+            if this.is_panel_active {
+                cx.notify();
+            }
         }));
         subscriptions.push(cx.observe_global_in::<Language>(window, |this, window, cx| {
             this.comment_input.update(cx, |input, cx| {
@@ -159,6 +180,7 @@ impl BookmarkPanel {
             editing_id: None,
             comment_input,
             filter_input,
+            scroll_handle: ScrollHandle::new(),
             color_picker_id: None,
             last_bookmark_version: None,
             is_panel_active: true,
@@ -178,7 +200,10 @@ impl BookmarkPanel {
             return;
         }
         self.is_panel_active = active;
-        if active && self.needs_editor_sync {
+        if !active && should_cancel_editing(self.editing_id.as_deref(), false, &[]) {
+            self.editing_id = None;
+            cx.notify();
+        } else if active && self.needs_editor_sync {
             self.needs_editor_sync = false;
             if let Some(editor) = self.editor.clone() {
                 self.sync_from_editor(&editor, cx);
@@ -398,7 +423,7 @@ impl BookmarkPanel {
 
     fn clear_all_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor_entity) = &self.editor else { return };
-        let count = editor_entity.read(cx).bookmarks().snapshot().len();
+        let count = editor_entity.read(cx).bookmarks().items().len();
         if count == 0 {
             return;
         }
@@ -414,6 +439,7 @@ impl BookmarkPanel {
         let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[cancel_label.as_ref(), clear_label.as_ref()], cx);
 
         let editor_entity = editor_entity.clone();
+        let cleared_editor_id = editor_entity.entity_id();
         let doc_path = editor_entity.read(cx).document.read().ok().map(|d| d.path().to_path_buf());
         cx.spawn_in(window, async move |this, window| {
             if let Ok(1) = prompt.await {
@@ -428,10 +454,12 @@ impl BookmarkPanel {
                             service.notify_document_changed(path, cx);
                         }
                         let _ = this.update(cx, |panel, cx| {
-                            panel.selected_id = None;
-                            panel.editing_id = None;
-                            panel.color_picker_id = None;
-                            cx.notify();
+                            if should_reset_panel_after_clear(panel.editor.as_ref().map(Entity::entity_id), cleared_editor_id) {
+                                panel.selected_id = None;
+                                panel.editing_id = None;
+                                panel.color_picker_id = None;
+                                cx.notify();
+                            }
                         });
                     })
                     .ok();
@@ -455,6 +483,28 @@ impl BookmarkPanel {
         cx.notify();
     }
 
+    fn navigate_list(&mut self, target_index: impl FnOnce(Option<usize>, usize) -> usize, cx: &mut Context<Self>) {
+        if self.editing_id.is_some() {
+            return;
+        }
+        let bookmarks = self.filtered_bookmarks(cx);
+        if bookmarks.is_empty() {
+            return;
+        }
+        let curr_idx = self.selected_id.as_ref().and_then(|id| bookmarks.iter().position(|h| &h.id == id));
+        let next_idx = target_index(curr_idx, bookmarks.len()).min(bookmarks.len() - 1);
+        let target_item = &bookmarks[next_idx];
+        self.selected_id = Some(target_item.id.clone());
+        self.color_picker_id = None;
+        let scroll_idx = if self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal {
+            next_idx / 2
+        } else {
+            next_idx
+        };
+        self.scroll_handle.scroll_to_item(scroll_idx);
+        self.navigate_to_bookmark(target_item.offset, target_item.size, cx);
+    }
+
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing_id.is_none() {
             window.dispatch_action(Box::new(crate::actions::FocusHexView), cx);
@@ -462,114 +512,27 @@ impl BookmarkPanel {
     }
 
     fn move_up(&mut self, _: &MoveUp, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_id.is_some() {
-            return;
-        }
-        let bookmarks = self.filtered_bookmarks(cx);
-        if bookmarks.is_empty() {
-            return;
-        }
-
-        let curr_idx = self.selected_id.as_ref().and_then(|id| bookmarks.iter().position(|h| &h.id == id));
-
-        let next_idx = match curr_idx {
-            Some(idx) => idx.saturating_sub(1),
-            None => 0,
-        };
-
-        let target_item = &bookmarks[next_idx];
-        self.selected_id = Some(target_item.id.clone());
-        self.color_picker_id = None;
-        self.navigate_to_bookmark(target_item.offset, target_item.size, cx);
+        self.navigate_list(|curr, _| curr.map_or(0, |i| i.saturating_sub(1)), cx);
     }
 
     fn move_down(&mut self, _: &MoveDown, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_id.is_some() {
-            return;
-        }
-        let bookmarks = self.filtered_bookmarks(cx);
-        if bookmarks.is_empty() {
-            return;
-        }
-
-        let max_idx = bookmarks.len() - 1;
-        let curr_idx = self.selected_id.as_ref().and_then(|id| bookmarks.iter().position(|h| &h.id == id));
-
-        let next_idx = match curr_idx {
-            Some(idx) => (idx + 1).min(max_idx),
-            None => 0,
-        };
-
-        let target_item = &bookmarks[next_idx];
-        self.selected_id = Some(target_item.id.clone());
-        self.color_picker_id = None;
-        self.navigate_to_bookmark(target_item.offset, target_item.size, cx);
+        self.navigate_list(|curr, len| curr.map_or(0, |i| (i + 1).min(len - 1)), cx);
     }
 
     fn move_top(&mut self, _: &MoveTop, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_id.is_some() {
-            return;
-        }
-        let bookmarks = self.filtered_bookmarks(cx);
-        if bookmarks.is_empty() {
-            return;
-        }
-
-        let target_item = &bookmarks[0];
-        self.selected_id = Some(target_item.id.clone());
-        self.color_picker_id = None;
-        self.navigate_to_bookmark(target_item.offset, target_item.size, cx);
+        self.navigate_list(|_, _| 0, cx);
     }
 
     fn move_bottom(&mut self, _: &MoveBottom, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_id.is_some() {
-            return;
-        }
-        let bookmarks = self.filtered_bookmarks(cx);
-        if bookmarks.is_empty() {
-            return;
-        }
-
-        let last_idx = bookmarks.len() - 1;
-        let target_item = &bookmarks[last_idx];
-        self.selected_id = Some(target_item.id.clone());
-        self.color_picker_id = None;
-        self.navigate_to_bookmark(target_item.offset, target_item.size, cx);
+        self.navigate_list(|_, len| len.saturating_sub(1), cx);
     }
 
     fn page_up(&mut self, _: &PageUp, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_id.is_some() {
-            return;
-        }
-        let bookmarks = self.filtered_bookmarks(cx);
-        if bookmarks.is_empty() {
-            return;
-        }
-
-        let curr_idx = self.selected_id.as_ref().and_then(|id| bookmarks.iter().position(|h| &h.id == id)).unwrap_or(0);
-        let next_idx = curr_idx.saturating_sub(10);
-        let target_item = &bookmarks[next_idx];
-        self.selected_id = Some(target_item.id.clone());
-        self.color_picker_id = None;
-        self.navigate_to_bookmark(target_item.offset, target_item.size, cx);
+        self.navigate_list(|curr, _| curr.unwrap_or(0).saturating_sub(10), cx);
     }
 
     fn page_down(&mut self, _: &PageDown, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_id.is_some() {
-            return;
-        }
-        let bookmarks = self.filtered_bookmarks(cx);
-        if bookmarks.is_empty() {
-            return;
-        }
-
-        let max_idx = bookmarks.len() - 1;
-        let curr_idx = self.selected_id.as_ref().and_then(|id| bookmarks.iter().position(|h| &h.id == id)).unwrap_or(0);
-        let next_idx = (curr_idx + 10).min(max_idx);
-        let target_item = &bookmarks[next_idx];
-        self.selected_id = Some(target_item.id.clone());
-        self.color_picker_id = None;
-        self.navigate_to_bookmark(target_item.offset, target_item.size, cx);
+        self.navigate_list(|curr, len| (curr.unwrap_or(0) + 10).min(len - 1), cx);
     }
 
     fn select_current(&mut self, _: &SelectCurrent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -589,7 +552,9 @@ impl BookmarkPanel {
         if self.editing_id.is_some() {
             return;
         }
-        if let Some(id) = self.selected_id.clone() {
+        let visible = self.filtered_bookmarks(cx);
+        let visible_ids: Vec<&str> = visible.iter().map(|b| b.id.as_str()).collect();
+        if let Some(id) = resolve_visible_selected_id(self.selected_id.as_deref(), &visible_ids).map(str::to_string) {
             self.start_editing_comment(id, window, cx);
         }
     }
@@ -598,7 +563,9 @@ impl BookmarkPanel {
         if self.editing_id.is_some() {
             return;
         }
-        if let Some(id) = self.selected_id.clone() {
+        let visible = self.filtered_bookmarks(cx);
+        let visible_ids: Vec<&str> = visible.iter().map(|b| b.id.as_str()).collect();
+        if let Some(id) = resolve_visible_selected_id(self.selected_id.as_deref(), &visible_ids).map(str::to_string) {
             self.delete_bookmark(&id, cx);
         }
     }
@@ -851,6 +818,12 @@ impl Render for BookmarkPanel {
                             div()
                                 .w(px(200.0))
                                 .min_w(px(120.0))
+                                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "escape" {
+                                        this.focus_handle.focus(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
                                 .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
                         )
                         .child(chips_row)
@@ -869,7 +842,16 @@ impl Render for BookmarkPanel {
                         .bg(theme.secondary.opacity(0.65))
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(Input::new(&self.filter_input).small().cleanable(true))
+                        .child(
+                            div()
+                                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "escape" {
+                                        this.focus_handle.focus(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
+                                .child(Input::new(&self.filter_input).small().cleanable(true)),
+                        )
                         .child(
                             h_flex()
                                 .w_full()
@@ -916,7 +898,15 @@ impl Render for BookmarkPanel {
             )
             .into_any_element()
         } else {
-            let mut list = v_flex().id("bookmarks-scroll").flex_1().w_full().min_h_0().overflow_y_scroll().gap_1().p_1();
+            let mut list = v_flex()
+                .id("bookmarks-scroll")
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll_handle)
+                .gap_1()
+                .p_1();
 
             if is_horizontal {
                 for pair in visible_bookmarks.chunks(2) {
@@ -950,6 +940,14 @@ impl Render for BookmarkPanel {
         let root = crate::ui::panels::panel_container(is_focused, &theme)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus_handle.contains_focused(window, cx) {
+                        this.focus_handle.focus(window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
             .on_action(cx.listener(Self::move_top))
@@ -1192,7 +1190,7 @@ impl BookmarkPanel {
 
         // 2. Optional Color Picker row
         if show_color_picker {
-            let mut picker_row = h_flex().items_center().gap_1().py_1().px_1().bg(theme.muted).rounded_sm();
+            let mut picker_row = h_flex().flex_wrap().items_center().gap_1().py_1().px_1().bg(theme.muted).rounded_sm();
             for &preset in BookmarkColor::ALL_PRESETS {
                 let p_badge = preset.to_badge_hsla();
                 let item_id_for_preset = item_id.clone();
@@ -1313,6 +1311,22 @@ fn resolve_bookmark_selection_at_cursor<'a>(bookmarks: &'a [BookmarkItem], selec
     first_match
 }
 
+fn resolve_visible_selected_id<'a>(selected_id: Option<&'a str>, visible_ids: &[&str]) -> Option<&'a str> {
+    let id = selected_id?;
+    visible_ids.contains(&id).then_some(id)
+}
+
+fn should_cancel_editing(editing_id: Option<&str>, is_panel_active: bool, visible_ids: &[&str]) -> bool {
+    let Some(id) = editing_id else {
+        return false;
+    };
+    !is_panel_active || !visible_ids.contains(&id)
+}
+
+fn should_reset_panel_after_clear(current_editor_id: Option<EntityId>, cleared_editor_id: EntityId) -> bool {
+    current_editor_id == Some(cleared_editor_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{bookmark_matches_filter, format_bookmark_address, next_selection_after_delete, resolve_bookmark_selection_at_cursor};
@@ -1399,5 +1413,36 @@ mod tests {
         // Zero-size bookmark matches exact offset
         assert_eq!(resolve_bookmark_selection_at_cursor(&items, None, 50), Some("point"));
         assert_eq!(resolve_bookmark_selection_at_cursor(&items, None, 51), None);
+    }
+
+    #[test]
+    fn test_resolve_visible_selected_id_returns_none_when_filtered_out() {
+        use super::resolve_visible_selected_id;
+
+        assert_eq!(resolve_visible_selected_id(Some("a"), &["a", "b"]), Some("a"));
+        assert_eq!(resolve_visible_selected_id(Some("c"), &["a", "b"]), None);
+        assert_eq!(resolve_visible_selected_id(None, &["a", "b"]), None);
+    }
+
+    #[test]
+    fn test_should_cancel_editing_when_filtered_out_or_inactive() {
+        use super::should_cancel_editing;
+
+        assert!(!should_cancel_editing(None, false, &[]));
+        assert!(!should_cancel_editing(Some("a"), true, &["a", "b"]));
+        assert!(should_cancel_editing(Some("c"), true, &["a", "b"]));
+        assert!(should_cancel_editing(Some("a"), false, &["a", "b"]));
+    }
+
+    #[test]
+    fn test_should_reset_panel_after_clear_checks_matching_editor_id() {
+        use super::should_reset_panel_after_clear;
+        use gpui_kit::EntityId;
+
+        let id1 = EntityId::from(1u64);
+        let id2 = EntityId::from(2u64);
+        assert!(should_reset_panel_after_clear(Some(id1), id1));
+        assert!(!should_reset_panel_after_clear(Some(id2), id1));
+        assert!(!should_reset_panel_after_clear(None, id1));
     }
 }
