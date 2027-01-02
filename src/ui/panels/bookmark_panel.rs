@@ -1112,7 +1112,7 @@ impl BookmarkPanel {
                                         .flex_shrink_0()
                                         .rounded_sm()
                                         .bg(theme.muted)
-                                        .text_size(px(10.0))
+                                        .text_xs()
                                         .text_color(theme.muted_foreground)
                                         .child(t!("panel.bookmark.folded_badge").into_owned()),
                                 )

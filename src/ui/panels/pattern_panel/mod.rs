@@ -870,8 +870,7 @@ impl PatternPanel {
             )
             .child(
                 div()
-                    .w(px(20.0))
-                    .h(px(16.0))
+                    .px_1()
                     .flex_shrink_0()
                     .rounded_sm()
                     .border_1()
@@ -879,7 +878,7 @@ impl PatternPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(10.0))
+                    .text_xs()
                     .font_semibold()
                     .when_some(badge_bg, |el, bg| el.bg(bg))
                     .text_color(badge_fg)
@@ -922,7 +921,7 @@ impl PatternPanel {
                                 .rounded_sm()
                                 .bg(theme.primary.opacity(0.16))
                                 .text_color(theme.primary)
-                                .text_size(px(10.0))
+                                .text_xs()
                                 .whitespace_nowrap()
                                 .flex_shrink_0()
                                 .child(badge_text),
