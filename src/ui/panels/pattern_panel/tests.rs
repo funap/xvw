@@ -105,3 +105,77 @@ fn test_color_picker_conversions_and_featured_swatches() {
         PatternColor::None
     );
 }
+
+#[test]
+fn test_should_show_breaks_truncated_banner_hides_while_scanning_and_tracks_per_editor() {
+    use std::collections::HashMap;
+
+    let mut dismissed: HashMap<u64, u64> = HashMap::new();
+    // Hidden while scanning even if stale truncated flag is still true.
+    assert!(!should_show_breaks_truncated_banner(true, true, &1, 5, &dismissed));
+    // Hidden when not truncated.
+    assert!(!should_show_breaks_truncated_banner(false, false, &1, 5, &dismissed));
+    // Shown when done scanning and truncated.
+    assert!(should_show_breaks_truncated_banner(false, true, &1, 5, &dismissed));
+    // Dismissing editor 1 generation 5 hides only editor 1 at generation 5.
+    dismissed.insert(1, 5);
+    assert!(!should_show_breaks_truncated_banner(false, true, &1, 5, &dismissed));
+    // Editor 2 stays visible at generation 5, and editor 1 reappears on a newer generation.
+    assert!(should_show_breaks_truncated_banner(false, true, &2, 5, &dismissed));
+    assert!(should_show_breaks_truncated_banner(false, true, &1, 6, &dismissed));
+}
+
+#[test]
+fn test_reconcile_form_draft_after_group_delete() {
+    // Editing an existing rule in the deleted group clears the draft.
+    let rule = PatternRule::new("Sync", PatternMode::Hex, "AA 55");
+    let mut edit_in_deleted = Some(PatternFormDraft::from_rule("grp-del".to_string(), &rule));
+    reconcile_form_draft_after_group_delete(&mut edit_in_deleted, "grp-del", "grp-keep");
+    assert!(edit_in_deleted.is_none());
+
+    // Creating a new rule in the deleted group reassigns it to the fallback group.
+    let mut new_in_deleted = Some(PatternFormDraft::new_rule("grp-del".to_string()));
+    reconcile_form_draft_after_group_delete(&mut new_in_deleted, "grp-del", "grp-keep");
+    assert_eq!(new_in_deleted.as_ref().map(|d| d.group_id.as_str()), Some("grp-keep"));
+
+    // Draft targeting another group is left untouched.
+    let mut unrelated = Some(PatternFormDraft::from_rule("grp-other".to_string(), &rule));
+    reconcile_form_draft_after_group_delete(&mut unrelated, "grp-del", "grp-keep");
+    assert_eq!(unrelated.as_ref().map(|d| d.group_id.as_str()), Some("grp-other"));
+}
+
+#[test]
+fn test_rule_validation_cache_reuses_unchanged_inputs() {
+    let mut cache = RuleValidationCache::default();
+    assert!(cache.validate(PatternMode::Hex, "AA 55", false, Encoding::Ascii).is_ok());
+    assert_eq!(cache.recompute_count, 1);
+
+    // Same key hits cache without recompiling.
+    assert!(cache.validate(PatternMode::Hex, "AA 55", false, Encoding::Ascii).is_ok());
+    assert_eq!(cache.recompute_count, 1);
+
+    // Changing any key field recomputes.
+    assert!(cache.validate(PatternMode::Hex, "AA 55 ZZ", false, Encoding::Ascii).is_err());
+    assert_eq!(cache.recompute_count, 2);
+    assert!(cache.validate(PatternMode::Text, "AA 55 ZZ", false, Encoding::Ascii).is_ok());
+    assert_eq!(cache.recompute_count, 3);
+    assert!(cache.validate(PatternMode::Text, "AA 55 ZZ", true, Encoding::Ascii).is_ok());
+    assert_eq!(cache.recompute_count, 4);
+    assert!(cache.validate(PatternMode::Text, "AA 55 ZZ", true, Encoding::Utf8).is_ok());
+    assert_eq!(cache.recompute_count, 5);
+
+    // Alternating back to earlier keys hits the bounded map cache without recomputing.
+    assert!(cache.validate(PatternMode::Hex, "AA 55", false, Encoding::Ascii).is_ok());
+    assert!(cache.validate(PatternMode::Hex, "AA 55 ZZ", false, Encoding::Ascii).is_err());
+    assert_eq!(cache.recompute_count, 5);
+}
+
+#[test]
+fn test_color_picker_anchor_matches_orientation() {
+    use super::color_palette::color_picker_anchor;
+    use crate::core::panel_layout::PanelOrientation;
+    use gpui_kit::Anchor;
+
+    assert_eq!(color_picker_anchor(PanelOrientation::Horizontal), Anchor::BottomLeft);
+    assert_eq!(color_picker_anchor(PanelOrientation::Vertical), Anchor::TopLeft);
+}

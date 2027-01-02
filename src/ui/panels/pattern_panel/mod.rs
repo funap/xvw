@@ -8,8 +8,9 @@ mod tests;
 
 use self::color_palette::{ColorTarget, pattern_color_from_picker, picker_hsla_for, render_color_picker_row};
 use self::model::{
-    MAX_SELECTION_PATTERN_BYTES, PatternFormDraft, format_pattern_encoding_label, format_pattern_rule_tooltip, format_selection_bytes_as_hex,
-    pattern_line_break_label, pattern_mode_badge, pattern_mode_label, pattern_rule_matches_filter, validate_pattern_query,
+    MAX_SELECTION_PATTERN_BYTES, PatternFormDraft, RuleValidationCache, format_pattern_encoding_label, format_pattern_rule_tooltip,
+    format_selection_bytes_as_hex, pattern_line_break_label, pattern_mode_badge, pattern_mode_label, pattern_rule_matches_filter,
+    reconcile_form_draft_after_group_delete, should_show_breaks_truncated_banner, validate_pattern_query,
 };
 use crate::app_state::AppState;
 use crate::core::editor::Editor;
@@ -33,8 +34,11 @@ use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Selectable as _, 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-actions!(pattern_panel, [CancelEdit, SaveEdit, Dismiss]);
+actions!(pattern_panel, [CancelEdit, Dismiss]);
 
 const CONTEXT: &str = "PatternPanel";
 
@@ -59,6 +63,14 @@ struct GroupRenameSession {
     _subscription: Subscription,
 }
 
+type EditorPatternSnap = (Encoding, bool, bool, u64);
+
+fn editor_pattern_snap(editor: &Entity<Editor>, cx: &App) -> EditorPatternSnap {
+    let ed = editor.read(cx);
+    let st = &ed.pattern_state;
+    (ed.options.encoding, st.breaks_truncated, st.is_scanning_breaks, st.generation)
+}
+
 pub struct PatternPanel {
     pub editor: Option<Entity<Editor>>,
     pub focus_handle: FocusHandle,
@@ -69,15 +81,27 @@ pub struct PatternPanel {
     query_input: Entity<InputState>,
     bg_color_picker: Entity<ColorPickerState>,
     fg_color_picker: Entity<ColorPickerState>,
+    validation_cache: RuleValidationCache,
     // Scoped inline group rename session (fresh InputState instance per edited group)
     group_rename: Option<GroupRenameSession>,
     // Single-shot next/prev jump background task
     jump_task: Option<Task<()>>,
-    dismissed_breaks_truncated_key: Option<(EntityId, u64)>,
+    jump_cancel: Option<Arc<AtomicBool>>,
+    jump_generation: u64,
+    dismissed_breaks_truncated: HashMap<EntityId, u64>,
+    last_editor_pattern_snap: Option<EditorPatternSnap>,
     is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     _editor_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Drop for PatternPanel {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.jump_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl EventEmitter<PatternPanelEvent> for PatternPanel {}
@@ -93,20 +117,21 @@ impl PatternPanel {
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&filter_input, window, |_this, _, event: &input::InputEvent, _window, cx| {
-            if matches!(event, input::InputEvent::Change) {
+            if matches!(event, input::InputEvent::Change | input::InputEvent::Focus | input::InputEvent::Blur) {
                 cx.notify();
             }
         }));
-        subscriptions.push(cx.subscribe_in(&name_input, window, |this, _, event: &input::InputEvent, window, cx| {
-            if let input::InputEvent::PressEnter { .. } = event {
-                this.save_form(window, cx);
-            }
-        }));
+        subscriptions.push(
+            cx.subscribe_in(&name_input, window, |this, _, event: &input::InputEvent, window, cx| match event {
+                input::InputEvent::PressEnter { .. } => this.save_form(window, cx),
+                input::InputEvent::Focus | input::InputEvent::Blur => cx.notify(),
+                _ => {}
+            }),
+        );
         subscriptions.push(
             cx.subscribe_in(&query_input, window, |this, _, event: &input::InputEvent, window, cx| match event {
-                input::InputEvent::Change => cx.notify(),
+                input::InputEvent::Change | input::InputEvent::Focus | input::InputEvent::Blur => cx.notify(),
                 input::InputEvent::PressEnter { .. } => this.save_form(window, cx),
-                _ => {}
             }),
         );
         subscriptions.push(cx.subscribe_in(&bg_color_picker, window, |this, _, event: &ColorPickerEvent, _window, cx| {
@@ -117,11 +142,15 @@ impl PatternPanel {
             let ColorPickerEvent::Change(color) = event;
             this.handle_color_picker_change(ColorTarget::Foreground, *color, cx);
         }));
-        subscriptions.push(cx.observe_global::<PatternRegistry>(|_, cx| {
-            cx.notify();
+        subscriptions.push(cx.observe_global::<PatternRegistry>(|this, cx| {
+            if this.is_panel_active {
+                cx.notify();
+            }
         }));
-        subscriptions.push(cx.observe_global::<Appearance>(|_, cx| {
-            cx.notify();
+        subscriptions.push(cx.observe_global::<Appearance>(|this, cx| {
+            if this.is_panel_active {
+                cx.notify();
+            }
         }));
         subscriptions.push(cx.observe_global_in::<Language>(window, |this, window, cx| {
             this.filter_input.update(cx, |input, cx| {
@@ -151,9 +180,13 @@ impl PatternPanel {
             query_input,
             bg_color_picker,
             fg_color_picker,
+            validation_cache: RuleValidationCache::default(),
             group_rename: None,
             jump_task: None,
-            dismissed_breaks_truncated_key: None,
+            jump_cancel: None,
+            jump_generation: 0,
+            dismissed_breaks_truncated: HashMap::new(),
+            last_editor_pattern_snap: None,
             is_panel_active: false,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _editor_subscription: None,
@@ -173,9 +206,19 @@ impl PatternPanel {
             return;
         }
         self.editor = editor.clone();
+        if let Some(cancel) = self.jump_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.jump_generation = self.jump_generation.wrapping_add(1);
         self.jump_task = None;
+        self.last_editor_pattern_snap = editor.as_ref().map(|ed| editor_pattern_snap(ed, cx));
         self._editor_subscription = editor.map(|ed| {
-            cx.observe(&ed, |this, _, cx| {
+            cx.observe(&ed, |this, ed, cx| {
+                let snap = editor_pattern_snap(&ed, cx);
+                if this.last_editor_pattern_snap == Some(snap) {
+                    return;
+                }
+                this.last_editor_pattern_snap = Some(snap);
                 if this.is_panel_active {
                     cx.notify();
                 }
@@ -441,6 +484,7 @@ impl PatternPanel {
         let Some(editor) = self.editor.clone() else {
             return;
         };
+        let editor_id = editor.entity_id();
         let Some((buffer, segments, encoding, anchor_offset)) = ({
             let ed = editor.read(cx);
             let doc = ed.document.read().ok();
@@ -458,18 +502,33 @@ impl PatternPanel {
             return;
         };
 
+        if let Some(prev_cancel) = self.jump_cancel.take() {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        self.jump_generation = self.jump_generation.wrapping_add(1);
+        let jump_gen = self.jump_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.jump_cancel = Some(cancel.clone());
+
         let pattern_service = AppState::global(cx).pattern_service.clone();
         let search_task = if forward {
-            pattern_service.find_next_match(buffer, segments, rule.clone(), encoding, anchor_offset, cx)
+            pattern_service.find_next_match(buffer, segments, rule.clone(), encoding, anchor_offset, cancel.clone(), cx)
         } else {
-            pattern_service.find_prev_match(buffer, segments, rule.clone(), encoding, anchor_offset, cx)
+            pattern_service.find_prev_match(buffer, segments, rule.clone(), encoding, anchor_offset, cancel.clone(), cx)
         };
 
         let rule_label = rule.display_name().to_string();
         self.jump_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = search_task.await;
             let _ = this.update_in(cx, |panel, window, cx| {
+                if panel.jump_generation != jump_gen || cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 panel.jump_task = None;
+                panel.jump_cancel = None;
+                if panel.editor.as_ref().map(Entity::entity_id) != Some(editor_id) {
+                    return;
+                }
                 match result {
                     Ok(Some((range, wrapped))) => {
                         if let Some(ed) = &panel.editor {
@@ -497,14 +556,15 @@ impl PatternPanel {
         }));
     }
 
-    fn render_editor_form(&self, draft: &PatternFormDraft, groups: &[PatternGroup], cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_editor_form(&mut self, draft: &PatternFormDraft, groups: &[PatternGroup], cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let query_text = self.query_input.read(cx).value().to_string();
         let effective_enc = draft.encoding.unwrap_or_else(|| self.current_encoding(cx));
         let validation_err = if query_text.is_empty() {
             None
         } else {
-            validate_pattern_query(draft.mode, &query_text, draft.case_insensitive, effective_enc)
+            self.validation_cache
+                .validate(draft.mode, &query_text, draft.case_insensitive, effective_enc)
                 .err()
                 .map(|e| format_search_parse_error(&e))
         };
@@ -687,9 +747,6 @@ impl PatternPanel {
             .on_action(cx.listener(|this, _: &CancelEdit, window, cx| {
                 this.cancel_edit(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &SaveEdit, window, cx| {
-                this.save_form(window, cx);
-            }))
             .p_2()
             .gap_2()
             .bg(theme.background)
@@ -752,6 +809,7 @@ impl PatternPanel {
                         t!("panel.pattern.field_bg_color").into_owned(),
                         draft.bg_color,
                         &self.bg_color_picker,
+                        self.orientation,
                         cx,
                     ))
                     .child(render_color_picker_row(
@@ -759,6 +817,7 @@ impl PatternPanel {
                         t!("panel.pattern.field_fg_color").into_owned(),
                         draft.fg_color,
                         &self.fg_color_picker,
+                        self.orientation,
                         cx,
                     )),
             )
@@ -818,7 +877,7 @@ impl PatternPanel {
 
     #[allow(clippy::too_many_arguments)]
     fn render_rule_row(
-        &self,
+        &mut self,
         group: &PatternGroup,
         rule: &PatternRule,
         rule_idx: usize,
@@ -838,7 +897,9 @@ impl PatternPanel {
         let is_editing_this = self.form_draft.as_ref().and_then(|d| d.editing_rule_id.as_deref()) == Some(rule.id.as_str());
 
         let effective_enc = rule.encoding.unwrap_or(editor_encoding);
-        let syntax_error = validate_pattern_query(rule.mode, &rule.query, rule.case_insensitive, effective_enc)
+        let syntax_error = self
+            .validation_cache
+            .validate(rule.mode, &rule.query, rule.case_insensitive, effective_enc)
             .err()
             .map(|e| format_search_parse_error(&e));
 
@@ -1047,10 +1108,20 @@ impl PatternPanel {
                 .child(actions_row)
         };
 
-        row_body.when_some(
-            self.form_draft.as_ref().filter(|d| d.editing_rule_id.as_deref() == Some(rule.id.as_str())),
-            |el, draft| el.child(self.render_editor_form(draft, groups, cx)),
-        )
+        let inline_draft = self
+            .form_draft
+            .as_ref()
+            .filter(|d| d.editing_rule_id.as_deref() == Some(rule.id.as_str()))
+            .cloned();
+        let inline_form = inline_draft.map(|draft| {
+            let form = self.render_editor_form(&draft, groups, cx);
+            if is_horizontal {
+                div().w_full().max_w(px(360.0)).min_w_0().child(form).into_any_element()
+            } else {
+                form.into_any_element()
+            }
+        });
+        row_body.when_some(inline_form, |el, form| el.child(form))
     }
 }
 
@@ -1069,18 +1140,26 @@ impl Focusable for PatternPanel {
 impl Render for PatternPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let is_focused = self.focus_handle.is_focused(window);
+        let is_focused = self.focus_handle.contains_focused(window, cx);
         let has_editor = self.editor.is_some();
         let editor_encoding = self.current_encoding(cx);
         let breaks_truncated_key = self.editor.as_ref().and_then(|ed| {
             let st = &ed.read(cx).pattern_state;
-            st.breaks_truncated.then(|| (ed.entity_id(), st.generation))
+            let ed_id = ed.entity_id();
+            should_show_breaks_truncated_banner(
+                st.is_scanning_breaks,
+                st.breaks_truncated,
+                &ed_id,
+                st.generation,
+                &self.dismissed_breaks_truncated,
+            )
+            .then_some((ed_id, st.generation))
         });
-        let breaks_truncated_banner: Option<AnyElement> = breaks_truncated_key.filter(|key| self.dismissed_breaks_truncated_key != Some(*key)).map(|key| {
+        let breaks_truncated_banner: Option<AnyElement> = breaks_truncated_key.map(|(ed_id, generation)| {
             let close_btn = crate::ui::panels::panel_banner_close_button(
                 "dismiss-pattern-breaks-warning",
                 cx.listener(move |this, _, _, cx| {
-                    this.dismissed_breaks_truncated_key = Some(key);
+                    this.dismissed_breaks_truncated.insert(ed_id, generation);
                     cx.notify();
                 }),
             )
@@ -1183,11 +1262,9 @@ impl Render for PatternPanel {
             ))
         };
 
-        let new_rule_form = self
-            .form_draft
-            .as_ref()
-            .filter(|d| d.editing_rule_id.is_none())
-            .map(|draft| self.render_editor_form(draft, &collection.groups, cx).into_any_element());
+        let new_rule_draft = self.form_draft.as_ref().filter(|d| d.editing_rule_id.is_none()).cloned();
+        let new_rule_form = new_rule_draft.map(|draft| self.render_editor_form(&draft, &collection.groups, cx).into_any_element());
+        let active_edit_rule_id = self.form_draft.as_ref().and_then(|d| d.editing_rule_id.clone());
 
         let mut list_content = v_flex().w_full().min_w_0();
 
@@ -1197,8 +1274,9 @@ impl Render for PatternPanel {
                 .rules
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| pattern_rule_matches_filter(r, &group.name, &filter_query))
+                .filter(|(_, r)| pattern_rule_matches_filter(r, &group.name, &filter_query) || active_edit_rule_id.as_deref() == Some(r.id.as_str()))
                 .collect();
+            let group_has_active_edit = active_edit_rule_id.as_deref().is_some_and(|rid| group.rules.iter().any(|r| r.id == rid));
 
             if !filter_query.trim().is_empty() && matching_rules.is_empty() {
                 continue;
@@ -1366,9 +1444,17 @@ impl Render for PatternPanel {
                                         if this.group_rename.as_ref().is_some_and(|s| s.group_id == gid) {
                                             this.group_rename = None;
                                         }
-                                        PatternRegistry::mutate(cx, |col| {
+                                        let fallback_gid = PatternRegistry::mutate(cx, |col| {
                                             col.remove_group(&gid);
+                                            col.groups.first().map(|g| g.id.clone()).unwrap_or_default()
                                         });
+                                        let had_draft = this.form_draft.is_some();
+                                        let prev_editing = this.form_draft.as_ref().and_then(|d| d.editing_rule_id.clone());
+                                        reconcile_form_draft_after_group_delete(&mut this.form_draft, &gid, &fallback_gid);
+                                        if had_draft && this.form_draft.is_none() && prev_editing.is_some() {
+                                            this.close_color_pickers(cx);
+                                        }
+                                        cx.notify();
                                     })),
                             )
                         }),
@@ -1376,8 +1462,11 @@ impl Render for PatternPanel {
 
             list_content = list_content.child(group_header);
 
-            if !group.collapsed {
+            if !group.collapsed || group_has_active_edit {
                 for (rule_idx, rule) in matching_rules {
+                    if group.collapsed && active_edit_rule_id.as_deref() != Some(rule.id.as_str()) {
+                        continue;
+                    }
                     list_content = list_content.child(self.render_rule_row(
                         group,
                         rule,
@@ -1468,12 +1557,19 @@ impl Render for PatternPanel {
             .id("pattern-panel")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                }),
+            )
             .on_action(cx.listener(|_this, _: &Dismiss, window, cx| {
                 window.dispatch_action(Box::new(crate::actions::FocusHexView), cx);
             }))
             .size_full()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .bg(theme.sidebar);
 
         if is_horizontal {
@@ -1562,7 +1658,17 @@ impl Render for PatternPanel {
                 )
                 .children(breaks_truncated_banner)
                 .when_some(new_rule_form, |el, form| {
-                    el.child(div().p_2().border_b_1().border_color(theme.border).child(form))
+                    el.child(
+                        div()
+                            .id("pattern-new-form-scroll")
+                            .max_h(px(280.0))
+                            .flex_shrink_0()
+                            .overflow_y_scroll()
+                            .p_2()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(form),
+                    )
                 })
                 .child(
                     div()

@@ -133,3 +133,68 @@ impl PatternFormDraft {
         }
     }
 }
+
+/// Decides whether the breaks-truncated warning banner should be shown for an editor.
+pub fn should_show_breaks_truncated_banner<K: Eq + std::hash::Hash>(
+    is_scanning_breaks: bool,
+    breaks_truncated: bool,
+    editor_id: &K,
+    generation: u64,
+    dismissed: &std::collections::HashMap<K, u64>,
+) -> bool {
+    if is_scanning_breaks || !breaks_truncated {
+        return false;
+    }
+    dismissed.get(editor_id).copied() != Some(generation)
+}
+
+/// Reconciles `draft` after deleting `deleted_group_id`.
+///
+/// Clears the draft if editing an existing rule belonging to the deleted group,
+/// reassigns `group_id` to `fallback_group_id` if creating a new rule in that group,
+/// and leaves drafts targeting other groups untouched.
+pub fn reconcile_form_draft_after_group_delete(draft: &mut Option<PatternFormDraft>, deleted_group_id: &str, fallback_group_id: &str) {
+    let Some(current) = draft.as_mut() else {
+        return;
+    };
+    if current.group_id != deleted_group_id {
+        return;
+    }
+    if current.editing_rule_id.is_some() {
+        *draft = None;
+    } else {
+        current.group_id = fallback_group_id.to_string();
+    }
+}
+
+/// Maximum number of distinct `(mode, query, case_insensitive, encoding)` entries kept in [`RuleValidationCache`].
+const RULE_VALIDATION_CACHE_CAP: usize = 256;
+
+type RuleValidationKey = (PatternMode, String, bool, Encoding);
+
+/// Caches query validation results keyed by `(mode, query, case_insensitive, encoding)` across renders.
+#[derive(Clone, Debug, Default)]
+pub struct RuleValidationCache {
+    entries: std::collections::HashMap<RuleValidationKey, Result<(), SearchParseError>>,
+    #[cfg(test)]
+    pub recompute_count: usize,
+}
+
+impl RuleValidationCache {
+    pub fn validate(&mut self, mode: PatternMode, query: &str, case_insensitive: bool, encoding: Encoding) -> Result<(), SearchParseError> {
+        let key = (mode, query.to_string(), case_insensitive, encoding);
+        if let Some(cached) = self.entries.get(&key) {
+            return cached.clone();
+        }
+        #[cfg(test)]
+        {
+            self.recompute_count += 1;
+        }
+        let res = validate_pattern_query(mode, query, case_insensitive, encoding);
+        if self.entries.len() >= RULE_VALIDATION_CACHE_CAP {
+            self.entries.clear();
+        }
+        self.entries.insert(key, res.clone());
+        res
+    }
+}
