@@ -21,13 +21,15 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size, StyledEx
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
-use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use model::ChecksumPanelEvent;
 use model::{
-    AUTO_CALC_MAX_BYTES, CachedChecksumState, CalculationRange, CalculationSignature, SYNC_CALC_MAX_BYTES, format_byte_size, resolve_target_range,
-    selected_range_for_checksum, split_hex_chunks, step_algorithm_selection, truncate_menu_preview,
+    AUTO_CALC_MAX_BYTES, CachedChecksumState, CalculationRange, CalculationSignature, ChecksumStateCache, MAX_CACHED_CHECKSUM_STATES, SYNC_CALC_MAX_BYTES,
+    format_byte_size, resolve_target_range, selected_range_for_checksum, should_auto_start_calculation, split_hex_chunks, step_algorithm_selection,
+    truncate_menu_preview,
 };
 
 impl EventEmitter<ChecksumPanelEvent> for ChecksumPanel {}
@@ -92,12 +94,23 @@ pub struct ChecksumPanel {
     computed_signature: Option<CalculationSignature>,
     calculating_signature: Option<CalculationSignature>,
     last_observed_signature: Option<CalculationSignature>,
-    cached_states: HashMap<EntityId, CachedChecksumState>,
+    suppressed_signature: Option<CalculationSignature>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    scroll_handle: ScrollHandle,
+    cached_states: ChecksumStateCache,
     _editor_subscription: Option<Subscription>,
     _compare_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
     _language_subscription: Subscription,
     calculation_task: Option<Task<()>>,
+}
+
+impl Drop for ChecksumPanel {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel_flag.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl ChecksumPanel {
@@ -111,8 +124,10 @@ impl ChecksumPanel {
             }
         });
 
-        let hex_case_subscription = cx.observe_global::<HexCase>(|_this, cx| {
-            cx.notify();
+        let hex_case_subscription = cx.observe_global::<HexCase>(|this, cx| {
+            if this.is_panel_active {
+                cx.notify();
+            }
         });
 
         let language_subscription = cx.observe_global_in::<Language>(window, |this, window, cx| {
@@ -137,7 +152,10 @@ impl ChecksumPanel {
             computed_signature: None,
             calculating_signature: None,
             last_observed_signature: None,
-            cached_states: HashMap::new(),
+            suppressed_signature: None,
+            cancel_flag: None,
+            scroll_handle: ScrollHandle::new(),
+            cached_states: ChecksumStateCache::new(MAX_CACHED_CHECKSUM_STATES),
             _editor_subscription: None,
             _compare_subscription: Some(compare_subscription),
             _hex_case_subscription: hex_case_subscription,
@@ -172,7 +190,6 @@ impl ChecksumPanel {
         let current_editor_id = self.editor.as_ref().map(Entity::entity_id);
         let next_editor_id = editor.as_ref().map(Entity::entity_id);
         if current_editor_id == next_editor_id {
-            cx.notify();
             return;
         }
 
@@ -183,6 +200,7 @@ impl ChecksumPanel {
         self.results = None;
         self.computed_signature = None;
         self.last_observed_signature = None;
+        self.suppressed_signature = None;
         self.selected_algorithm = None;
 
         if let Some(editor_id) = next_editor_id {
@@ -212,13 +230,14 @@ impl ChecksumPanel {
                 results: self.results.take(),
                 computed_signature: self.computed_signature.take(),
                 last_observed_signature: self.last_observed_signature.take(),
+                suppressed_signature: self.suppressed_signature.take(),
                 selected_algorithm: self.selected_algorithm,
             },
         );
     }
 
     fn restore_cached_state(&mut self, editor_id: EntityId) {
-        let Some(cached) = self.cached_states.remove(&editor_id) else {
+        let Some(cached) = self.cached_states.take(editor_id) else {
             return;
         };
         self.calculation_range = cached.calculation_range;
@@ -226,6 +245,7 @@ impl ChecksumPanel {
         self.results = cached.results;
         self.computed_signature = cached.computed_signature;
         self.last_observed_signature = cached.last_observed_signature;
+        self.suppressed_signature = cached.suppressed_signature;
         self.selected_algorithm = cached.selected_algorithm;
     }
 
@@ -262,9 +282,17 @@ impl ChecksumPanel {
 
     fn cancel_in_flight_task(&mut self) {
         self.calculation_generation = self.calculation_generation.wrapping_add(1);
+        if let Some(cancel) = self.cancel_flag.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.calculation_task = None;
         self.calculating_signature = None;
         self.is_calculating = false;
+    }
+
+    fn cancel_calculation_by_user(&mut self, cx: &App) {
+        self.cancel_in_flight_task();
+        self.suppressed_signature = self.current_signature(cx);
     }
 
     fn invalidate_calculation(&mut self, cx: &App) {
@@ -272,6 +300,11 @@ impl ChecksumPanel {
         self.results = None;
         self.computed_signature = None;
         self.last_observed_signature = self.current_signature(cx);
+    }
+
+    fn invalidate_calculation_by_user(&mut self, cx: &App) {
+        self.invalidate_calculation(cx);
+        self.suppressed_signature = self.last_observed_signature.clone();
     }
 
     fn dismiss(&mut self, _: &Dismiss, _window: &mut Window, cx: &mut Context<Self>) {
@@ -284,8 +317,28 @@ impl ChecksumPanel {
     }
 
     fn clear_results_action(&mut self, _: &ClearResults, _: &mut Window, cx: &mut Context<Self>) {
-        self.invalidate_calculation(cx);
+        self.invalidate_calculation_by_user(cx);
         cx.notify();
+    }
+
+    fn scroll_to_algorithm(&self, algo: ChecksumAlgorithm) {
+        let mut child_idx = 0usize;
+        for &cat in ChecksumCategory::ALL {
+            let mut has_any = false;
+            for &candidate in ChecksumAlgorithm::ALL {
+                if candidate.category() == cat {
+                    if !has_any {
+                        child_idx += 1;
+                        has_any = true;
+                    }
+                    if candidate == algo {
+                        self.scroll_handle.scroll_to_item(child_idx);
+                        return;
+                    }
+                    child_idx += 1;
+                }
+            }
+        }
     }
 
     fn select_prev_row(&mut self, _: &SelectPrevRow, _: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +348,9 @@ impl ChecksumPanel {
         let next = step_algorithm_selection(self.selected_algorithm, false);
         if next != self.selected_algorithm {
             self.selected_algorithm = next;
+            if let Some(algo) = next {
+                self.scroll_to_algorithm(algo);
+            }
             cx.notify();
         }
     }
@@ -306,6 +362,9 @@ impl ChecksumPanel {
         let next = step_algorithm_selection(self.selected_algorithm, true);
         if next != self.selected_algorithm {
             self.selected_algorithm = next;
+            if let Some(algo) = next {
+                self.scroll_to_algorithm(algo);
+            }
             cx.notify();
         }
     }
@@ -333,22 +392,21 @@ impl ChecksumPanel {
         let current_sig = self.current_signature(cx);
         if current_sig == self.last_observed_signature {
             // Even if signature hasn't changed, if auto_calculate is enabled and we haven't computed yet
-            // (for example, when first activating the panel or turning Auto ON), compute if needed.
-            if self.auto_calculate
-                && self.computed_signature != current_sig
-                && self.calculating_signature != current_sig
-                && current_sig
-                    .as_ref()
-                    .is_some_and(|s| !s.byte_range.is_empty() && s.byte_range.len() <= AUTO_CALC_MAX_BYTES)
-            {
+            // (and the user has not explicitly cleared/cancelled this signature), compute if needed.
+            if should_auto_start_calculation(
+                self.auto_calculate,
+                current_sig.as_ref(),
+                self.computed_signature.as_ref(),
+                self.calculating_signature.as_ref(),
+                self.suppressed_signature.as_ref(),
+            ) {
                 self.start_calculation(false, cx);
-                return;
             }
-            cx.notify();
             return;
         }
 
         self.last_observed_signature = current_sig;
+        self.suppressed_signature = None;
         if self.auto_calculate {
             self.start_calculation(false, cx);
         } else {
@@ -365,6 +423,9 @@ impl ChecksumPanel {
     /// When `force_manual` is true, the 1 MB automatic calculation limit is bypassed.
     pub fn start_calculation(&mut self, force_manual: bool, cx: &mut Context<Self>) {
         self.cancel_in_flight_task();
+        if force_manual {
+            self.suppressed_signature = None;
+        }
 
         let (Some(sig), Some(editor_entity)) = (self.current_signature(cx), self.editor.clone()) else {
             self.results = None;
@@ -411,6 +472,9 @@ impl ChecksumPanel {
         }
 
         let generation = self.calculation_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        self.cancel_flag = Some(cancel);
         self.is_calculating = true;
         self.calculating_signature = Some(sig.clone());
         cx.notify();
@@ -419,13 +483,17 @@ impl ChecksumPanel {
         let sig_for_done = sig;
 
         let task = cx.spawn(async move |this, cx| {
-            let results = cx
+            let results_opt = cx
                 .background_executor()
                 .spawn(async move {
                     let slice = buffer.get_range(range.start, range.len());
-                    ChecksumResults::compute(slice, range.start, range.end)
+                    ChecksumResults::compute_cancellable(slice, range.start, range.end, &cancel_bg)
                 })
                 .await;
+
+            let Some(results) = results_opt else {
+                return;
+            };
 
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
@@ -433,6 +501,7 @@ impl ChecksumPanel {
                         return;
                     }
                     this.calculation_task = None;
+                    this.cancel_flag = None;
                     this.calculating_signature = None;
                     this.is_calculating = false;
                     this.results = Some(results);
@@ -564,8 +633,9 @@ impl ChecksumPanel {
             .tooltip(t!("panel.common.copy_value").into_owned())
             .with_size(Size::XSmall)
             .on_copied(move |_, window, cx| {
-                view_handle.update(cx, |this, _| {
+                view_handle.update(cx, |this, cx| {
                     this.selected_algorithm = Some(algo);
+                    cx.notify();
                 });
                 window.push_notification(Notification::info(t!("panel.checksum.copied_algo_value", algo = algo.label()).into_owned()), cx);
             });
@@ -688,8 +758,9 @@ impl ChecksumPanel {
             .tooltip(t!("panel.common.copy_value").into_owned())
             .with_size(Size::XSmall)
             .on_copied(move |_, window, cx| {
-                view_handle.update(cx, |this, _| {
+                view_handle.update(cx, |this, cx| {
                     this.selected_algorithm = Some(algo);
+                    cx.notify();
                 });
                 window.push_notification(Notification::info(t!("panel.checksum.copied_algo_value", algo = algo.label()).into_owned()), cx);
             });
@@ -777,7 +848,7 @@ impl ChecksumPanel {
                 .tooltip(t!("panel.common.clear_results").into_owned())
                 .disabled(!can_clear)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.invalidate_calculation(cx);
+                    this.invalidate_calculation_by_user(cx);
                     cx.notify();
                 })),
         );
@@ -894,18 +965,28 @@ impl ChecksumPanel {
                         }
                     })),
             )
-            .child(
+            .child(if self.is_calculating {
+                Button::new("calc_cancel_button")
+                    .label(t!("common.cancel").into_owned())
+                    .icon(IconName::Close)
+                    .danger()
+                    .with_size(Size::XSmall)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cancel_calculation_by_user(cx);
+                        cx.notify();
+                    }))
+            } else {
                 Button::new("calc_button")
                     .label(t!("panel.checksum.calculate_btn").into_owned())
                     .icon(IconName::Calculator)
                     .primary()
                     .with_size(Size::XSmall)
-                    .disabled(data_len == 0 || self.is_calculating)
+                    .disabled(data_len == 0)
                     .tooltip(t!("panel.checksum.calculate_tooltip").into_owned())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.start_calculation(true, cx);
-                    })),
-            )
+                    }))
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1042,7 +1123,7 @@ impl ChecksumPanel {
                         .px_1p5()
                         .py_0p5()
                         .rounded_xs()
-                        .bg(theme.secondary)
+                        .bg(theme.muted)
                         .font_family(font_family.to_string())
                         .text_xs()
                         .text_color(theme.muted_foreground)
@@ -1256,20 +1337,16 @@ impl Render for ChecksumPanel {
         let is_input_focused = self.compare_input.read(cx).focus_handle(cx).is_focused(window);
         let is_focused = self.focus_handle.is_focused(window) || is_input_focused;
 
+        let current_sig = self.current_signature(cx);
         let mut total_len = 0;
         let mut target_range = 0..0;
         let mut start_addr = 0;
         let mut end_addr = 0;
 
-        if let Some(editor_entity) = &self.editor {
+        if let (Some(editor_entity), Some(sig)) = (&self.editor, &current_sig) {
             let editor = editor_entity.read(cx);
-            total_len = editor.total_size();
-            let selected_range = if self.calculation_range == CalculationRange::Selection {
-                selected_range_for_checksum(editor)
-            } else {
-                None
-            };
-            target_range = resolve_target_range(self.calculation_range, selected_range, total_len);
+            total_len = sig.total_len;
+            target_range = sig.byte_range.clone();
             if !target_range.is_empty() {
                 let end_inclusive = target_range.end.saturating_sub(1);
                 start_addr = editor.offset_to_address(target_range.start);
@@ -1278,20 +1355,12 @@ impl Render for ChecksumPanel {
         }
 
         let data_len = target_range.len();
-        let current_sig = self.current_signature(cx);
         let is_outdated = self.is_results_outdated(current_sig.as_ref());
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let font_family = cx.global::<Appearance>().font_family.clone();
 
         let all_formatted = self.format_all_results(hex_case);
         let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
-        let header_badge = if self.is_calculating {
-            Some(crate::ui::panels::panel_badge(t!("panel.checksum.calculating_badge").into_owned(), &theme).into_any_element())
-        } else if is_outdated {
-            Some(crate::ui::panels::panel_badge(t!("panel.checksum.pinned_badge").into_owned(), &theme).into_any_element())
-        } else {
-            None
-        };
 
         let compare_query = self.compare_input.read(cx).value().to_string();
         let compare_status = self
@@ -1305,20 +1374,19 @@ impl Render for ChecksumPanel {
         let context_focus_handle = self.focus_handle.clone();
         let container = crate::ui::panels::panel_container(is_focused, &theme);
 
-        let results_container = if let Some(res) = &self.results {
+        let results_body = if let Some(res) = &self.results {
             let matched_algos = match &compare_status {
                 ChecksumCompareStatus::Matched(list) => list.as_slice(),
                 _ => &[],
             };
 
             if is_horizontal {
-                let mut render_col = |cat: ChecksumCategory, min_w: f32, has_border: bool| {
+                let mut render_col = |cat: ChecksumCategory, min_w: f32| {
                     let cat_algos: Vec<ChecksumAlgorithm> = ChecksumAlgorithm::ALL.iter().copied().filter(|a| a.category() == cat).collect();
                     let mut col = v_flex()
                         .flex_1()
                         .min_w(px(min_w))
                         .gap_0p5()
-                        .when(has_border, |el| el.border_r_1().border_color(theme.border).pr_2())
                         .child(crate::ui::panels::panel_section_header_compact(checksum_category_label(cat), true, &theme));
                     for algo in cat_algos {
                         let is_matched = matched_algos.contains(&algo);
@@ -1346,13 +1414,22 @@ impl Render for ChecksumPanel {
                             .flex_wrap()
                             .items_start()
                             .gap_2()
-                            .child(render_col(ChecksumCategory::Sums, 180.0, true))
-                            .child(render_col(ChecksumCategory::Crc, 200.0, true))
-                            .child(render_col(ChecksumCategory::Crypto, 260.0, false)),
+                            .child(render_col(ChecksumCategory::Sums, 180.0))
+                            .child(render_col(ChecksumCategory::Crc, 200.0))
+                            .child(render_col(ChecksumCategory::Crypto, 260.0)),
                     )
                     .into_any_element()
             } else {
-                let mut rows = v_flex().flex_1().min_h_0().min_w_0().py_2().pl_2().pr_1().gap_0p5();
+                let mut rows = v_flex()
+                    .id("checksum-results-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .py_2()
+                    .pl_2()
+                    .pr_1()
+                    .gap_0p5()
+                    .track_scroll(&self.scroll_handle);
 
                 for &cat in ChecksumCategory::ALL {
                     let cat_algos: Vec<ChecksumAlgorithm> = ChecksumAlgorithm::ALL.iter().copied().filter(|a| a.category() == cat).collect();
@@ -1380,7 +1457,7 @@ impl Render for ChecksumPanel {
                 .ghost()
                 .with_size(Size::XSmall)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.cancel_in_flight_task();
+                    this.cancel_calculation_by_user(cx);
                     cx.notify();
                 }))
                 .into_any_element();
@@ -1396,6 +1473,63 @@ impl Render for ChecksumPanel {
         } else {
             self.render_empty_state(total_len, data_len, &theme, cx)
         };
+
+        let results_container = v_flex()
+            .id("checksum-results-area")
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .context_menu(move |menu, _window, cx| {
+                let (selected_algo, results_opt) = {
+                    let this = context_view.read(cx);
+                    (this.selected_algorithm, this.results.clone())
+                };
+                let Some(res) = results_opt else {
+                    return menu;
+                };
+                let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
+                let all_text = res.format_all_with_case(hex_case);
+                let mut menu = menu.action_context(context_focus_handle.clone());
+
+                if let Some(algo) = selected_algo {
+                    let label = algo.label();
+                    let copy_val = res.format_hex_with_case(algo, hex_case);
+                    let raw_hex = res.format_raw_hex_with_case(algo, hex_case);
+                    let val_preview = truncate_menu_preview(&copy_val, 20);
+                    let row_copy = format!("{}: {}", label, copy_val);
+
+                    menu = menu.menu_with_icon(
+                        t!("panel.checksum.menu_copy_value", preview = &val_preview).into_owned(),
+                        IconName::Copy,
+                        Box::new(CopyValue { algo, value: copy_val.clone() }),
+                    );
+
+                    if copy_val.starts_with("0x") {
+                        menu = menu.menu_with_icon(
+                            t!("panel.checksum.menu_copy_raw_hex", preview = truncate_menu_preview(&raw_hex, 20)).into_owned(),
+                            IconName::Copy,
+                            Box::new(CopyRawHex { algo, value: raw_hex }),
+                        );
+                    }
+
+                    menu = menu
+                        .menu_with_icon(
+                            t!("panel.checksum.menu_copy_row", label = label, preview = &val_preview).into_owned(),
+                            IconName::Copy,
+                            Box::new(CopyRow { algo, text: row_copy }),
+                        )
+                        .separator();
+                }
+
+                menu.menu_with_icon(
+                    t!("panel.checksum.menu_copy_all").into_owned(),
+                    IconName::Copy,
+                    Box::new(CopyAllChecksums { text: all_text }),
+                )
+            })
+            .child(results_body);
 
         let main_area = if is_horizontal {
             let compact_target: AnyElement = if self.editor.is_none() {
@@ -1558,6 +1692,14 @@ impl Render for ChecksumPanel {
                 }
             };
 
+            let header_badge = if self.is_calculating {
+                Some(crate::ui::panels::panel_badge(t!("panel.checksum.calculating_badge").into_owned(), &theme).into_any_element())
+            } else if is_outdated {
+                Some(crate::ui::panels::panel_badge(t!("panel.checksum.pinned_badge").into_owned(), &theme).into_any_element())
+            } else {
+                None
+            };
+
             let top_bar = h_flex()
                 .w_full()
                 .flex_wrap()
@@ -1666,7 +1808,7 @@ impl Render for ChecksumPanel {
                     .tooltip(t!("panel.common.clear_results").into_owned())
                     .disabled(!can_clear)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.invalidate_calculation(cx);
+                        this.invalidate_calculation_by_user(cx);
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -1748,48 +1890,6 @@ impl Render for ChecksumPanel {
                     }
                 }),
             )
-            .context_menu(move |menu, _window, cx| {
-                let (selected_algo, results_opt) = {
-                    let this = context_view.read(cx);
-                    (this.selected_algorithm, this.results.clone())
-                };
-                let (Some(algo), Some(res)) = (selected_algo, results_opt) else {
-                    return menu;
-                };
-                let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
-                let label = algo.label();
-                let copy_val = res.format_hex_with_case(algo, hex_case);
-                let raw_hex = res.format_raw_hex_with_case(algo, hex_case);
-                let all_text = res.format_all_with_case(hex_case);
-                let val_preview = truncate_menu_preview(&copy_val, 20);
-                let row_copy = format!("{}: {}", label, copy_val);
-
-                let mut menu = menu.action_context(context_focus_handle.clone()).menu_with_icon(
-                    t!("panel.checksum.menu_copy_value", preview = &val_preview).into_owned(),
-                    IconName::Copy,
-                    Box::new(CopyValue { algo, value: copy_val.clone() }),
-                );
-
-                if copy_val.starts_with("0x") {
-                    menu = menu.menu_with_icon(
-                        t!("panel.checksum.menu_copy_raw_hex", preview = truncate_menu_preview(&raw_hex, 20)).into_owned(),
-                        IconName::Copy,
-                        Box::new(CopyRawHex { algo, value: raw_hex }),
-                    );
-                }
-
-                menu.menu_with_icon(
-                    t!("panel.checksum.menu_copy_row", label = label, preview = &val_preview).into_owned(),
-                    IconName::Copy,
-                    Box::new(CopyRow { algo, text: row_copy }),
-                )
-                .separator()
-                .menu_with_icon(
-                    t!("panel.checksum.menu_copy_all").into_owned(),
-                    IconName::Copy,
-                    Box::new(CopyAllChecksums { text: all_text }),
-                )
-            })
             .child(main_area)
     }
 }

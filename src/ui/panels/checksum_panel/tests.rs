@@ -54,3 +54,64 @@ fn test_step_algorithm_selection_stops_at_boundaries() {
     assert_eq!(step_algorithm_selection(Some(last), true), Some(last));
     assert_eq!(step_algorithm_selection(Some(last), false), Some(prev_last));
 }
+
+#[test]
+fn test_split_hex_chunks_and_truncate_handle_multibyte_utf8() {
+    let text = "あいうえおかきくけこ";
+    let chunks = split_hex_chunks(text, 3);
+    assert_eq!(chunks.concat(), text);
+
+    let truncated = truncate_menu_preview(text, 8);
+    assert!(truncated.contains("..."));
+    assert!(truncated.is_char_boundary(0));
+}
+
+#[test]
+fn test_should_auto_start_calculation_respects_suppressed_signature() {
+    use super::model::{CalculationSignature, should_auto_start_calculation};
+
+    let sig = CalculationSignature {
+        editor_id: gpui_kit::EntityId::from(1u64),
+        content_state: 1,
+        total_len: 64,
+        range_mode: CalculationRange::EntireFile,
+        byte_range: 0..64,
+    };
+    let other_sig = CalculationSignature {
+        content_state: 2,
+        ..sig.clone()
+    };
+
+    assert!(should_auto_start_calculation(true, Some(&sig), None, None, None));
+    assert!(!should_auto_start_calculation(true, Some(&sig), None, None, Some(&sig)));
+    assert!(should_auto_start_calculation(true, Some(&other_sig), None, None, Some(&sig)));
+    assert!(!should_auto_start_calculation(false, Some(&sig), None, None, None));
+}
+
+#[test]
+fn test_checksum_state_cache_evicts_lru() {
+    use super::model::{CachedChecksumState, ChecksumStateCache};
+
+    let make_state = || CachedChecksumState {
+        calculation_range: CalculationRange::EntireFile,
+        auto_calculate: true,
+        results: None,
+        computed_signature: None,
+        last_observed_signature: None,
+        suppressed_signature: None,
+        selected_algorithm: None,
+    };
+
+    let mut cache = ChecksumStateCache::new(2);
+    let id1 = gpui_kit::EntityId::from(1u64);
+    let id2 = gpui_kit::EntityId::from(2u64);
+    let id3 = gpui_kit::EntityId::from(3u64);
+    cache.insert(id1, make_state());
+    cache.insert(id2, make_state());
+    cache.insert(id3, make_state());
+
+    assert_eq!(cache.len(), 2);
+    assert!(cache.take(id1).is_none());
+    assert!(cache.take(id2).is_some());
+    assert!(cache.take(id3).is_some());
+}
