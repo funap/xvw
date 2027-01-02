@@ -20,7 +20,7 @@ pub struct StringMatch {
 /// not returned as separate matches. `min_chars` counts decoded characters;
 /// for UTF-16, surrogate pairs count as one character.
 pub fn find_strings(data: &[u8], encoding: Encoding, min_chars: usize) -> Vec<StringMatch> {
-    find_strings_impl(data, encoding, min_chars, None)
+    find_strings_impl(data, encoding, min_chars, None, None).unwrap_or_default()
 }
 
 /// Finds printable strings while limiting the number of returned matches.
@@ -33,7 +33,7 @@ pub fn find_strings_limited(data: &[u8], encoding: Encoding, min_chars: usize, m
     }
 
     let scan_limit = max_results.saturating_add(1);
-    let mut matches = find_strings_impl(data, encoding, min_chars, Some(scan_limit));
+    let mut matches = find_strings_impl(data, encoding, min_chars, Some(scan_limit), None).unwrap_or_default();
     let is_truncated = matches.len() > max_results;
     if is_truncated {
         matches.truncate(max_results);
@@ -98,22 +98,118 @@ pub fn find_strings_segmented_limited(
     (all_matches, is_truncated)
 }
 
+/// Finds printable strings across multiple buffer segments while honoring a cooperative cancel flag.
+///
+/// Returns `None` when cancelled before completion.
+pub fn find_strings_segmented_limited_cancellable(
+    data: &[u8],
+    ranges: &[std::ops::Range<usize>],
+    encoding: Encoding,
+    min_chars: usize,
+    max_results: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<(Vec<StringMatch>, bool)> {
+    use std::sync::atomic::Ordering;
+
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+
+    if ranges.is_empty() {
+        if max_results == usize::MAX {
+            return find_strings_impl(data, encoding, min_chars, None, Some(cancel)).map(|m| (m, false));
+        }
+        let scan_limit = max_results.saturating_add(1);
+        let mut matches = find_strings_impl(data, encoding, min_chars, Some(scan_limit), Some(cancel))?;
+        let is_truncated = matches.len() > max_results;
+        if is_truncated {
+            matches.truncate(max_results);
+        }
+        return Some((matches, is_truncated));
+    }
+
+    if max_results == 0 || min_chars == 0 || data.is_empty() {
+        return Some((Vec::new(), false));
+    }
+
+    let mut all_matches = Vec::new();
+    let mut is_truncated = false;
+
+    for range in ranges {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let start = range.start.min(data.len());
+        let end = range.end.min(data.len());
+        if start >= end {
+            continue;
+        }
+
+        let slice = &data[start..end];
+        let remaining = if max_results == usize::MAX {
+            usize::MAX
+        } else {
+            let rem = max_results.saturating_sub(all_matches.len());
+            if rem == 0 {
+                is_truncated = true;
+                break;
+            }
+            rem
+        };
+
+        let scan_limit = if remaining == usize::MAX { None } else { Some(remaining.saturating_add(1)) };
+        let mut seg_matches = find_strings_impl(slice, encoding, min_chars, scan_limit, Some(cancel))?;
+        let seg_truncated = remaining != usize::MAX && seg_matches.len() > remaining;
+        if seg_truncated {
+            seg_matches.truncate(remaining);
+        }
+        for m in &mut seg_matches {
+            m.offset += start;
+        }
+        all_matches.extend(seg_matches);
+
+        if seg_truncated || (max_results != usize::MAX && all_matches.len() >= max_results) {
+            is_truncated = true;
+            break;
+        }
+    }
+
+    Some((all_matches, is_truncated))
+}
+
 /// Finds all printable strings across multiple buffer segments.
 #[allow(dead_code)]
 pub fn find_strings_segmented(data: &[u8], ranges: &[std::ops::Range<usize>], encoding: Encoding, min_chars: usize) -> Vec<StringMatch> {
     find_strings_segmented_limited(data, ranges, encoding, min_chars, usize::MAX).0
 }
 
-fn find_strings_impl(data: &[u8], encoding: Encoding, min_chars: usize, max_results: Option<usize>) -> Vec<StringMatch> {
+fn find_strings_impl(
+    data: &[u8],
+    encoding: Encoding,
+    min_chars: usize,
+    max_results: Option<usize>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<Vec<StringMatch>> {
+    use std::sync::atomic::Ordering;
+
     if data.is_empty() || min_chars == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
 
     let alignment = encoding.alignment();
     let mut matches = Vec::new();
     let mut offset = 0;
+    let mut steps = 0usize;
 
     while offset < data.len() {
+        if let Some(flag) = cancel
+            && steps & 0x3FF == 0
+            && flag.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        steps = steps.wrapping_add(1);
+
         let start = offset;
         let mut cursor = offset;
         let mut character_count = 0;
@@ -148,7 +244,7 @@ fn find_strings_impl(data: &[u8], encoding: Encoding, min_chars: usize, max_resu
         offset = cursor;
     }
 
-    matches
+    Some(matches)
 }
 
 #[cfg(test)]
@@ -291,5 +387,20 @@ mod tests {
         assert!(!is_truncated);
         assert_eq!(matches[0].text, "Hello 0");
         assert_eq!(matches[1].text, "Hello 1");
+    }
+
+    #[test]
+    fn segmented_scan_cancellable_stops_when_cancelled() {
+        use std::sync::atomic::AtomicBool;
+
+        let data = b"Hello 0\0Hello 1";
+        let not_cancelled = AtomicBool::new(false);
+        assert_eq!(
+            find_strings_segmented_limited_cancellable(data, &[], Encoding::Ascii, 4, 10, &not_cancelled),
+            Some(find_strings_segmented_limited(data, &[], Encoding::Ascii, 4, 10))
+        );
+
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(find_strings_segmented_limited_cancellable(data, &[], Encoding::Ascii, 4, 10, &cancelled), None);
     }
 }
