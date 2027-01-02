@@ -1106,7 +1106,7 @@ panel:
     mode_text: "Text"
     mode_regex: "Regex"
     encoding_auto: "Auto"
-    encoding_tooltip: "Cycle text encoding (Auto follows editor)"
+    encoding_tooltip: "Select text encoding (Auto follows editor)"
     line_break_none: "None"
     line_break_before: "Before"
     line_break_after: "After"

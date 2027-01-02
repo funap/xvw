@@ -1106,7 +1106,7 @@ panel:
     mode_text: "文字列"
     mode_regex: "正規表現"
     encoding_auto: "自動"
-    encoding_tooltip: "文字エンコーディングを切り替え（自動はエディタ追従）"
+    encoding_tooltip: "文字エンコーディングを選択（自動はエディタ追従）"
     line_break_none: "なし"
     line_break_before: "前"
     line_break_after: "後"

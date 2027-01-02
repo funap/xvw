@@ -1106,7 +1106,7 @@ panel:
     mode_text: "Texte"
     mode_regex: "Regex"
     encoding_auto: "Auto"
-    encoding_tooltip: "Changer l'encodage (Auto suit l'éditeur)"
+    encoding_tooltip: "Sélectionner l'encodage (Auto suit l'éditeur)"
     line_break_none: "Aucun"
     line_break_before: "Avant"
     line_break_after: "Après"

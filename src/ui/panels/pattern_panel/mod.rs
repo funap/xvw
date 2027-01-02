@@ -8,7 +8,7 @@ mod tests;
 
 use self::color_palette::{ColorTarget, pattern_color_from_picker, picker_hsla_for, render_color_picker_row};
 use self::model::{
-    MAX_SELECTION_PATTERN_BYTES, PatternFormDraft, format_pattern_encoding_label, format_selection_bytes_as_hex, next_pattern_encoding,
+    MAX_SELECTION_PATTERN_BYTES, PatternFormDraft, format_pattern_encoding_label, format_pattern_rule_tooltip, format_selection_bytes_as_hex,
     pattern_line_break_badge, pattern_line_break_label, pattern_mode_badge, pattern_mode_label, pattern_rule_matches_filter, validate_pattern_query,
 };
 use crate::app_state::AppState;
@@ -26,9 +26,10 @@ use crate::ui::notification;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{self, Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable, Size, StyledExt, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Selectable as _, Sizable, Size, StyledExt, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -290,6 +291,23 @@ impl PatternPanel {
         cx.notify();
     }
 
+    fn set_draft_encoding(&mut self, encoding: Option<Encoding>, cx: &mut Context<Self>) {
+        if let Some(d) = self.form_draft.as_mut() {
+            d.encoding = encoding;
+        }
+        cx.notify();
+    }
+
+    fn delete_editing_rule(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_color_pickers(cx);
+        self.form_draft = None;
+        PatternRegistry::mutate(cx, |col| {
+            col.remove_rule(rule_id);
+        });
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
     fn handle_color_picker_change(&mut self, target: ColorTarget, color: Option<Hsla>, cx: &mut Context<Self>) {
         let Some(draft) = self.form_draft.as_mut() else {
             return;
@@ -515,38 +533,89 @@ impl PatternPanel {
 
         if draft.mode != PatternMode::Hex {
             let match_case = !draft.case_insensitive;
-            mode_row = mode_row
-                .child(
-                    Button::new("pat-case-toggle")
-                        .with_size(Size::XSmall)
-                        .when(match_case, |b| b.primary())
-                        .when(!match_case, |b| b.outline())
-                        .label("Aa")
-                        .tooltip(if match_case {
-                            t!("panel.search.match_case_on").into_owned()
+            mode_row =
+                mode_row
+                    .child(
+                        Button::new("pat-case-toggle")
+                            .with_size(Size::XSmall)
+                            .when(match_case, |b| b.primary())
+                            .when(!match_case, |b| b.outline())
+                            .label("Aa")
+                            .tooltip(if match_case {
+                                t!("panel.search.match_case_on").into_owned()
+                            } else {
+                                t!("panel.search.match_case_off").into_owned()
+                            })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                if let Some(d) = this.form_draft.as_mut() {
+                                    d.case_insensitive = !d.case_insensitive;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child({
+                        let current_encoding = draft.encoding;
+                        let encoding_anchor = if self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal {
+                            Anchor::BottomLeft
                         } else {
-                            t!("panel.search.match_case_off").into_owned()
-                        })
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            if let Some(d) = this.form_draft.as_mut() {
-                                d.case_insensitive = !d.case_insensitive;
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("pat-encoding-cycle")
-                        .outline()
-                        .with_size(Size::XSmall)
-                        .label(format_pattern_encoding_label(draft.encoding))
-                        .tooltip(t!("panel.pattern.encoding_tooltip").into_owned())
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            if let Some(d) = this.form_draft.as_mut() {
-                                d.encoding = next_pattern_encoding(d.encoding);
-                            }
-                            cx.notify();
-                        })),
-                );
+                            Anchor::TopLeft
+                        };
+                        let panel_weak = cx.entity().downgrade();
+                        Button::new("pat-encoding-dropdown")
+                            .outline()
+                            .dropdown_caret(true)
+                            .with_size(Size::XSmall)
+                            .label(format_pattern_encoding_label(current_encoding))
+                            .tooltip(t!("panel.pattern.encoding_tooltip").into_owned())
+                            .dropdown_menu_with_anchor(encoding_anchor, move |menu, window, cx| {
+                                let panel_auto = panel_weak.clone();
+                                let menu = menu
+                                    .item(
+                                        PopupMenuItem::new(t!("panel.pattern.encoding_auto").into_owned())
+                                            .checked(current_encoding.is_none())
+                                            .on_click(move |_, _, cx| {
+                                                if let Some(panel) = panel_auto.upgrade() {
+                                                    panel.update(cx, |this, cx| {
+                                                        this.set_draft_encoding(None, cx);
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .separator();
+                                let menu = Encoding::primary_encodings().iter().copied().fold(menu, |menu, encoding| {
+                                    let panel = panel_weak.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(encoding.label())
+                                            .checked(current_encoding == Some(encoding))
+                                            .on_click(move |_, _, cx| {
+                                                if let Some(panel) = panel.upgrade() {
+                                                    panel.update(cx, |this, cx| {
+                                                        this.set_draft_encoding(Some(encoding), cx);
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                });
+                                let menu = menu.separator();
+                                Encoding::secondary_categories().iter().fold(menu, |menu, (cat, encs)| {
+                                    let panel_cat = panel_weak.clone();
+                                    menu.submenu(crate::ui::i18n::labels::encoding_category_label(*cat), window, cx, move |menu, _window, _cx| {
+                                        encs.iter().copied().fold(menu, |menu, encoding| {
+                                            let panel = panel_cat.clone();
+                                            menu.item(PopupMenuItem::new(encoding.label()).checked(current_encoding == Some(encoding)).on_click(
+                                                move |_, _, cx| {
+                                                    if let Some(panel) = panel.upgrade() {
+                                                        panel.update(cx, |this, cx| {
+                                                            this.set_draft_encoding(Some(encoding), cx);
+                                                        });
+                                                    }
+                                                },
+                                            ))
+                                        })
+                                    })
+                                })
+                            })
+                    });
         }
 
         // Group selector (only shown when multiple groups exist)
@@ -702,12 +771,27 @@ impl PatternPanel {
                     )
                     .child(lb_row),
             )
-            .child(
+            .child({
+                let editing_rule_id = draft.editing_rule_id.clone();
                 h_flex()
+                    .w_full()
                     .items_center()
-                    .justify_end()
                     .gap_1p5()
                     .pt_1()
+                    .when_some(editing_rule_id, |el, rid| {
+                        el.child(
+                            Button::new("pat-form-delete")
+                                .danger()
+                                .icon(IconName::Delete)
+                                .with_size(Size::XSmall)
+                                .label(t!("common.delete").into_owned())
+                                .tooltip(t!("panel.pattern.delete_tooltip").into_owned())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.delete_editing_rule(&rid, window, cx);
+                                })),
+                        )
+                    })
+                    .child(div().flex_1())
                     .child(
                         Button::new("pat-form-cancel")
                             .ghost()
@@ -726,8 +810,8 @@ impl PatternPanel {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_form(window, cx);
                             })),
-                    ),
-            )
+                    )
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -744,6 +828,7 @@ impl PatternPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
         let rule_id = rule.id.clone();
         let group_id = group.id.clone();
         let effectively_active = master_enabled && group.enabled && rule.enabled;
@@ -758,13 +843,15 @@ impl PatternPanel {
         let badge_bg = rule.bg_color.resolve_bg().map(Hsla::from);
         let badge_fg = rule.fg_color.resolve_fg().map(Hsla::from).unwrap_or(theme.foreground);
         let lb_badge = pattern_line_break_badge(rule.line_break);
+        let rule_tooltip: SharedString = format_pattern_rule_tooltip(rule).into();
 
         let rule_for_prev = rule.clone();
         let rule_for_next = rule.clone();
         let rule_for_edit = rule.clone();
 
         let top_row = h_flex()
-            .w_full()
+            .when(is_horizontal, |el| el.flex_1())
+            .when(!is_horizontal, |el| el.w_full())
             .min_w_0()
             .items_center()
             .gap_1p5()
@@ -783,8 +870,8 @@ impl PatternPanel {
             )
             .child(
                 div()
-                    .w(px(22.0))
-                    .h(px(18.0))
+                    .w(px(20.0))
+                    .h(px(16.0))
                     .flex_shrink_0()
                     .rounded_sm()
                     .border_1()
@@ -792,7 +879,7 @@ impl PatternPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_xs()
+                    .text_size(px(10.0))
                     .font_semibold()
                     .when_some(badge_bg, |el, bg| el.bg(bg))
                     .text_color(badge_fg)
@@ -800,80 +887,53 @@ impl PatternPanel {
                     .child("Aa"),
             )
             .child(
-                v_flex()
+                h_flex()
+                    .id(SharedString::from(format!("pat-name-{}", rule.id)))
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
+                    .items_center()
+                    .gap_1()
+                    .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(rule_tooltip.clone())).into())
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
+                        div()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(if effectively_active { theme.foreground } else { theme.muted_foreground })
-                                    .child(rule.display_name().to_string()),
-                            )
-                            .when_some(syntax_error.clone(), |el, err_msg| {
-                                let tip: SharedString = err_msg.into();
-                                el.child(
-                                    div()
-                                        .id(SharedString::from(format!("pat-err-{}", rule.id)))
-                                        .flex_shrink_0()
-                                        .text_color(theme.danger)
-                                        .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
-                                        .child(Icon::new(IconName::TriangleAlert).size(px(12.0))),
-                                )
-                            }),
+                            .truncate()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(if effectively_active { theme.foreground } else { theme.muted_foreground })
+                            .child(rule.display_name().to_string()),
                     )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .px_1()
-                                    .rounded_sm()
-                                    .bg(theme.secondary)
-                                    .text_color(theme.muted_foreground)
-                                    .text_size(px(10.0))
-                                    .flex_shrink_0()
-                                    .child(pattern_mode_badge(rule.mode)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.muted_foreground)
-                                    .child(rule.query.clone()),
-                            )
-                            .when_some(lb_badge, |el, badge_text| {
-                                el.child(
-                                    div()
-                                        .px_1()
-                                        .rounded_sm()
-                                        .bg(theme.primary.opacity(0.16))
-                                        .text_color(theme.primary)
-                                        .text_size(px(10.0))
-                                        .flex_shrink_0()
-                                        .child(badge_text),
-                                )
-                            }),
-                    ),
+                    .when_some(syntax_error.clone(), |el, err_msg| {
+                        let tip: SharedString = err_msg.into();
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("pat-err-{}", rule.id)))
+                                .flex_shrink_0()
+                                .text_color(theme.danger)
+                                .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
+                                .child(Icon::new(IconName::TriangleAlert).size(px(12.0))),
+                        )
+                    })
+                    .when_some(lb_badge, |el, badge_text| {
+                        el.child(
+                            div()
+                                .px_1()
+                                .rounded_sm()
+                                .bg(theme.primary.opacity(0.16))
+                                .text_color(theme.primary)
+                                .text_size(px(10.0))
+                                .whitespace_nowrap()
+                                .flex_shrink_0()
+                                .child(badge_text),
+                        )
+                    }),
             );
 
         let actions_row = h_flex()
-            .w_full()
+            .when(is_horizontal, |el| el.flex_shrink_0())
+            .when(!is_horizontal, |el| el.w_full().justify_end())
             .items_center()
-            .justify_end()
             .gap_0p5()
             .child(
                 Button::new(SharedString::from(format!("pat-prev-{}", rule.id)))
@@ -948,6 +1008,7 @@ impl PatternPanel {
             .child(
                 Button::new(SharedString::from(format!("pat-edit-{}", rule.id)))
                     .ghost()
+                    .selected(is_editing_this)
                     .icon(IconName::PenLine)
                     .with_size(Size::XSmall)
                     .tooltip(t!("panel.pattern.edit_tooltip").into_owned())
@@ -958,40 +1019,35 @@ impl PatternPanel {
                             this.start_edit_rule(&group_id, &rule_for_edit, window, cx);
                         }
                     })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("pat-del-{}", rule.id)))
-                    .ghost()
-                    .icon(IconName::Delete)
-                    .with_size(Size::XSmall)
-                    .tooltip(t!("panel.pattern.delete_tooltip").into_owned())
-                    .on_click(cx.listener({
-                        let rid = rule_id.clone();
-                        move |this, _, window, cx| {
-                            if this.form_draft.as_ref().and_then(|d| d.editing_rule_id.as_deref()) == Some(rid.as_str()) {
-                                this.cancel_edit(window, cx);
-                            }
-                            PatternRegistry::mutate(cx, |col| {
-                                col.remove_rule(&rid);
-                            });
-                        }
-                    })),
             );
 
-        v_flex()
-            .id(SharedString::from(format!("pat-row-{}", rule.id)))
-            .px_2()
-            .py_1p5()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border.opacity(0.45))
-            .hover(|s| s.bg(theme.sidebar_accent.opacity(0.35)))
-            .child(top_row)
-            .child(actions_row)
-            .when_some(
-                self.form_draft.as_ref().filter(|d| d.editing_rule_id.as_deref() == Some(rule.id.as_str())),
-                |el, draft| el.child(self.render_editor_form(draft, groups, cx)),
-            )
+        let row_body = if is_horizontal {
+            v_flex()
+                .id(SharedString::from(format!("pat-row-{}", rule.id)))
+                .px_2()
+                .py_0p5()
+                .gap_1()
+                .border_b_1()
+                .border_color(theme.border.opacity(0.45))
+                .hover(|s| s.bg(theme.sidebar_accent.opacity(0.35)))
+                .child(h_flex().w_full().min_w_0().items_center().gap_1p5().child(top_row).child(actions_row))
+        } else {
+            v_flex()
+                .id(SharedString::from(format!("pat-row-{}", rule.id)))
+                .px_2()
+                .py_1()
+                .gap_0p5()
+                .border_b_1()
+                .border_color(theme.border.opacity(0.45))
+                .hover(|s| s.bg(theme.sidebar_accent.opacity(0.35)))
+                .child(top_row)
+                .child(actions_row)
+        };
+
+        row_body.when_some(
+            self.form_draft.as_ref().filter(|d| d.editing_rule_id.as_deref() == Some(rule.id.as_str())),
+            |el, draft| el.child(self.render_editor_form(draft, groups, cx)),
+        )
     }
 }
 
