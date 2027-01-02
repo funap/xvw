@@ -425,3 +425,79 @@ fn test_format_parse_error_banner_maps_addresses_via_address_map() {
         "expected second mapped address in details: {details_multi}"
     );
 }
+
+#[test]
+fn test_switch_to_editor_without_proto_config_clears_proto_fields() {
+    use super::model::{ProtoDraftFields, handle_editor_without_proto_config};
+    use crate::core::structure::protobuf::wire::ProtobufDecodeType;
+    use std::path::PathBuf;
+
+    let mut had_cfg = true;
+    let mut fields = ProtoDraftFields {
+        schema: None,
+        schema_path: Some(PathBuf::from("a.proto")),
+        root_message: Some("pkg.Msg".to_string()),
+        type_overrides: [(vec![1], ProtobufDecodeType::Int32)].into_iter().collect(),
+        input_error: Some("bad input".to_string()),
+        pending_auto_expand_field_path: Some(vec![1]),
+        pending_offset_text: Some("0x10".to_string()),
+        pending_length_text: Some("32".to_string()),
+    };
+
+    handle_editor_without_proto_config(&mut had_cfg, &mut fields);
+    assert!(!had_cfg);
+    assert!(fields.schema_path.is_none());
+    assert!(fields.root_message.is_none());
+    assert!(fields.type_overrides.is_empty());
+    assert!(fields.input_error.is_none());
+    assert!(fields.pending_auto_expand_field_path.is_none());
+    assert_eq!(fields.pending_offset_text.as_deref(), Some(""));
+    assert_eq!(fields.pending_length_text.as_deref(), Some(""));
+}
+
+#[test]
+fn test_parse_sync_key_tracks_initial_parse_progress_finalizing_and_selection() {
+    use super::model::ParseSyncKey;
+
+    let idle = ParseSyncKey::from_state(None, 1, false, false, 0, None);
+    let parsing_no_res = ParseSyncKey::from_state(None, 1, true, false, 0, None);
+    assert_ne!(idle, parsing_no_res);
+
+    let progress = ParseSyncKey::from_state(None, 1, true, false, 128, None);
+    assert_ne!(parsing_no_res, progress);
+
+    let finalizing = ParseSyncKey::from_state(None, 1, true, true, 128, None);
+    assert_ne!(progress, finalizing);
+
+    let sel_changed = ParseSyncKey::from_state(None, 1, false, false, 0, Some(16));
+    assert_ne!(idle, sel_changed);
+}
+
+#[test]
+fn test_default_proto_offset_input_works_on_nonzero_base_sparse_file() {
+    use super::model::{DEFAULT_PROTO_OFFSET_INPUT, parse_protobuf_range_inputs};
+
+    let res = parse_protobuf_range_inputs(DEFAULT_PROTO_OFFSET_INPUT, "", 64, |addr| {
+        (0x0800_0000..0x0800_0040).contains(&addr).then(|| addr - 0x0800_0000)
+    });
+    assert_eq!(res, Ok((0, None)));
+}
+
+#[test]
+fn test_parse_notice_key_is_independent_of_hex_case_formatting() {
+    use super::model::build_parse_notice_key;
+
+    let upper = build_parse_notice_key(None, StructureMode::Protobuf, 3, "@0xABCD: err", 1);
+    let lower = build_parse_notice_key(None, StructureMode::Protobuf, 3, "@0xabcd: err", 1);
+    assert_eq!(upper, lower);
+}
+
+#[test]
+fn test_default_yaml_export_file_name_sanitizes_definition_id() {
+    use super::model::default_yaml_export_file_name;
+
+    let name = default_yaml_export_file_name(Some("fw.bin"), "../../evil:id");
+    assert!(!name.contains('/'), "filename must not contain '/': {name}");
+    assert!(!name.contains(':'), "filename must not contain ':': {name}");
+    assert!(name.ends_with(".yaml"));
+}
