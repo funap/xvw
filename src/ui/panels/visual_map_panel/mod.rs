@@ -23,7 +23,7 @@ use crate::ui::components::scrollbar::{SCROLLBAR_WIDTH, calculate_scrollbar_geom
 use crate::ui::icon::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::dock::{Panel, PanelEvent};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -76,6 +76,7 @@ pub struct VisualMapPanel {
     cached_image: RefCell<Option<CachedImage>>,
     is_dragging: bool,
     is_panel_active: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     needs_editor_sync: bool,
     _editor_subscription: Option<Subscription>,
     _hex_case_subscription: Subscription,
@@ -126,6 +127,7 @@ impl VisualMapPanel {
             cached_image: RefCell::new(None),
             is_dragging: false,
             is_panel_active: true,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             needs_editor_sync: false,
             _editor_subscription,
             _hex_case_subscription,
@@ -153,6 +155,13 @@ impl VisualMapPanel {
         self.is_panel_active = active;
         if active && self.needs_editor_sync {
             self.needs_editor_sync = false;
+            cx.notify();
+        }
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
             cx.notify();
         }
     }
@@ -657,19 +666,32 @@ impl Render for VisualMapPanel {
         let is_focused = self.focus_handle.is_focused(window);
         let buffer_len = self.buffer_len(cx);
 
-        let header_actions = (self.editor.is_some() && buffer_len > 0).then(|| {
-            Button::new("center_cursor")
-                .ghost()
-                .with_size(Size::XSmall)
-                .icon(IconName::ScanEye)
-                .tooltip(t!("panel.visual_map.center_cursor_tooltip").into_owned())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.scroll_to_cursor(cx);
-                }))
-                .into_any_element()
-        });
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+        let show_center_btn = self.editor.is_some() && buffer_len > 0;
+        let make_center_btn = |cx: &mut Context<Self>| {
+            show_center_btn.then(|| {
+                Button::new("center_cursor")
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .icon(IconName::ScanEye)
+                    .tooltip(t!("panel.visual_map.center_cursor_tooltip").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.scroll_to_cursor(cx);
+                    }))
+                    .into_any_element()
+            })
+        };
 
-        let header = crate::ui::panels::panel_header(t!("panel.visual_map.header").into_owned(), is_focused, &theme, None, header_actions);
+        let header = (!is_horizontal).then(|| {
+            crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Map,
+                t!("panel.visual_map.header").into_owned(),
+                is_focused,
+                &theme,
+                None,
+                make_center_btn(cx),
+            )
+        });
 
         let editor = match &self.editor {
             Some(ed) => ed,
@@ -687,8 +709,9 @@ impl Render for VisualMapPanel {
                             this.focus_handle.focus(window, cx);
                         }),
                     )
-                    .child(header)
-                    .child(crate::ui::panels::panel_empty_state(
+                    .children(header)
+                    .child(crate::ui::panels::panel_empty_state_for(
+                        self.orientation,
                         IconName::Map,
                         t!("panel.common.no_active_file").into_owned(),
                         Some(t!("panel.visual_map.no_active_file_desc").into_owned()),
@@ -712,8 +735,9 @@ impl Render for VisualMapPanel {
                         this.focus_handle.focus(window, cx);
                     }),
                 )
-                .child(header)
-                .child(crate::ui::panels::panel_empty_state(
+                .children(header)
+                .child(crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
                     IconName::Map,
                     t!("panel.common.empty_file").into_owned(),
                     Some(t!("panel.common.empty_file_desc").into_owned()),
@@ -727,7 +751,6 @@ impl Render for VisualMapPanel {
         let total_pixels = self.color_mode.total_pixels(active_len);
         let total_rows = total_pixels.div_ceil(self.cols);
 
-        let toolbar = self.render_toolbar(&theme, cx);
         let legend = legend::render_legend(self.color_mode, &theme);
         let footer = footer::render_footer(
             self.hovered_info,
@@ -776,6 +799,7 @@ impl Render for VisualMapPanel {
 
         let canvas = div()
             .flex_1()
+            .min_h_0()
             .relative()
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -800,9 +824,7 @@ impl Render for VisualMapPanel {
                 scrollbar_hovered: self.scrollbar_hovered,
             });
 
-        let container = crate::ui::panels::panel_container(is_focused, &theme);
-
-        container
+        let container = crate::ui::panels::panel_container(is_focused, &theme)
             .id("visual-map-panel")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
@@ -830,12 +852,31 @@ impl Render for VisualMapPanel {
                         cx.notify();
                     }
                 }
-            }))
-            .child(header)
-            .child(toolbar)
-            .child(canvas)
-            .children(legend)
-            .child(footer)
+            }));
+
+        if is_horizontal {
+            let sidebar = self.render_horizontal_sidebar(legend, &theme, cx);
+            let split_body = div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .child(sidebar)
+                .child(v_flex().flex_1().min_w_0().h_full().min_h_0().child(canvas).child(footer));
+            container.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Map,
+                &theme,
+                split_body,
+                make_center_btn(cx),
+            ))
+        } else {
+            let toolbar = self.render_toolbar(&theme, cx);
+            container.children(header).child(toolbar).child(canvas).children(legend).child(footer)
+        }
     }
 }
 

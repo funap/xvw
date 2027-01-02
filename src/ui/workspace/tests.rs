@@ -305,145 +305,27 @@ fn test_toggle_bookmark_color_cycle() {
 }
 
 #[test]
-fn test_panel_activity_transition_same_tab_does_not_close() {
-    use super::Workspace;
-    use crate::ui::panels::left_panel::LeftPanelTab;
-    use crate::ui::workspace::action_router::PanelActivityTransition;
-    use crate::ui::workspace::activity_bar::Activity;
+fn test_panel_dock_size_constants() {
+    use crate::core::panel_layout::DockArea;
 
-    // When the panel is already open on Files, selecting Files does NOT close the panel.
-    let transition = Workspace::compute_panel_activity_transition(true, LeftPanelTab::Files, Activity::Files);
-    assert_eq!(
-        transition,
-        PanelActivityTransition {
-            target_tab: LeftPanelTab::Files,
-            should_change_tab: false,
-            should_open_panel: false,
-        }
-    );
-}
-
-#[test]
-fn test_panel_activity_transition_switches_tab_when_visible() {
-    use super::Workspace;
-    use crate::ui::panels::left_panel::LeftPanelTab;
-    use crate::ui::workspace::action_router::PanelActivityTransition;
-    use crate::ui::workspace::activity_bar::Activity;
-
-    let transition = Workspace::compute_panel_activity_transition(true, LeftPanelTab::Search, Activity::Files);
-    assert_eq!(
-        transition,
-        PanelActivityTransition {
-            target_tab: LeftPanelTab::Files,
-            should_change_tab: true,
-            should_open_panel: false,
-        }
-    );
-}
-
-#[test]
-fn test_panel_activity_transition_opens_when_closed() {
-    use super::Workspace;
-    use crate::ui::panels::left_panel::LeftPanelTab;
-    use crate::ui::workspace::action_router::PanelActivityTransition;
-    use crate::ui::workspace::activity_bar::Activity;
-
-    let transition = Workspace::compute_panel_activity_transition(false, LeftPanelTab::Files, Activity::Files);
-    assert_eq!(
-        transition,
-        PanelActivityTransition {
-            target_tab: LeftPanelTab::Files,
-            should_change_tab: false,
-            should_open_panel: true,
-        }
-    );
-}
-
-#[test]
-fn test_panel_activity_all_activities_mapping() {
-    use super::Workspace;
-    use crate::ui::panels::left_panel::LeftPanelTab;
-    use crate::ui::workspace::activity_bar::Activity;
-
-    assert_eq!(Workspace::activity_to_tab(Activity::Files), LeftPanelTab::Files);
-    assert_eq!(Workspace::activity_to_tab(Activity::Search), LeftPanelTab::Search);
-    assert_eq!(Workspace::activity_to_tab(Activity::Strings), LeftPanelTab::Strings);
-    assert_eq!(Workspace::activity_to_tab(Activity::Compression), LeftPanelTab::Compression);
-    assert_eq!(Workspace::activity_to_tab(Activity::Structure), LeftPanelTab::Structure);
-    assert_eq!(Workspace::activity_to_tab(Activity::Inspector), LeftPanelTab::Inspector);
-    assert_eq!(Workspace::activity_to_tab(Activity::Map), LeftPanelTab::Map);
-    assert_eq!(Workspace::activity_to_tab(Activity::Checksum), LeftPanelTab::Checksum);
-    assert_eq!(Workspace::activity_to_tab(Activity::Bookmarks), LeftPanelTab::Bookmarks);
-    assert_eq!(Workspace::activity_to_tab(Activity::Patterns), LeftPanelTab::Patterns);
-    assert_eq!(Workspace::activity_to_tab(Activity::Yara), LeftPanelTab::Yara);
-}
-
-#[test]
-fn test_panel_activity_toggle_action_closes_when_same_tab_visible() {
-    use super::Workspace;
-    use crate::ui::panels::left_panel::LeftPanelTab;
-    use crate::ui::workspace::action_router::PanelActivityToggleAction;
-    use crate::ui::workspace::activity_bar::Activity;
-
-    let action = Workspace::compute_panel_activity_toggle_action(true, LeftPanelTab::Files, Activity::Files);
-    assert_eq!(action, PanelActivityToggleAction::Close);
-}
-
-#[test]
-fn test_panel_activity_toggle_action_switches_when_different_tab_visible() {
-    use super::Workspace;
-    use crate::ui::panels::left_panel::LeftPanelTab;
-    use crate::ui::workspace::action_router::{PanelActivityToggleAction, PanelActivityTransition};
-    use crate::ui::workspace::activity_bar::Activity;
-
-    let action = Workspace::compute_panel_activity_toggle_action(true, LeftPanelTab::Files, Activity::Search);
-    assert_eq!(
-        action,
-        PanelActivityToggleAction::OpenOrSwitch(PanelActivityTransition {
-            target_tab: LeftPanelTab::Search,
-            should_change_tab: true,
-            should_open_panel: false,
-        })
-    );
-}
-
-#[test]
-fn test_panel_activity_toggle_action_opens_when_panel_hidden() {
-    use super::Workspace;
-    use crate::ui::panels::left_panel::LeftPanelTab;
-    use crate::ui::workspace::action_router::{PanelActivityToggleAction, PanelActivityTransition};
-    use crate::ui::workspace::activity_bar::Activity;
-
-    let action_same_tab = Workspace::compute_panel_activity_toggle_action(false, LeftPanelTab::Files, Activity::Files);
-    assert_eq!(
-        action_same_tab,
-        PanelActivityToggleAction::OpenOrSwitch(PanelActivityTransition {
-            target_tab: LeftPanelTab::Files,
-            should_change_tab: false,
-            should_open_panel: true,
-        })
-    );
-
-    let action_diff_tab = Workspace::compute_panel_activity_toggle_action(false, LeftPanelTab::Files, Activity::Search);
-    assert_eq!(
-        action_diff_tab,
-        PanelActivityToggleAction::OpenOrSwitch(PanelActivityTransition {
-            target_tab: LeftPanelTab::Search,
-            should_change_tab: true,
-            should_open_panel: true,
-        })
-    );
-}
-
-#[test]
-fn test_left_panel_width_constants() {
-    use super::{DEFAULT_LEFT_PANEL_WIDTH, MAX_LEFT_PANEL_WIDTH, MIN_LEFT_PANEL_WIDTH};
-
-    const {
-        assert!(MIN_LEFT_PANEL_WIDTH > 0.0);
-        assert!(MIN_LEFT_PANEL_WIDTH <= DEFAULT_LEFT_PANEL_WIDTH);
-        assert!(DEFAULT_LEFT_PANEL_WIDTH <= MAX_LEFT_PANEL_WIDTH);
+    for area in DockArea::ALL {
+        let (default, min, max) = area.size_bounds();
+        assert!(min > 0.0);
+        assert!(min <= default);
+        assert!(default <= max);
     }
+}
+
+#[test]
+fn test_workspace_default_panel_layout_invariants() {
+    use crate::core::panel_layout::{DockArea, PanelId, PanelLayoutSettings};
+
+    let layout = PanelLayoutSettings::default();
+    assert_eq!(layout.visible_panel(DockArea::Left), Some(PanelId::Files));
+    assert_eq!(layout.visible_panel(DockArea::Bottom), None);
+    assert_eq!(layout.visible_panel(DockArea::Right), None);
+    assert_eq!(layout.dock_of(PanelId::Scratchpad), DockArea::Right);
+    assert_eq!(layout.dock_of(PanelId::Search), DockArea::Left);
 }
 
 #[test]
@@ -815,13 +697,15 @@ fn test_extract_selection_decompress_target_roundtrips_all_algorithms_with_uniqu
 fn test_resolve_cli_panel_supports_compression_algorithms() {
     use super::window::resolve_cli_panel;
     use crate::core::compression::CompressionAlgorithm;
-    use crate::ui::panels::left_panel::LeftPanelTab;
+    use crate::core::panel_layout::PanelId;
 
-    assert_eq!(resolve_cli_panel("compression"), Some((LeftPanelTab::Compression, None)));
-    assert_eq!(resolve_cli_panel("zlib"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zlib))));
-    assert_eq!(resolve_cli_panel("gzip"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Gzip))));
-    assert_eq!(resolve_cli_panel("GZIP"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Gzip))));
-    assert_eq!(resolve_cli_panel("zstd"), Some((LeftPanelTab::Compression, Some(CompressionAlgorithm::Zstd))));
-    assert_eq!(resolve_cli_panel("files"), Some((LeftPanelTab::Files, None)));
+    assert_eq!(resolve_cli_panel("compression"), Some((PanelId::Compression, None)));
+    assert_eq!(resolve_cli_panel("zlib"), Some((PanelId::Compression, Some(CompressionAlgorithm::Zlib))));
+    assert_eq!(resolve_cli_panel("gzip"), Some((PanelId::Compression, Some(CompressionAlgorithm::Gzip))));
+    assert_eq!(resolve_cli_panel("GZIP"), Some((PanelId::Compression, Some(CompressionAlgorithm::Gzip))));
+    assert_eq!(resolve_cli_panel("zstd"), Some((PanelId::Compression, Some(CompressionAlgorithm::Zstd))));
+    assert_eq!(resolve_cli_panel("files"), Some((PanelId::Files, None)));
+    assert_eq!(resolve_cli_panel("scratchpad"), Some((PanelId::Scratchpad, None)));
+    assert_eq!(resolve_cli_panel("scratch"), Some((PanelId::Scratchpad, None)));
     assert_eq!(resolve_cli_panel("unknown_panel"), None);
 }

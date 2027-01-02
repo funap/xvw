@@ -17,9 +17,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Action, App, AppContext, AsyncApp, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, PathPromptOptions, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, relative,
+    Action, AnyElement, App, AppContext, AsyncApp, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyBinding, MouseButton, ParentElement, PathPromptOptions, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, relative,
 };
 use rust_i18n::t;
 use schemars::JsonSchema;
@@ -204,6 +204,7 @@ pub struct FileTreePanel {
     load_generation: u64,
     recent_history: RecentDisplayHistory,
     pub pending_compare_path: Option<String>,
+    orientation: crate::core::panel_layout::PanelOrientation,
     _language_subscription: Subscription,
 }
 
@@ -357,7 +358,15 @@ impl FileTreePanel {
             load_generation: 0,
             recent_history: RecentDisplayHistory::new(),
             pending_compare_path: None,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _language_subscription,
+        }
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
         }
     }
 
@@ -788,48 +797,42 @@ impl Render for FileTreePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.root_path.is_none();
         let is_focused = self.focus_handle.is_focused(window);
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let pending_compare = crate::app_state::PendingCompareState::path(cx).or_else(|| self.pending_compare_path.clone());
 
-        let header_actions = if !is_empty {
-            Some(
-                h_flex()
-                    .items_center()
-                    .gap_0p5()
-                    .child(
-                        Button::new("refresh-folder")
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .with_size(Size::XSmall)
-                            .tooltip(t!("panel.file_tree.refresh_folder").into_owned())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_root(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("open-folder-switch")
-                            .ghost()
-                            .icon(IconName::FolderOpen)
-                            .with_size(Size::XSmall)
-                            .tooltip(t!("panel.file_tree.open_different_folder").into_owned())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.prompt_open_folder(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("close-folder")
-                            .ghost()
-                            .icon(IconName::Close)
-                            .with_size(Size::XSmall)
-                            .tooltip(t!("panel.file_tree.close_folder").into_owned())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_folder(cx);
-                            })),
-                    )
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
+        let header_action_elements: Vec<AnyElement> = if !is_empty {
+            vec![
+                Button::new("refresh-folder")
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("panel.file_tree.refresh_folder").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_root(cx);
+                    }))
                     .into_any_element(),
-            )
+                Button::new("open-folder-switch")
+                    .ghost()
+                    .icon(IconName::FolderOpen)
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("panel.file_tree.open_different_folder").into_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prompt_open_folder(window, cx);
+                    }))
+                    .into_any_element(),
+                Button::new("close-folder")
+                    .ghost()
+                    .icon(IconName::Close)
+                    .with_size(Size::XSmall)
+                    .tooltip(t!("panel.file_tree.close_folder").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_folder(cx);
+                    }))
+                    .into_any_element(),
+            ]
         } else {
-            Some(
+            vec![
                 Button::new("open-folder-header")
                     .ghost()
                     .icon(IconName::FolderOpen)
@@ -839,10 +842,24 @@ impl Render for FileTreePanel {
                         this.prompt_open_folder(window, cx);
                     }))
                     .into_any_element(),
-            )
+            ]
         };
 
-        let header = crate::ui::panels::panel_header(t!("panel.file_tree.header").into_owned(), is_focused, theme, None, header_actions);
+        let mut rail_actions_opt: Option<Vec<AnyElement>> = None;
+        let header = if is_horizontal {
+            rail_actions_opt = Some(header_action_elements);
+            None
+        } else {
+            let actions = h_flex().items_center().gap_0p5().children(header_action_elements).into_any_element();
+            Some(crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Files,
+                t!("panel.file_tree.header").into_owned(),
+                is_focused,
+                &theme,
+                None,
+                Some(actions),
+            ))
+        };
 
         let root_strip = self.root_path.as_ref().map(|root| {
             let folder_name = path_file_name(root);
@@ -853,8 +870,8 @@ impl Render for FileTreePanel {
                 .flex_shrink_0()
                 .items_center()
                 .gap_1p5()
-                .px_3()
-                .py_1()
+                .when(is_horizontal, |el| el.px_2().py_0p5())
+                .when(!is_horizontal, |el| el.px_3().py_1())
                 .bg(theme.secondary.opacity(0.45))
                 .border_b_1()
                 .border_color(theme.border)
@@ -911,121 +928,161 @@ impl Render for FileTreePanel {
                 )
         });
 
-        let container = crate::ui::panels::panel_container(is_focused, theme);
+        let container = crate::ui::panels::panel_container(is_focused, &theme);
+        let content_area = if is_empty {
+            let open_btn = Button::new("open-folder-btn")
+                .label(t!("panel.file_tree.open_folder").into_owned())
+                .primary()
+                .with_size(Size::Small)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.prompt_open_folder(window, cx);
+                }))
+                .into_any_element();
 
-        container
-            .id("file-tree-view")
-            .key_context(CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.focus_handle.focus(window, cx);
-                }),
-            )
-            .on_action(cx.listener(Self::move_up))
-            .on_action(cx.listener(Self::move_down))
-            .on_action(cx.listener(Self::move_top))
-            .on_action(cx.listener(Self::move_bottom))
-            .on_action(cx.listener(Self::page_up))
-            .on_action(cx.listener(Self::page_down))
-            .on_action(cx.listener(Self::expand_item))
-            .on_action(cx.listener(Self::collapse_item))
-            .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(Self::on_action_select_item))
-            .on_action(cx.listener(Self::on_action_set_file_tree_folder))
-            .on_action(cx.listener(Self::on_action_load_children))
-            .on_action(cx.listener(Self::on_copy_tree_item_path))
-            .on_action(cx.listener(Self::on_copy_tree_item_name))
-            .on_action(cx.listener(Self::on_reveal_tree_item))
-            .on_action(cx.listener(Self::on_refresh_tree_folder))
-            .on_action(cx.listener(Self::on_clear_pending_compare))
-            .child(header)
-            .when_some(root_strip, |el, strip| el.child(strip))
-            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(if is_empty {
-                let open_btn = Button::new("open-folder-btn")
-                    .label(t!("panel.file_tree.open_folder").into_owned())
-                    .primary()
-                    .with_size(Size::Small)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.prompt_open_folder(window, cx);
-                    }))
-                    .into_any_element();
+            let has_recents = !self.recent_history.displayed_entries().is_empty();
+            let recent_items = if has_recents {
+                self.recent_history
+                    .displayed_entries()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        let path = entry.path.to_string_lossy().into_owned();
+                        let label = path_file_name(Path::new(&path));
+                        let open_path = entry.path.clone();
+                        let open_format = entry.format;
+                        let remove_path = path.clone();
+                        let tooltip_text = match entry.format {
+                            Some(fmt) if fmt.is_import() => format!("{path} ({})", file_format_label(fmt)),
+                            _ => path.clone(),
+                        };
 
+                        let mut item_content = h_flex()
+                            .id(("recent-file-item", index))
+                            .flex_1()
+                            .min_w_0()
+                            .h_5()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip_text.clone())).into())
+                            .hover(|style| style.bg(theme.list_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus_handle.focus(window, cx);
+                                cx.emit(FileTreePanelEvent::OpenFile {
+                                    path: open_path.clone(),
+                                    format: open_format,
+                                    record_recent: false,
+                                });
+                            }))
+                            .child(Icon::new(IconName::File).with_size(Size::XSmall).flex_shrink_0())
+                            .child(div().flex_1().min_w_0().text_xs().truncate().whitespace_nowrap().child(label));
+
+                        if let Some(format) = entry.format
+                            && format.is_import()
+                        {
+                            item_content = item_content.child(
+                                div()
+                                    .px_1()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format.badge_text()),
+                            );
+                        }
+
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .child(item_content)
+                            .child(
+                                Button::new(SharedString::from(format!("remove-recent-file-{index}")))
+                                    .ghost()
+                                    .icon(IconName::Close)
+                                    .with_size(Size::XSmall)
+                                    .tooltip(t!("panel.common.remove_from_recents").into_owned())
+                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                        window.dispatch_action(Box::new(crate::actions::RemoveFileFromHistory { path: remove_path.clone() }), cx);
+                                    })),
+                            )
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+
+            if is_horizontal && has_recents {
+                div()
+                    .flex()
+                    .flex_row()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .w(px(250.0))
+                            .flex_shrink_0()
+                            .h_full()
+                            .items_center()
+                            .justify_center()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .child(Icon::new(IconName::FolderOpen).size(px(20.0)).text_color(theme.muted_foreground))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(theme.foreground)
+                                    .child(t!("panel.file_tree.empty_title").into_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_center()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t!("panel.file_tree.empty_desc").into_owned()),
+                            )
+                            .child(open_btn),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .border_l_1()
+                            .border_color(theme.border)
+                            .px_2()
+                            .py_1p5()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t!("panel.common.recents").into_owned()),
+                            )
+                            .child(
+                                v_flex()
+                                    .id("recent-files-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .gap_0p5()
+                                    .children(recent_items),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
                 let mut empty_actions = v_flex().w_full().min_h_0().items_center().child(open_btn);
-                if !self.recent_history.displayed_entries().is_empty() {
-                    let recent_items = self
-                        .recent_history
-                        .displayed_entries()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, entry)| {
-                            let path = entry.path.to_string_lossy().into_owned();
-                            let label = path_file_name(Path::new(&path));
-                            let open_path = entry.path.clone();
-                            let open_format = entry.format;
-                            let remove_path = path.clone();
-                            let tooltip_text = match entry.format {
-                                Some(fmt) if fmt.is_import() => format!("{path} ({})", file_format_label(fmt)),
-                                _ => path.clone(),
-                            };
-
-                            let mut item_content = h_flex()
-                                .id(("recent-file-item", index))
-                                .flex_1()
-                                .min_w_0()
-                                .h_5()
-                                .items_center()
-                                .gap_1()
-                                .px_1()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .tooltip(move |_window, cx| cx.new(|_| Tooltip::new(tooltip_text.clone())).into())
-                                .hover(|style| style.bg(theme.list_hover))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.focus_handle.focus(window, cx);
-                                    cx.emit(FileTreePanelEvent::OpenFile {
-                                        path: open_path.clone(),
-                                        format: open_format,
-                                        record_recent: false,
-                                    });
-                                }))
-                                .child(Icon::new(IconName::File).with_size(Size::XSmall).flex_shrink_0())
-                                .child(div().flex_1().min_w_0().text_xs().truncate().whitespace_nowrap().child(label));
-
-                            if let Some(format) = entry.format
-                                && format.is_import()
-                            {
-                                item_content = item_content.child(
-                                    div()
-                                        .px_1()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .font_semibold()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format.badge_text()),
-                                );
-                            }
-
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_1()
-                                .child(item_content)
-                                .child(
-                                    Button::new(SharedString::from(format!("remove-recent-file-{index}")))
-                                        .ghost()
-                                        .icon(IconName::Close)
-                                        .with_size(Size::XSmall)
-                                        .tooltip(t!("panel.common.remove_from_recents").into_owned())
-                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                            window.dispatch_action(Box::new(crate::actions::RemoveFileFromHistory { path: remove_path.clone() }), cx);
-                                        })),
-                                )
-                                .into_any_element()
-                        })
-                        .collect::<Vec<_>>();
-
+                if has_recents {
                     empty_actions = empty_actions.child(
                         h_flex().w_full().min_h_0().justify_start().child(
                             v_flex()
@@ -1052,197 +1109,249 @@ impl Render for FileTreePanel {
                     );
                 }
 
-                crate::ui::panels::panel_empty_state(
+                crate::ui::panels::panel_empty_state_for(
+                    self.orientation,
                     IconName::FolderOpen,
                     t!("panel.file_tree.empty_title").into_owned(),
                     Some(t!("panel.file_tree.empty_desc").into_owned()),
                     Some(empty_actions.into_any_element()),
-                    theme,
+                    &theme,
                 )
                 .into_any_element()
-            } else {
-                let view = cx.entity().clone();
-                tree(&self.tree_state, {
-                    let selected_ids: HashSet<_> = self.selected_items.iter().map(|i| i.id.clone()).collect();
-                    let focus_handle = self.focus_handle.clone();
-                    let loaded_paths = self.loaded_paths.clone();
-                    move |ix, entry, _selected, window, cx| {
-                        let item = entry.item();
-                        let icon = if !entry.is_folder() {
-                            IconName::File
-                        } else if entry.is_expanded() {
-                            IconName::FolderOpen
-                        } else {
-                            IconName::Folder
-                        };
+            }
+        } else {
+            let view = cx.entity().clone();
+            tree(&self.tree_state, {
+                let selected_ids: HashSet<_> = self.selected_items.iter().map(|i| i.id.clone()).collect();
+                let focus_handle = self.focus_handle.clone();
+                let loaded_paths = self.loaded_paths.clone();
+                move |ix, entry, _selected, window, cx| {
+                    let item = entry.item();
+                    let icon = if !entry.is_folder() {
+                        IconName::File
+                    } else if entry.is_expanded() {
+                        IconName::FolderOpen
+                    } else {
+                        IconName::Folder
+                    };
 
-                        let is_multi_selected = selected_ids.contains(&item.id);
-                        let is_focused = focus_handle.is_focused(window);
+                    let is_multi_selected = selected_ids.contains(&item.id);
+                    let is_focused = focus_handle.is_focused(window);
 
-                        if entry.is_expanded() && entry.is_folder() && !loaded_paths.contains(&item.id.to_string()) {
-                            let item_id = item.id.to_string();
-                            window.dispatch_action(Box::new(crate::actions::LoadChildren { path: item_id }), cx);
-                        }
+                    if entry.is_expanded() && entry.is_folder() && !loaded_paths.contains(&item.id.to_string()) {
+                        let item_id = item.id.to_string();
+                        window.dispatch_action(Box::new(crate::actions::LoadChildren { path: item_id }), cx);
+                    }
 
-                        let selection_bg = crate::theme::selection_background(cx.theme().selection, is_focused);
+                    let selection_bg = crate::theme::selection_background(cx.theme().selection, is_focused);
 
-                        ListItem::new(ix)
-                            .selected(false)
-                            .when(is_multi_selected, |this| this.bg(selection_bg))
-                            .w_full()
-                            .rounded(cx.theme().radius)
-                            .px_3()
-                            .pl(px(16.) * entry.depth() + px(12.))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .size_full()
-                                    .min_w_0()
-                                    .child(Icon::new(icon).size_3p5().flex_shrink_0())
-                                    .child(div().flex_1().min_w_0().truncate().whitespace_nowrap().child(item.label.clone()))
-                                    .context_menu({
-                                        let view = view.clone();
-                                        let item_id = item.id.clone();
-                                        let item_label = item.label.clone();
-                                        let is_folder = item.is_folder();
-                                        let context_focus = focus_handle.clone();
-                                        move |menu, window, cx| {
-                                            let (can_compare, left_path, right_path, pending_compare) = view.update(cx, |this, cx| {
-                                                let can_compare = this.selected_items.len() == 2 && this.selected_items.iter().all(|item| !item.is_folder());
-                                                let (lp, rp) = if can_compare {
-                                                    (Some(this.selected_items[0].id.to_string()), Some(this.selected_items[1].id.to_string()))
-                                                } else {
-                                                    (None, None)
-                                                };
-                                                let pending = crate::app_state::PendingCompareState::path(cx).or_else(|| this.pending_compare_path.clone());
-                                                (can_compare, lp, rp, pending)
-                                            });
-
-                                            let item_path_str = item_id.to_string();
-                                            let item_name_str = item_label.to_string();
-                                            let mut menu = menu.action_context(context_focus.clone());
-
-                                            if is_folder {
-                                                menu = menu
-                                                    .menu_with_icon(
-                                                        t!("panel.file_tree.menu_open_as_root").into_owned(),
-                                                        IconName::FolderOpen,
-                                                        Box::new(crate::actions::SetFileTreeFolder { path: item_path_str.clone() }),
-                                                    )
-                                                    .menu_with_icon(
-                                                        t!("panel.file_tree.refresh_folder").into_owned(),
-                                                        IconName::RefreshCw,
-                                                        Box::new(RefreshTreeFolder { path: item_path_str.clone() }),
-                                                    );
+                    ListItem::new(ix)
+                        .selected(false)
+                        .when(is_multi_selected, |this| this.bg(selection_bg))
+                        .w_full()
+                        .rounded(cx.theme().radius)
+                        .px_3()
+                        .pl(px(16.) * entry.depth() + px(12.))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .size_full()
+                                .min_w_0()
+                                .child(Icon::new(icon).size_3p5().flex_shrink_0())
+                                .child(div().flex_1().min_w_0().truncate().whitespace_nowrap().child(item.label.clone()))
+                                .context_menu({
+                                    let view = view.clone();
+                                    let item_id = item.id.clone();
+                                    let item_label = item.label.clone();
+                                    let is_folder = item.is_folder();
+                                    let context_focus = focus_handle.clone();
+                                    move |menu, window, cx| {
+                                        let (can_compare, left_path, right_path, pending_compare) = view.update(cx, |this, cx| {
+                                            let can_compare = this.selected_items.len() == 2 && this.selected_items.iter().all(|item| !item.is_folder());
+                                            let (lp, rp) = if can_compare {
+                                                (Some(this.selected_items[0].id.to_string()), Some(this.selected_items[1].id.to_string()))
                                             } else {
-                                                let open_path = item_path_str.clone();
-                                                let open_path_b64 = open_path.clone();
-                                                menu = menu
-                                                    .menu_with_icon(
-                                                        t!("panel.file_tree.menu_open").into_owned(),
-                                                        IconName::FolderOpen,
-                                                        Box::new(OpenFile::new(item_path_str.clone())),
-                                                    )
-                                                    .submenu(t!("panel.file_tree.menu_import").into_owned(), window, cx, move |menu, _window, _cx| {
-                                                        menu.menu(
-                                                            file_format_label(FileFormat::HexOrMot),
-                                                            Box::new(OpenFile::with_format(open_path.clone(), Some(FileFormat::HexOrMot))),
-                                                        )
-                                                        .menu(
-                                                            file_format_label(FileFormat::Base64),
-                                                            Box::new(OpenFile::with_format(open_path_b64.clone(), Some(FileFormat::Base64))),
-                                                        )
-                                                    })
-                                                    .separator();
+                                                (None, None)
+                                            };
+                                            let pending = crate::app_state::PendingCompareState::path(cx).or_else(|| this.pending_compare_path.clone());
+                                            (can_compare, lp, rp, pending)
+                                        });
 
-                                                if let Some(ref pending_path) = pending_compare
-                                                    && pending_path != &item_path_str
-                                                {
-                                                    let pending_file_name = path_file_name(Path::new(pending_path));
-                                                    menu = menu.menu_with_icon(
-                                                        t!("panel.file_tree.menu_compare_with", name = &pending_file_name).into_owned(),
-                                                        IconName::GitCompare,
-                                                        Box::new(OpenDiff {
-                                                            left_path: pending_path.clone(),
-                                                            right_path: item_path_str.clone(),
-                                                        }),
-                                                    );
-                                                }
+                                        let item_path_str = item_id.to_string();
+                                        let item_name_str = item_label.to_string();
+                                        let mut menu = menu.action_context(context_focus.clone());
 
-                                                menu = menu.menu_with_icon(
-                                                    t!("panel.file_tree.menu_select_compare").into_owned(),
-                                                    IconName::GitCompare,
-                                                    Box::new(SelectForCompare { path: item_path_str.clone() }),
+                                        if is_folder {
+                                            menu = menu
+                                                .menu_with_icon(
+                                                    t!("panel.file_tree.menu_open_as_root").into_owned(),
+                                                    IconName::FolderOpen,
+                                                    Box::new(crate::actions::SetFileTreeFolder { path: item_path_str.clone() }),
+                                                )
+                                                .menu_with_icon(
+                                                    t!("panel.file_tree.refresh_folder").into_owned(),
+                                                    IconName::RefreshCw,
+                                                    Box::new(RefreshTreeFolder { path: item_path_str.clone() }),
                                                 );
+                                        } else {
+                                            let open_path = item_path_str.clone();
+                                            let open_path_b64 = open_path.clone();
+                                            menu = menu
+                                                .menu_with_icon(
+                                                    t!("panel.file_tree.menu_open").into_owned(),
+                                                    IconName::FolderOpen,
+                                                    Box::new(OpenFile::new(item_path_str.clone())),
+                                                )
+                                                .submenu(t!("panel.file_tree.menu_import").into_owned(), window, cx, move |menu, _window, _cx| {
+                                                    menu.menu(
+                                                        file_format_label(FileFormat::HexOrMot),
+                                                        Box::new(OpenFile::with_format(open_path.clone(), Some(FileFormat::HexOrMot))),
+                                                    )
+                                                    .menu(
+                                                        file_format_label(FileFormat::Base64),
+                                                        Box::new(OpenFile::with_format(open_path_b64.clone(), Some(FileFormat::Base64))),
+                                                    )
+                                                })
+                                                .separator();
 
-                                                if can_compare {
-                                                    menu = menu.menu_with_icon(
-                                                        t!("panel.file_tree.menu_compare_selected").into_owned(),
-                                                        IconName::GitCompare,
-                                                        Box::new(OpenDiff {
-                                                            left_path: left_path.unwrap_or_default(),
-                                                            right_path: right_path.unwrap_or_default(),
-                                                        }),
-                                                    );
-                                                }
+                                            if let Some(ref pending_path) = pending_compare
+                                                && pending_path != &item_path_str
+                                            {
+                                                let pending_file_name = path_file_name(Path::new(pending_path));
+                                                menu = menu.menu_with_icon(
+                                                    t!("panel.file_tree.menu_compare_with", name = &pending_file_name).into_owned(),
+                                                    IconName::GitCompare,
+                                                    Box::new(OpenDiff {
+                                                        left_path: pending_path.clone(),
+                                                        right_path: item_path_str.clone(),
+                                                    }),
+                                                );
                                             }
 
-                                            menu.separator()
-                                                .menu_with_icon(
-                                                    t!("panel.file_tree.menu_copy_path").into_owned(),
-                                                    IconName::Copy,
-                                                    Box::new(CopyTreeItemPath { path: item_path_str.clone() }),
-                                                )
-                                                .menu_with_icon(
-                                                    if is_folder {
-                                                        t!("panel.file_tree.menu_copy_folder_name").into_owned()
-                                                    } else {
-                                                        t!("panel.file_tree.menu_copy_file_name").into_owned()
-                                                    },
-                                                    IconName::FileText,
-                                                    Box::new(CopyTreeItemName { name: item_name_str }),
-                                                )
-                                                .menu_with_icon(
-                                                    if cfg!(target_os = "macos") {
-                                                        t!("common.reveal_in_finder").into_owned()
-                                                    } else {
-                                                        t!("common.reveal_in_file_explorer").into_owned()
-                                                    },
-                                                    IconName::FolderSearch,
-                                                    Box::new(RevealTreeItem { path: item_path_str }),
-                                                )
-                                        }
-                                    }),
-                            )
-                            .on_click(window.listener_for(&view, {
-                                let item = item.clone();
-                                let focus_handle = focus_handle.clone();
-                                move |this, event: &ClickEvent, window, cx| {
-                                    focus_handle.focus(window, cx);
-                                    if event.modifiers().control || event.modifiers().platform {
-                                        this.toggle_selection(item.clone(), cx);
-                                    } else {
-                                        this.selected_items = vec![item.clone()];
-                                        this.selected_item = Some(item.clone());
-                                    }
+                                            menu = menu.menu_with_icon(
+                                                t!("panel.file_tree.menu_select_compare").into_owned(),
+                                                IconName::GitCompare,
+                                                Box::new(SelectForCompare { path: item_path_str.clone() }),
+                                            );
 
-                                    if !item.is_folder() && this.selected_items.len() == 1 {
-                                        cx.emit(FileTreePanelEvent::OpenFile {
-                                            path: PathBuf::from(item.id.to_string()),
-                                            format: None,
-                                            record_recent: true,
-                                        });
+                                            if can_compare {
+                                                menu = menu.menu_with_icon(
+                                                    t!("panel.file_tree.menu_compare_selected").into_owned(),
+                                                    IconName::GitCompare,
+                                                    Box::new(OpenDiff {
+                                                        left_path: left_path.unwrap_or_default(),
+                                                        right_path: right_path.unwrap_or_default(),
+                                                    }),
+                                                );
+                                            }
+                                        }
+
+                                        menu.separator()
+                                            .menu_with_icon(
+                                                t!("panel.file_tree.menu_copy_path").into_owned(),
+                                                IconName::Copy,
+                                                Box::new(CopyTreeItemPath { path: item_path_str.clone() }),
+                                            )
+                                            .menu_with_icon(
+                                                if is_folder {
+                                                    t!("panel.file_tree.menu_copy_folder_name").into_owned()
+                                                } else {
+                                                    t!("panel.file_tree.menu_copy_file_name").into_owned()
+                                                },
+                                                IconName::FileText,
+                                                Box::new(CopyTreeItemName { name: item_name_str }),
+                                            )
+                                            .menu_with_icon(
+                                                if cfg!(target_os = "macos") {
+                                                    t!("common.reveal_in_finder").into_owned()
+                                                } else {
+                                                    t!("common.reveal_in_file_explorer").into_owned()
+                                                },
+                                                IconName::FolderSearch,
+                                                Box::new(RevealTreeItem { path: item_path_str }),
+                                            )
                                     }
-                                    this.clear_tree_selection(cx);
-                                    cx.notify();
+                                }),
+                        )
+                        .on_click(window.listener_for(&view, {
+                            let item = item.clone();
+                            let focus_handle = focus_handle.clone();
+                            move |this, event: &ClickEvent, window, cx| {
+                                focus_handle.focus(window, cx);
+                                if event.modifiers().control || event.modifiers().platform {
+                                    this.toggle_selection(item.clone(), cx);
+                                } else {
+                                    this.selected_items = vec![item.clone()];
+                                    this.selected_item = Some(item.clone());
                                 }
-                            }))
-                    }
-                })
-                .into_any_element()
-            }))
-            .when_some(compare_banner, |el, banner| el.child(banner))
+
+                                if !item.is_folder() && this.selected_items.len() == 1 {
+                                    cx.emit(FileTreePanelEvent::OpenFile {
+                                        path: PathBuf::from(item.id.to_string()),
+                                        format: None,
+                                        record_recent: true,
+                                    });
+                                }
+                                this.clear_tree_selection(cx);
+                                cx.notify();
+                            }
+                        }))
+                }
+            })
+            .into_any_element()
+        };
+
+        let root = container
+            .id("file-tree-view")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                }),
+            )
+            .on_action(cx.listener(Self::move_up))
+            .on_action(cx.listener(Self::move_down))
+            .on_action(cx.listener(Self::move_top))
+            .on_action(cx.listener(Self::move_bottom))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::expand_item))
+            .on_action(cx.listener(Self::collapse_item))
+            .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::on_action_select_item))
+            .on_action(cx.listener(Self::on_action_set_file_tree_folder))
+            .on_action(cx.listener(Self::on_action_load_children))
+            .on_action(cx.listener(Self::on_copy_tree_item_path))
+            .on_action(cx.listener(Self::on_copy_tree_item_name))
+            .on_action(cx.listener(Self::on_reveal_tree_item))
+            .on_action(cx.listener(Self::on_refresh_tree_folder))
+            .on_action(cx.listener(Self::on_clear_pending_compare));
+
+        if is_horizontal {
+            let main_col = v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .when_some(root_strip, |el, strip| el.child(strip))
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content_area))
+                .when_some(compare_banner, |el, banner| el.child(banner));
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Files,
+                &theme,
+                main_col,
+                rail_actions_opt.unwrap_or_default(),
+            ))
+        } else {
+            root.children(header)
+                .when_some(root_strip, |el, strip| el.child(strip))
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content_area))
+                .when_some(compare_banner, |el, banner| el.child(banner))
+        }
     }
 }
 

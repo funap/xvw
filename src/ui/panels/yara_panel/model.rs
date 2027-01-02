@@ -19,6 +19,15 @@ pub(super) struct ScanSignature {
     pub scope: YaraScanScope,
 }
 
+/// Tracks which result banners the user dismissed for the current scan result.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct YaraDismissedBanners {
+    pub stale_signature: Option<ScanSignature>,
+    pub diagnostics: bool,
+    pub timed_out: bool,
+    pub truncated: bool,
+}
+
 /// Cached scan state associated with a single editor tab.
 pub(super) struct CachedYaraState {
     pub result: Option<Arc<YaraScanResult>>,
@@ -28,6 +37,7 @@ pub(super) struct CachedYaraState {
     pub expanded_patterns: HashSet<(usize, usize)>,
     pub selected_row: Option<usize>,
     pub scroll_offset: Point<Pixels>,
+    pub dismissed_banners: YaraDismissedBanners,
 }
 
 /// Bounded LRU cache of YARA scan results keyed by editor `EntityId`.

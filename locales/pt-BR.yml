@@ -58,7 +58,8 @@ status_bar:
   desc_hex_address: "endereço hex %{addr}"
   desc_dec_address: "endereço decimal %{addr}"
   find_ellipsis: "Buscar..."
-  toggle_scratchpad: "Alternar bloco de notas"
+  toggle_bottom_panel: "Alternar painel inferior"
+  toggle_right_panel: "Alternar painel direito"
 
 errors:
   fill:
@@ -487,7 +488,8 @@ menu:
     title: "Exibir"
     command_palette: "Paleta de comandos..."
     toggle_left_panel: "Alternar painel esquerdo"
-    toggle_right_panel: "Alternar painel direito (Bloco de notas)"
+    toggle_bottom_panel: "Alternar painel inferior"
+    toggle_right_panel: "Alternar painel direito"
     focus_active_editor: "Focar editor ativo"
     panels: "Painéis"
     panel_files: "Arquivos"
@@ -501,6 +503,8 @@ menu:
     panel_bookmarks: "Marcadores"
     panel_patterns: "Correspondência de padrões"
     panel_yara: "Verificação YARA"
+    panel_scratchpad: "Bloco de notas"
+    reset_panel_layout: "Redefinir layout dos painéis"
     zoom_in: "Aumentar zoom"
     zoom_out: "Diminuir zoom"
     reset_zoom: "Redefinir zoom"
@@ -581,7 +585,8 @@ notification:
 
 title_bar:
   toggle_left_panel_tooltip: "Alternar painel esquerdo (%{shortcut})"
-  toggle_scratchpad_tooltip: "Alternar bloco de notas (%{shortcut})"
+  toggle_bottom_panel_tooltip: "Alternar painel inferior (%{shortcut})"
+  toggle_right_panel_tooltip: "Alternar painel direito (%{shortcut})"
   settings_tooltip: "Configurações (%{shortcut})"
   about_tooltip: "Sobre o xvw"
 
@@ -597,7 +602,18 @@ activity_bar:
   bookmarks: "Marcadores"
   patterns: "Correspondência de padrões"
   yara: "Verificação YARA"
-  settings: "Configurações (%{shortcut})"
+  scratchpad: "Bloco de notas"
+  drop_left: "Esq."
+  drop_bottom: "Inf."
+  drop_right: "Dir."
+  menu_move_left: "Mover para a esquerda"
+  menu_move_bottom: "Mover para baixo"
+  menu_move_right: "Mover para a direita"
+  menu_move_up: "Mover para cima"
+  menu_move_down: "Mover para baixo"
+  menu_show_panel: "Mostrar painel"
+  menu_hide_panel: "Ocultar painel"
+  menu_reset_layout: "Redefinir layout dos painéis"
 
 welcome:
   open_file: "Abrir arquivo..."
@@ -1025,6 +1041,11 @@ panel_labels:
     extended: "Estendido"
 
 panel:
+  dock:
+    maximize_tooltip: "Maximizar painel inferior"
+    restore_tooltip: "Restaurar painel inferior"
+    close_tooltip: "Fechar painel"
+    empty_hint: "Nenhum painel neste encaixe"
   common:
     no_active_file: "Nenhum arquivo ativo"
     no_active_file_lower: "Nenhum arquivo ativo"
@@ -1085,7 +1106,7 @@ panel:
     mode_text: "Texto"
     mode_regex: "Regex"
     encoding_auto: "Auto"
-    encoding_tooltip: "Alternar codificação de texto (Auto segue o editor)"
+    encoding_tooltip: "Selecionar codificação de texto (Auto segue o editor)"
     line_break_none: "Nenhuma"
     line_break_before: "Antes"
     line_break_after: "Depois"

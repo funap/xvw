@@ -58,7 +58,8 @@ status_bar:
   desc_hex_address: "十六进制地址 %{addr}"
   desc_dec_address: "十进制地址 %{addr}"
   find_ellipsis: "查找..."
-  toggle_scratchpad: "切换便笺本"
+  toggle_bottom_panel: "切换底部面板"
+  toggle_right_panel: "切换右侧面板"
 
 errors:
   fill:
@@ -487,7 +488,8 @@ menu:
     title: "视图"
     command_palette: "命令面板..."
     toggle_left_panel: "切换左侧面板"
-    toggle_right_panel: "切换右侧面板（草稿本）"
+    toggle_bottom_panel: "切换底部面板"
+    toggle_right_panel: "切换右侧面板"
     focus_active_editor: "聚焦活动编辑器"
     panels: "面板"
     panel_files: "文件"
@@ -501,6 +503,8 @@ menu:
     panel_bookmarks: "书签"
     panel_patterns: "模式匹配"
     panel_yara: "YARA 扫描"
+    panel_scratchpad: "草稿本"
+    reset_panel_layout: "重置面板布局"
     zoom_in: "放大"
     zoom_out: "缩小"
     reset_zoom: "重置缩放"
@@ -581,7 +585,8 @@ notification:
 
 title_bar:
   toggle_left_panel_tooltip: "切换左侧面板 (%{shortcut})"
-  toggle_scratchpad_tooltip: "切换草稿本 (%{shortcut})"
+  toggle_bottom_panel_tooltip: "切换底部面板 (%{shortcut})"
+  toggle_right_panel_tooltip: "切换右侧面板 (%{shortcut})"
   settings_tooltip: "设置 (%{shortcut})"
   about_tooltip: "关于 xvw"
 
@@ -597,7 +602,18 @@ activity_bar:
   bookmarks: "书签"
   patterns: "模式匹配"
   yara: "YARA 扫描"
-  settings: "设置 (%{shortcut})"
+  scratchpad: "草稿本"
+  drop_left: "左侧"
+  drop_bottom: "底部"
+  drop_right: "右侧"
+  menu_move_left: "移至左侧"
+  menu_move_bottom: "移至底部"
+  menu_move_right: "移至右侧"
+  menu_move_up: "上移"
+  menu_move_down: "下移"
+  menu_show_panel: "显示面板"
+  menu_hide_panel: "隐藏面板"
+  menu_reset_layout: "重置面板布局"
 
 welcome:
   open_file: "打开文件..."
@@ -1025,6 +1041,11 @@ panel_labels:
     extended: "扩展"
 
 panel:
+  dock:
+    maximize_tooltip: "最大化底部面板"
+    restore_tooltip: "还原底部面板"
+    close_tooltip: "关闭面板"
+    empty_hint: "此停靠区没有面板"
   common:
     no_active_file: "无活动文件"
     no_active_file_lower: "无活动文件"
@@ -1085,7 +1106,7 @@ panel:
     mode_text: "文本"
     mode_regex: "正则"
     encoding_auto: "自动"
-    encoding_tooltip: "切换文本编码（自动跟随编辑器）"
+    encoding_tooltip: "选择文本编码（自动跟随编辑器）"
     line_break_none: "无"
     line_break_before: "匹配前"
     line_break_after: "匹配后"

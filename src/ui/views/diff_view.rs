@@ -2258,7 +2258,7 @@ impl DiffView {
                             div()
                                 .px_1()
                                 .rounded_sm()
-                                .text_size(px(10.0))
+                                .text_xs()
                                 .font_medium()
                                 .bg(if is_larger { theme.success.opacity(0.15) } else { theme.danger.opacity(0.15) })
                                 .text_color(if is_larger { theme.success } else { theme.danger })

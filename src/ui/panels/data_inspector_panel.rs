@@ -48,6 +48,7 @@ pub struct DataInspectorPanel {
     pub edit_input: Entity<InputState>,
     pub edit_error: Option<InspectorParseError>,
     is_panel_active: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     needs_editor_sync: bool,
     _input_subscription: Option<Subscription>,
 }
@@ -103,6 +104,7 @@ impl DataInspectorPanel {
             edit_input,
             edit_error: None,
             is_panel_active: true,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             needs_editor_sync: false,
             _input_subscription: Some(_input_subscription),
         }
@@ -141,6 +143,13 @@ impl DataInspectorPanel {
             if let Some(editor) = self.editor.clone() {
                 self.sync_edit_state(&editor, cx);
             }
+            cx.notify();
+        }
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
             cx.notify();
         }
     }
@@ -435,15 +444,15 @@ impl DataInspectorPanel {
                 .into_any_element()
         };
 
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
         let mut row_content = h_flex()
             .id(id_key)
             .w_full()
             .justify_between()
             .items_center()
             .gap_2()
-            .py_1()
-            .pl_3()
-            .pr_1()
+            .when(is_horizontal, |el| el.py_0p5().pl_2().pr_1())
+            .when(!is_horizontal, |el| el.py_1().pl_3().pr_1())
             .rounded_sm();
 
         if !is_editing {
@@ -668,19 +677,14 @@ impl Render for DataInspectorPanel {
         let view = cx.entity().clone();
 
         let font_family = cx.global::<Appearance>().font_family.clone();
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
         let read_only_badge =
             (active_editor.is_some() && is_read_only).then(|| crate::ui::panels::panel_badge(t!("common.read_only").into_owned(), theme).into_any_element());
-        let header = crate::ui::panels::panel_header(
-            t!("panel.inspector.header").into_owned(),
-            is_focused,
-            theme,
-            read_only_badge,
-            Some(endian_controls.into_any_element()),
-        );
         let container = crate::ui::panels::panel_container(is_focused, theme);
 
         let body: AnyElement = if active_editor.is_none() {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::Binary,
                 t!("panel.common.no_active_file").into_owned(),
                 Some(t!("panel.inspector.no_active_file_desc").into_owned()),
@@ -689,7 +693,8 @@ impl Render for DataInspectorPanel {
             )
             .into_any_element()
         } else if bytes_at_cursor.is_empty() {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::Binary,
                 t!("panel.inspector.no_bytes_title").into_owned(),
                 Some(t!("panel.inspector.no_bytes_desc").into_owned()),
@@ -697,6 +702,222 @@ impl Render for DataInspectorPanel {
                 theme,
             )
             .into_any_element()
+        } else if is_horizontal {
+            let col_integers = v_flex()
+                .flex_1()
+                .min_w(px(190.0))
+                .border_r_1()
+                .border_color(theme.border)
+                .pr_2()
+                .child(crate::ui::panels::panel_section_header_compact(
+                    t!("panel.inspector.section_integers").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(self.render_row(Some(InspectorField::Int8), 1, "Int8", i8_val, &font_family, &view, window, theme, is_read_only))
+                .child(self.render_row(
+                    Some(InspectorField::UInt8),
+                    1,
+                    "UInt8",
+                    u8_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Int16),
+                    2,
+                    "Int16",
+                    i16_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::UInt16),
+                    2,
+                    "UInt16",
+                    u16_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Int32),
+                    4,
+                    "Int32",
+                    i32_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::UInt32),
+                    4,
+                    "UInt32",
+                    u32_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Int64),
+                    8,
+                    "Int64",
+                    i64_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::UInt64),
+                    8,
+                    "UInt64",
+                    u64_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ));
+
+            let col_hex_floats = v_flex()
+                .flex_1()
+                .min_w(px(190.0))
+                .border_r_1()
+                .border_color(theme.border)
+                .pr_2()
+                .child(crate::ui::panels::panel_section_header_compact(
+                    t!("panel.inspector.section_hex").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Hex8),
+                    1,
+                    "Hex (1 byte)",
+                    hex8_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Hex16),
+                    2,
+                    "Hex (2 bytes)",
+                    hex16_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Hex32),
+                    4,
+                    "Hex (4 bytes)",
+                    hex32_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Hex64),
+                    8,
+                    "Hex (8 bytes)",
+                    hex64_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(crate::ui::panels::panel_section_header_compact(
+                    t!("panel.inspector.section_floats").into_owned(),
+                    false,
+                    theme,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Float32),
+                    4,
+                    "Float32",
+                    f32_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ))
+                .child(self.render_row(
+                    Some(InspectorField::Float64),
+                    8,
+                    "Float64",
+                    f64_val,
+                    &font_family,
+                    &view,
+                    window,
+                    theme,
+                    is_read_only,
+                ));
+
+            let col_time_text = v_flex()
+                .flex_1()
+                .min_w(px(190.0))
+                .child(crate::ui::panels::panel_section_header_compact(
+                    t!("panel.inspector.section_time").into_owned(),
+                    true,
+                    theme,
+                ))
+                .child(self.render_row(None, 4, "UnixTime32", unix_time_32, &font_family, &view, window, theme, is_read_only))
+                .child(self.render_row(None, 8, "UnixTime64", unix_time_64, &font_family, &view, window, theme, is_read_only))
+                .child(crate::ui::panels::panel_section_header_compact(
+                    t!("panel.inspector.section_text").into_owned(),
+                    false,
+                    theme,
+                ))
+                .child(self.render_row(None, 1, "ASCII", ascii_val, &font_family, &view, window, theme, is_read_only))
+                .child(self.render_row(None, utf8_byte_len, "UTF-8", utf8_val, &font_family, &view, window, theme, is_read_only))
+                .child(self.render_row(None, 2, "UTF-16", utf16_val, &font_family, &view, window, theme, is_read_only))
+                .when_some(current_encoding_info, |parent, (enc_label, enc_val, enc_byte_len)| {
+                    parent.child(self.render_row(None, enc_byte_len, enc_label, enc_val, &font_family, &view, window, theme, is_read_only))
+                });
+
+            v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .px_2()
+                .py_1p5()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_start()
+                        .gap_3()
+                        .child(col_integers)
+                        .child(col_hex_floats)
+                        .child(col_time_text),
+                )
+                .into_any_element()
         } else {
             v_flex()
                 .flex_1()
@@ -867,7 +1088,7 @@ impl Render for DataInspectorPanel {
                 .into_any_element()
         };
 
-        container
+        let root = container
             .id("data-inspector")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
@@ -879,9 +1100,63 @@ impl Render for DataInspectorPanel {
                         this.focus_handle.focus(window, cx);
                     }
                 }),
-            )
-            .child(header)
-            .child(body)
+            );
+
+        if is_horizontal {
+            let mut rail_items = vec![
+                Button::new("endian_little")
+                    .label("LE")
+                    .ghost()
+                    .selected(!is_big_endian)
+                    .with_size(gpui_kit::component::Size::XSmall)
+                    .tooltip(t!("labels.byte_order.little").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.is_big_endian {
+                            if this.editing_field.is_some() {
+                                this.cancel_edit_internal(cx);
+                            }
+                            this.is_big_endian = false;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                Button::new("endian_big")
+                    .label("BE")
+                    .ghost()
+                    .selected(is_big_endian)
+                    .with_size(gpui_kit::component::Size::XSmall)
+                    .tooltip(t!("labels.byte_order.big").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.is_big_endian {
+                            if this.editing_field.is_some() {
+                                this.cancel_edit_internal(cx);
+                            }
+                            this.is_big_endian = true;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            ];
+            if let Some(badge) = read_only_badge {
+                rail_items.push(badge);
+            }
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Inspector,
+                theme,
+                body,
+                rail_items,
+            ))
+        } else {
+            let header = crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Inspector,
+                t!("panel.inspector.header").into_owned(),
+                is_focused,
+                theme,
+                read_only_badge,
+                Some(endian_controls.into_any_element()),
+            );
+            root.child(header).child(body)
+        }
     }
 }
 

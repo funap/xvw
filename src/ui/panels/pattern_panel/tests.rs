@@ -21,18 +21,33 @@ fn test_format_selection_bytes_as_hex() {
 }
 
 #[test]
-fn test_validate_pattern_query_and_encoding_cycle() {
+fn test_validate_pattern_query() {
     assert!(validate_pattern_query(PatternMode::Hex, "AA ?? 4?", false, Encoding::Ascii).is_ok());
     assert!(validate_pattern_query(PatternMode::Hex, "ZZ", false, Encoding::Ascii).is_err());
     assert!(validate_pattern_query(PatternMode::Text, "ERROR", true, Encoding::Utf16Le).is_ok());
     assert!(validate_pattern_query(PatternMode::Regex, r"ERR_[0-9]+", false, Encoding::Ascii).is_ok());
     assert!(validate_pattern_query(PatternMode::Regex, "[unclosed", false, Encoding::Ascii).is_err());
+}
 
-    let mut enc = None;
-    for _ in 0..PATTERN_ENCODING_OPTIONS.len() {
-        enc = next_pattern_encoding(enc);
-    }
-    assert_eq!(enc, None);
+#[test]
+fn test_format_pattern_rule_tooltip() {
+    let mut hex_rule = PatternRule::new("Sync", PatternMode::Hex, "AA 55");
+    hex_rule.encoding = Some(Encoding::ShiftJis);
+    assert_eq!(format_pattern_rule_tooltip(&hex_rule), "[HEX] AA 55");
+
+    let text_auto = PatternRule::new("Err", PatternMode::Text, "ERR");
+    assert_eq!(format_pattern_rule_tooltip(&text_auto), "[TXT] ERR");
+
+    let mut text_sjis = PatternRule::new("JP", PatternMode::Text, "設定");
+    text_sjis.encoding = Some(Encoding::ShiftJis);
+    assert_eq!(format_pattern_rule_tooltip(&text_sjis), format!("[TXT / {}] 設定", Encoding::ShiftJis.label()));
+
+    let mut regex_utf8 = PatternRule::new("Re", PatternMode::Regex, "ERR_[0-9]+");
+    regex_utf8.encoding = Some(Encoding::Utf8);
+    assert_eq!(
+        format_pattern_rule_tooltip(&regex_utf8),
+        format!("[REG / {}] ERR_[0-9]+", Encoding::Utf8.label())
+    );
 }
 
 #[test]

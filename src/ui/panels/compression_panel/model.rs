@@ -57,6 +57,7 @@ pub(super) struct CachedCompressionState {
     pub results_id: u64,
     pub rows: Arc<[CompressionResultRow]>,
     pub is_truncated: bool,
+    pub truncation_notice_dismissed: bool,
     pub scan_max_results: usize,
     pub selected_index: Option<usize>,
     pub scan_signature: Option<ScanSignature>,

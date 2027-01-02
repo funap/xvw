@@ -205,11 +205,9 @@ impl Workspace {
 
     pub(crate) fn on_action_select_for_compare(&mut self, action: &SelectForCompare, _window: &mut Window, cx: &mut Context<Self>) {
         crate::app_state::PendingCompareState::set(Some(action.path.clone()), cx);
-        self.left_panel.update(cx, |panel, cx| {
-            panel.file_tree.update(cx, |file_tree, cx| {
-                file_tree.pending_compare_path = Some(action.path.clone());
-                cx.notify();
-            });
+        self.panels.file_tree.update(cx, |file_tree, cx| {
+            file_tree.pending_compare_path = Some(action.path.clone());
+            cx.notify();
         });
     }
 
@@ -935,11 +933,8 @@ impl Workspace {
         self.recent_definition_history.record(path);
         self.publish_recent_history(cx);
         if self.active_editor(cx).is_some_and(|editor| editor.entity_id() == target_editor.entity_id()) {
-            self.left_panel.update(cx, |panel, cx| {
-                panel.set_editor(Some(target_editor), cx);
-                panel.set_tab(crate::ui::panels::left_panel::LeftPanelTab::Structure, cx);
-            });
-            self.set_left_panel_visible(true, window, cx);
+            self.panels.set_editor(Some(target_editor), cx);
+            self.activate_panel(crate::core::panel_layout::PanelId::Structure, window, cx);
         }
     }
 
@@ -978,14 +973,11 @@ impl Workspace {
                             view.update(cx, |this, cx| {
                                 if this.active_editor(cx).is_some_and(|editor| editor.entity_id() == target_editor.entity_id()) {
                                     let schema = Arc::new(schema);
-                                    this.left_panel.update(cx, |panel, cx| {
-                                        panel.set_editor(Some(target_editor.clone()), cx);
-                                        panel.set_tab(crate::ui::panels::left_panel::LeftPanelTab::Structure, cx);
-                                        panel.struct_tree.update(cx, |struct_tree, cx| {
-                                            struct_tree.apply_loaded_proto_schema(canonical_path, schema, window, cx);
-                                        });
+                                    this.panels.set_editor(Some(target_editor.clone()), cx);
+                                    this.panels.struct_tree.update(cx, |struct_tree, cx| {
+                                        struct_tree.apply_loaded_proto_schema(canonical_path, schema, window, cx);
                                     });
-                                    this.set_left_panel_visible(true, window, cx);
+                                    this.activate_panel(crate::core::panel_layout::PanelId::Structure, window, cx);
                                 }
                             });
                         })
@@ -1032,15 +1024,13 @@ impl Workspace {
             prompt: Some(rust_i18n::t!("workspace.prompt_select_folder").into_owned().into()),
         });
 
-        let left_panel = self.left_panel.clone();
+        let file_tree = self.panels.file_tree.clone();
         cx.spawn_in(window, async move |_, window| {
             if let Some(path) = path.await.ok().and_then(|r| r.ok()).flatten().and_then(|mut p| p.pop()) {
                 window
                     .update(|_, cx| {
-                        left_panel.update(cx, |p, cx| {
-                            p.file_tree.update(cx, |ft, cx| {
-                                ft.set_root_path(path, cx);
-                            });
+                        file_tree.update(cx, |ft, cx| {
+                            ft.set_root_path(path, cx);
                         });
                     })
                     .ok();
@@ -1050,10 +1040,8 @@ impl Workspace {
     }
 
     pub(crate) fn on_action_close_folder(&mut self, _: &CloseFolder, _: &mut Window, cx: &mut Context<Self>) {
-        self.left_panel.update(cx, |p, cx| {
-            p.file_tree.update(cx, |ft, cx| {
-                ft.close_folder(cx);
-            });
+        self.panels.file_tree.update(cx, |ft, cx| {
+            ft.close_folder(cx);
         });
     }
 
@@ -1491,7 +1479,7 @@ impl Workspace {
         };
 
         let target_scratchpad = scratchpad.clone();
-        let is_right_panel = target_scratchpad == self.scratchpad_panel;
+        let is_right_panel = target_scratchpad == self.panels.scratchpad_panel;
         let file_path = target_scratchpad.read(cx).file_path().to_path_buf();
         let title = target_scratchpad.read(cx).title_str().to_string();
 
@@ -1533,21 +1521,21 @@ impl Workspace {
                 .update(|window, cx| {
                     workspace.update(cx, |this, cx| {
                         if is_right_panel {
-                            if this.scratchpad_panel.read(cx).file_path() == file_path.as_path() {
-                                this.scratchpad_panel.update(cx, |s, _| s.mark_deleted());
+                            if this.panels.scratchpad_panel.read(cx).file_path() == file_path.as_path() {
+                                this.panels.scratchpad_panel.update(cx, |s, _| s.mark_deleted());
                                 let recent = crate::service::ScratchService::list_scratches();
                                 if let Some(entry) = recent.first() {
                                     let content = crate::service::ScratchService::load_scratch(&entry.path)
                                         .unwrap_or_else(|_| crate::ui::views::scratchpad_view::DEFAULT_SCRATCHPAD_CONTENT.to_string());
                                     let id = entry.id.unwrap_or(1);
-                                    this.scratchpad_panel.update(cx, |s, cx| {
+                                    this.panels.scratchpad_panel.update(cx, |s, cx| {
                                         s.load_file(id, entry.path.clone(), content, window, cx);
                                     });
                                 } else {
                                     let path = crate::service::ScratchService::scratch_file_path(1).unwrap_or_else(|| std::path::PathBuf::from("scratch_1.md"));
                                     let target_file = this.active_file_path(cx);
                                     let content = crate::ui::views::scratchpad_view::default_content_for_target(target_file.as_deref(), None);
-                                    this.scratchpad_panel.update(cx, |s, cx| {
+                                    this.panels.scratchpad_panel.update(cx, |s, cx| {
                                         s.load_file(1, path, content, window, cx);
                                     });
                                 }

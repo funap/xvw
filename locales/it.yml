@@ -58,7 +58,8 @@ status_bar:
   desc_hex_address: "indirizzo hex %{addr}"
   desc_dec_address: "indirizzo decimale %{addr}"
   find_ellipsis: "Trova..."
-  toggle_scratchpad: "Mostra/nascondi blocco note"
+  toggle_bottom_panel: "Mostra/nascondi pannello inferiore"
+  toggle_right_panel: "Mostra/nascondi pannello destro"
 
 errors:
   fill:
@@ -487,7 +488,8 @@ menu:
     title: "Visualizza"
     command_palette: "Palette comandi..."
     toggle_left_panel: "Mostra/nascondi pannello sinistro"
-    toggle_right_panel: "Mostra/nascondi pannello destro (Blocco note)"
+    toggle_bottom_panel: "Mostra/nascondi pannello inferiore"
+    toggle_right_panel: "Mostra/nascondi pannello destro"
     focus_active_editor: "Sposta focus sull'editor attivo"
     panels: "Pannelli"
     panel_files: "File"
@@ -501,6 +503,8 @@ menu:
     panel_bookmarks: "Segnalibri"
     panel_patterns: "Corrispondenza pattern"
     panel_yara: "Scansione YARA"
+    panel_scratchpad: "Blocco note"
+    reset_panel_layout: "Reimposta disposizione pannelli"
     zoom_in: "Ingrandisci"
     zoom_out: "Riduci"
     reset_zoom: "Ripristina zoom"
@@ -581,7 +585,8 @@ notification:
 
 title_bar:
   toggle_left_panel_tooltip: "Mostra/nascondi pannello sinistro (%{shortcut})"
-  toggle_scratchpad_tooltip: "Mostra/nascondi blocco note (%{shortcut})"
+  toggle_bottom_panel_tooltip: "Mostra/nascondi pannello inferiore (%{shortcut})"
+  toggle_right_panel_tooltip: "Mostra/nascondi pannello destro (%{shortcut})"
   settings_tooltip: "Impostazioni (%{shortcut})"
   about_tooltip: "Informazioni su xvw"
 
@@ -597,7 +602,18 @@ activity_bar:
   bookmarks: "Segnalibri"
   patterns: "Corrispondenza pattern"
   yara: "Scansione YARA"
-  settings: "Impostazioni (%{shortcut})"
+  scratchpad: "Blocco note"
+  drop_left: "Sin."
+  drop_bottom: "Basso"
+  drop_right: "Des."
+  menu_move_left: "Sposta a sinistra"
+  menu_move_bottom: "Sposta in basso"
+  menu_move_right: "Sposta a destra"
+  menu_move_up: "Sposta su"
+  menu_move_down: "Sposta giù"
+  menu_show_panel: "Mostra pannello"
+  menu_hide_panel: "Nascondi pannello"
+  menu_reset_layout: "Reimposta disposizione pannelli"
 
 welcome:
   open_file: "Apri file..."
@@ -1025,6 +1041,11 @@ panel_labels:
     extended: "Esteso"
 
 panel:
+  dock:
+    maximize_tooltip: "Massimizza pannello inferiore"
+    restore_tooltip: "Ripristina pannello inferiore"
+    close_tooltip: "Chiudi pannello"
+    empty_hint: "Nessun pannello in questa area"
   common:
     no_active_file: "Nessun file attivo"
     no_active_file_lower: "Nessun file attivo"
@@ -1085,7 +1106,7 @@ panel:
     mode_text: "Testo"
     mode_regex: "Regex"
     encoding_auto: "Auto"
-    encoding_tooltip: "Cambia codifica testo (Auto segue l'editor)"
+    encoding_tooltip: "Seleziona codifica testo (Auto segue l'editor)"
     line_break_none: "Nessuna"
     line_break_before: "Prima"
     line_break_after: "Dopo"

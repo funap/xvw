@@ -1,6 +1,6 @@
 use super::model::{
-    CachedYaraState, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraStateCache, build_visible_result_rows, format_elapsed, format_yara_address,
-    step_selection, step_selection_by,
+    CachedYaraState, RESULT_PAGE_STEP, ResultRowItem, ScanSignature, YaraDismissedBanners, YaraStateCache, build_visible_result_rows, format_elapsed,
+    format_yara_address, step_selection, step_selection_by,
 };
 use crate::core::format::HexCase;
 use crate::core::yara::model::{YaraMatchSpan, YaraMetaValue, YaraPatternMatch, YaraRuleMatch};
@@ -168,6 +168,7 @@ fn yara_state_cache_evicts_oldest_entry() {
             expanded_patterns: HashSet::new(),
             selected_row: None,
             scroll_offset: point(px(0.), px(scroll_y)),
+            dismissed_banners: YaraDismissedBanners::default(),
         }
     };
 
@@ -198,4 +199,34 @@ fn test_effective_scan_scope_preserves_preference_semantics() {
     assert_eq!(effective_scan_scope(ScanScopeMode::Full, true), ScanScopeMode::Full);
     assert_eq!(effective_scan_scope(ScanScopeMode::Selection, false), ScanScopeMode::Full);
     assert_eq!(effective_scan_scope(ScanScopeMode::Selection, true), ScanScopeMode::Selection);
+}
+
+#[test]
+fn test_yara_stale_banner_retriggers_on_signature_change() {
+    let base_sig = ScanSignature {
+        content_state: 1,
+        byte_len: 100,
+        scope: YaraScanScope::FullDocument,
+    };
+    let edited_sig = ScanSignature {
+        content_state: 2,
+        byte_len: 104,
+        scope: YaraScanScope::FullDocument,
+    };
+    let scope_sig = ScanSignature {
+        content_state: 2,
+        byte_len: 104,
+        scope: YaraScanScope::Selection(0..16),
+    };
+
+    let mut dismissed = YaraDismissedBanners::default();
+    assert_ne!(dismissed.stale_signature.as_ref(), Some(&edited_sig));
+
+    // Dismissing for edited_sig hides banner while signature stays unchanged.
+    dismissed.stale_signature = Some(edited_sig.clone());
+    assert_eq!(dismissed.stale_signature.as_ref(), Some(&edited_sig));
+
+    // Changing scope or content re-triggers the stale banner.
+    assert_ne!(dismissed.stale_signature.as_ref(), Some(&scope_sig));
+    assert_ne!(dismissed.stale_signature.as_ref(), Some(&base_sig));
 }

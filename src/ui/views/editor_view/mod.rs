@@ -971,8 +971,9 @@ impl EditorView {
             }
 
             editor.update(cx, |ed, cx| {
+                let prev_truncated = ed.pattern_state.breaks_truncated;
                 let changed = ed.apply_pattern_break_scan(generation, result.breaks, result.truncated);
-                if changed || ed.pattern_state.breaks_truncated != result.truncated {
+                if changed || prev_truncated != result.truncated || result.truncated {
                     cx.notify();
                 }
             });

@@ -8,24 +8,17 @@ use rust_i18n::t;
 /// Maximum number of selected bytes converted into a pre-filled Hex pattern from HexView context menu.
 pub const MAX_SELECTION_PATTERN_BYTES: usize = 64;
 
-/// Common encodings exposed directly in the PatternPanel rule editor.
-/// `None` means "follow the active editor's current display encoding".
-pub const PATTERN_ENCODING_OPTIONS: &[Option<Encoding>] = &[
-    None,
-    Some(Encoding::Ascii),
-    Some(Encoding::Utf8),
-    Some(Encoding::Utf16Le),
-    Some(Encoding::Utf16Be),
-    Some(Encoding::ShiftJis),
-    Some(Encoding::EucJp),
-    Some(Encoding::Gbk),
-    Some(Encoding::Iso8859_1),
-];
-
-/// Returns the next encoding option in `PATTERN_ENCODING_OPTIONS` (wrapping around).
-pub fn next_pattern_encoding(current: Option<Encoding>) -> Option<Encoding> {
-    let idx = PATTERN_ENCODING_OPTIONS.iter().position(|&e| e == current).unwrap_or(0);
-    PATTERN_ENCODING_OPTIONS[(idx + 1) % PATTERN_ENCODING_OPTIONS.len()]
+/// Formats a compact hover tooltip summarizing a rule's mode, optional encoding override, and query.
+pub fn format_pattern_rule_tooltip(rule: &PatternRule) -> String {
+    let mode_tag = pattern_mode_badge(rule.mode);
+    let enc_part = if rule.mode != PatternMode::Hex
+        && let Some(enc) = rule.encoding
+    {
+        format!(" / {}", enc.label())
+    } else {
+        String::new()
+    };
+    format!("[{mode_tag}{enc_part}] {}", rule.query)
 }
 
 /// Formats an optional pattern rule encoding as a compact localized label.
@@ -61,16 +54,6 @@ pub fn pattern_line_break_label(lb: PatternLineBreak) -> String {
         PatternLineBreak::Before => t!("panel.pattern.line_break_before").into_owned(),
         PatternLineBreak::After => t!("panel.pattern.line_break_after").into_owned(),
         PatternLineBreak::Both => t!("panel.pattern.line_break_both").into_owned(),
-    }
-}
-
-/// Compact badge shown on rule rows when logical line break is enabled.
-pub fn pattern_line_break_badge(lb: PatternLineBreak) -> Option<String> {
-    match lb {
-        PatternLineBreak::None => None,
-        PatternLineBreak::Before => Some(format!("↵ {}", t!("panel.pattern.line_break_before"))),
-        PatternLineBreak::After => Some(format!("↵ {}", t!("panel.pattern.line_break_after"))),
-        PatternLineBreak::Both => Some(format!("↵ {}", t!("panel.pattern.line_break_both"))),
     }
 }
 

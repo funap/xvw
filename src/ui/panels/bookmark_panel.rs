@@ -114,6 +114,7 @@ pub struct BookmarkPanel {
     pub color_picker_id: Option<String>,
     last_bookmark_version: Option<u64>,
     is_panel_active: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     needs_editor_sync: bool,
     _editor_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -161,6 +162,7 @@ impl BookmarkPanel {
             color_picker_id: None,
             last_bookmark_version: None,
             is_panel_active: true,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             needs_editor_sync: false,
             _editor_subscription: None,
             _subscriptions: subscriptions,
@@ -181,6 +183,13 @@ impl BookmarkPanel {
             if let Some(editor) = self.editor.clone() {
                 self.sync_from_editor(&editor, cx);
             }
+            cx.notify();
+        }
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
             cx.notify();
         }
     }
@@ -634,71 +643,76 @@ impl Render for BookmarkPanel {
             })
             .collect();
 
-        // Header toolbar
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
         let badge_text = if is_filtering && total_count > 0 {
             format!("{}/{}", visible_bookmarks.len(), total_count)
         } else {
             total_count.to_string()
         };
-        let badge = Some(crate::ui::panels::panel_badge(badge_text, &theme).into_any_element());
+        let badge = crate::ui::panels::panel_badge(badge_text, &theme).into_any_element();
 
-        let actions = h_flex()
-            .items_center()
-            .gap_1()
-            .child(
-                Button::new("add-bm")
-                    .ghost()
-                    .icon(IconName::BookmarkPlus)
-                    .with_size(Size::XSmall)
-                    .tooltip(t!("panel.bookmark.add_tooltip").into_owned())
-                    .disabled(!has_editor)
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.add_bookmark_from_selection(cx);
-                    })),
-            )
-            .child(
-                Button::new("import-bm")
-                    .ghost()
-                    .icon(IconName::Import)
-                    .with_size(Size::XSmall)
-                    .tooltip(t!("panel.bookmark.import_tooltip").into_owned())
-                    .disabled(!has_editor)
-                    .on_click(cx.listener(|_, _, _window, cx| {
-                        cx.emit(BookmarkPanelEvent::Import);
-                    })),
-            )
-            .child(
-                Button::new("export-bm")
-                    .ghost()
-                    .icon(IconName::HardDriveDownload)
-                    .with_size(Size::XSmall)
-                    .tooltip(t!("panel.bookmark.export_tooltip").into_owned())
-                    .disabled(!has_editor || total_count == 0)
-                    .on_click(cx.listener(|_, _, _window, cx| {
-                        cx.emit(BookmarkPanelEvent::Export);
-                    })),
-            )
-            .child(
-                Button::new("clear-bm")
-                    .ghost()
-                    .icon(IconName::Eraser)
-                    .with_size(Size::XSmall)
-                    .tooltip(t!("panel.bookmark.clear_tooltip").into_owned())
-                    .disabled(!has_editor || total_count == 0)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.clear_all_bookmarks(window, cx);
-                    })),
-            );
+        let action_items = vec![
+            Button::new("add-bm")
+                .ghost()
+                .icon(IconName::BookmarkPlus)
+                .with_size(Size::XSmall)
+                .tooltip(t!("panel.bookmark.add_tooltip").into_owned())
+                .disabled(!has_editor)
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.add_bookmark_from_selection(cx);
+                }))
+                .into_any_element(),
+            Button::new("import-bm")
+                .ghost()
+                .icon(IconName::Import)
+                .with_size(Size::XSmall)
+                .tooltip(t!("panel.bookmark.import_tooltip").into_owned())
+                .disabled(!has_editor)
+                .on_click(cx.listener(|_, _, _window, cx| {
+                    cx.emit(BookmarkPanelEvent::Import);
+                }))
+                .into_any_element(),
+            Button::new("export-bm")
+                .ghost()
+                .icon(IconName::HardDriveDownload)
+                .with_size(Size::XSmall)
+                .tooltip(t!("panel.bookmark.export_tooltip").into_owned())
+                .disabled(!has_editor || total_count == 0)
+                .on_click(cx.listener(|_, _, _window, cx| {
+                    cx.emit(BookmarkPanelEvent::Export);
+                }))
+                .into_any_element(),
+            Button::new("clear-bm")
+                .ghost()
+                .icon(IconName::Eraser)
+                .with_size(Size::XSmall)
+                .tooltip(t!("panel.bookmark.clear_tooltip").into_owned())
+                .disabled(!has_editor || total_count == 0)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.clear_all_bookmarks(window, cx);
+                }))
+                .into_any_element(),
+        ];
 
-        let header = crate::ui::panels::panel_header(
-            t!("panel.bookmark.header").into_owned(),
-            is_focused,
-            &theme,
-            badge,
-            Some(actions.into_any_element()),
-        );
+        let mut rail_actions_opt: Option<Vec<AnyElement>> = None;
+        let mut badge_for_bar: Option<AnyElement> = None;
+        let header = if is_horizontal {
+            rail_actions_opt = Some(action_items);
+            badge_for_bar = Some(badge);
+            None
+        } else {
+            let actions = h_flex().items_center().gap_1().children(action_items).into_any_element();
+            Some(crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Bookmarks,
+                t!("panel.bookmark.header").into_owned(),
+                is_focused,
+                &theme,
+                Some(badge),
+                Some(actions),
+            ))
+        };
 
-        let filter_toolbar = if !has_editor || all_bookmarks.is_empty() {
+        let filter_toolbar: Option<AnyElement> = if !has_editor || all_bookmarks.is_empty() {
             None
         } else {
             let mut chips_row = h_flex().flex_1().min_w_0().items_center().gap_1().flex_wrap();
@@ -819,32 +833,61 @@ impl Render for BookmarkPanel {
                         })),
                 );
 
-            let toolbar = v_flex()
-                .w_full()
-                .flex_shrink_0()
-                .gap_1p5()
-                .px_2()
-                .py_1p5()
-                .bg(theme.secondary.opacity(0.65))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(Input::new(&self.filter_input).small().cleanable(true))
-                .child(
+            if is_horizontal {
+                Some(
                     h_flex()
                         .w_full()
+                        .flex_shrink_0()
+                        .flex_wrap()
+                        .gap_x_2()
+                        .gap_y_1()
+                        .px_2()
+                        .py_1()
                         .items_center()
-                        .justify_between()
-                        .gap_1()
+                        .bg(theme.secondary.opacity(0.65))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .w(px(200.0))
+                                .min_w(px(120.0))
+                                .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
+                        )
                         .child(chips_row)
-                        .child(filter_actions),
-                );
-
-            Some(toolbar)
+                        .child(filter_actions)
+                        .when_some(badge_for_bar, |el, b| el.child(div().flex_shrink_0().child(b)))
+                        .into_any_element(),
+                )
+            } else {
+                Some(
+                    v_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .gap_1p5()
+                        .px_2()
+                        .py_1p5()
+                        .bg(theme.secondary.opacity(0.65))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(Input::new(&self.filter_input).small().cleanable(true))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(chips_row)
+                                .child(filter_actions),
+                        )
+                        .into_any_element(),
+                )
+            }
         };
 
         // Content body
         let body = if !has_editor {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::Bookmark,
                 t!("panel.common.no_active_file").into_owned(),
                 Some(t!("panel.bookmark.no_active_file_desc").into_owned()),
@@ -853,7 +896,8 @@ impl Render for BookmarkPanel {
             )
             .into_any_element()
         } else if all_bookmarks.is_empty() {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::Bookmark,
                 t!("panel.bookmark.empty_title").into_owned(),
                 Some(t!("panel.bookmark.empty_desc").into_owned()),
@@ -862,7 +906,8 @@ impl Render for BookmarkPanel {
             )
             .into_any_element()
         } else if visible_bookmarks.is_empty() {
-            crate::ui::panels::panel_empty_state(
+            crate::ui::panels::panel_empty_state_for(
+                self.orientation,
                 IconName::Search,
                 t!("panel.bookmark.no_match_title").into_owned(),
                 Some(t!("panel.bookmark.no_match_desc").into_owned()),
@@ -871,16 +916,38 @@ impl Render for BookmarkPanel {
             )
             .into_any_element()
         } else {
-            let mut list = v_flex().id("bookmarks-scroll").flex_1().min_h_0().overflow_y_scroll().gap_1().p_1();
+            let mut list = v_flex().id("bookmarks-scroll").flex_1().w_full().min_h_0().overflow_y_scroll().gap_1().p_1();
 
-            for (item, is_hidden) in visible_bookmarks {
-                list = list.child(self.render_bookmark_item(item, &theme, &address_map, hex_case, is_hidden, is_focused, window, cx));
+            if is_horizontal {
+                for pair in visible_bookmarks.chunks(2) {
+                    let mut row = h_flex().w_full().items_start().gap_1p5();
+                    for &(item, is_hidden) in pair {
+                        row = row.child(div().flex_1().min_w_0().child(self.render_bookmark_item(
+                            item,
+                            &theme,
+                            &address_map,
+                            hex_case,
+                            is_hidden,
+                            is_focused,
+                            window,
+                            cx,
+                        )));
+                    }
+                    if pair.len() == 1 {
+                        row = row.child(div().flex_1().min_w_0());
+                    }
+                    list = list.child(row);
+                }
+            } else {
+                for (item, is_hidden) in visible_bookmarks {
+                    list = list.child(self.render_bookmark_item(item, &theme, &address_map, hex_case, is_hidden, is_focused, window, cx));
+                }
             }
 
             list.into_any_element()
         };
 
-        let mut container = crate::ui::panels::panel_container(is_focused, &theme)
+        let root = crate::ui::panels::panel_container(is_focused, &theme)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::move_up))
@@ -892,14 +959,26 @@ impl Render for BookmarkPanel {
             .on_action(cx.listener(Self::select_current))
             .on_action(cx.listener(Self::edit_comment))
             .on_action(cx.listener(Self::delete_selected))
-            .on_action(cx.listener(Self::dismiss))
-            .child(header);
+            .on_action(cx.listener(Self::dismiss));
 
-        if let Some(toolbar) = filter_toolbar {
-            container = container.child(toolbar);
+        if is_horizontal {
+            let main_col = v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .children(filter_toolbar)
+                .child(body);
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Bookmarks,
+                &theme,
+                main_col,
+                rail_actions_opt.unwrap_or_default(),
+            ))
+        } else {
+            root.children(header).children(filter_toolbar).child(body)
         }
-
-        container.child(body)
     }
 }
 
@@ -1033,7 +1112,7 @@ impl BookmarkPanel {
                                         .flex_shrink_0()
                                         .rounded_sm()
                                         .bg(theme.muted)
-                                        .text_size(px(10.0))
+                                        .text_xs()
                                         .text_color(theme.muted_foreground)
                                         .child(t!("panel.bookmark.folded_badge").into_owned()),
                                 )

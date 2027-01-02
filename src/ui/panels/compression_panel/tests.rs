@@ -150,6 +150,7 @@ fn test_state_cache_separates_algorithms_evicts_lru_and_clears_editor() {
         results_id,
         rows: Arc::default(),
         is_truncated: false,
+        truncation_notice_dismissed: false,
         scan_max_results: crate::settings::DEFAULT_COMPRESSION_MAX_RESULTS,
         selected_index: None,
         scan_signature: Some(ScanSignature {

@@ -148,7 +148,9 @@ pub struct StructTreePanel {
     last_selection_scan_len: usize,
     export_status: StructureExportStatus,
     export_request_id: u64,
+    dismissed_parse_notice_key: Option<(Option<EntityId>, StructureMode, usize, String)>,
     is_panel_active: bool,
+    orientation: crate::core::panel_layout::PanelOrientation,
     needs_editor_sync: bool,
     _table_subscription: Option<Subscription>,
     _editor_subscription: Option<Subscription>,
@@ -301,7 +303,9 @@ impl StructTreePanel {
             last_selection_scan_len: 0,
             export_status: StructureExportStatus::default(),
             export_request_id: 0,
+            dismissed_parse_notice_key: None,
             is_panel_active: true,
+            orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             needs_editor_sync: false,
             _table_subscription: Some(table_subscription),
             _editor_subscription: None,
@@ -327,6 +331,13 @@ impl StructTreePanel {
             }
             this.sync_fields(&editor, cx);
         })
+    }
+
+    pub fn set_orientation(&mut self, orientation: crate::core::panel_layout::PanelOrientation, cx: &mut Context<Self>) {
+        if self.orientation != orientation {
+            self.orientation = orientation;
+            cx.notify();
+        }
     }
 
     /// Controls whether this panel tracks editor updates eagerly or defers sync until activated.
@@ -604,6 +615,9 @@ impl StructTreePanel {
         };
         let old_flattened_fields = std::mem::take(&mut self.flattened_fields);
         let old_parse_result = std::mem::replace(&mut self.parse_result, parse_result);
+        if self.parse_result.is_none() {
+            self.dismissed_parse_notice_key = None;
+        }
         self.export_status = StructureExportStatus::default();
         self.export_request_id = self.export_request_id.wrapping_add(1);
 
@@ -1783,112 +1797,435 @@ impl Render for StructTreePanel {
             }
         };
 
-        let header = crate::ui::panels::panel_header(
-            t!("panel.struct_tree.header").into_owned(),
-            is_focused,
-            &theme,
-            definition_badge,
-            header_actions,
-        );
-        let mode_selector = self.render_mode_selector(&theme, cx);
-        let protobuf_controls = if self.mode == StructureMode::Protobuf {
-            Some(self.render_protobuf_controls(&theme, has_active_editor, is_parsing, cx))
-        } else {
-            None
-        };
+        let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
 
         let address_map = self.current_address_map(cx);
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
-        let parse_notice = if self.mode == StructureMode::Protobuf
+        let parse_notice_banner: Option<AnyElement> = if self.mode == StructureMode::Protobuf
             && let Some(ref error) = self.proto_input_error
         {
-            Some((IconName::TriangleAlert, error.clone(), error.clone(), theme.danger))
-        } else if let Some((summary, full_details)) = visible_result
-            .as_ref()
-            .and_then(|res| format_parse_error_banner(&res.errors, &address_map, hex_case))
-        {
-            Some((IconName::TriangleAlert, summary, full_details, theme.warning))
-        } else {
-            None
-        };
-
-        let structure_toolbar = if has_structure {
+            let full_details = error.clone();
+            let close_btn = crate::ui::panels::panel_banner_close_button(
+                "dismiss-struct-parse-notice",
+                cx.listener(|this, _, _, cx| {
+                    this.proto_input_error = None;
+                    cx.notify();
+                }),
+            );
             Some(
                 h_flex()
                     .w_full()
-                    .justify_end()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_1()
                     .px_2()
                     .py_1()
+                    .bg(theme.secondary)
                     .border_b_1()
                     .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.danger)
                     .child(
-                        Toolbar::new("structure-toolbar")
-                            .with_size(gpui_kit::component::Size::XSmall)
-                            .child(
-                                Button::new("copy-structure-result-btn")
-                                    .ghost()
-                                    .icon(IconName::Copy)
-                                    .disabled(export_is_busy)
-                                    .tooltip(t!("panel.struct_tree.copy_analysis").into_owned())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.copy_structure_result(&crate::actions::CopyStructureResult, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("export-structure-yaml-btn")
-                                    .ghost()
-                                    .icon(IconName::HardDriveDownload)
-                                    .disabled(export_is_busy)
-                                    .tooltip(t!("panel.struct_tree.export_yaml").into_owned())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.export_structure_yaml(&crate::actions::ExportStructureYaml, window, cx);
-                                    })),
-                            )
-                            .content(div().w(px(1.0)).h(px(12.0)).mx_0p5().bg(theme.border))
-                            .child(
-                                Button::new("expand-all-struct-btn")
-                                    .ghost()
-                                    .icon(IconName::ListTree)
-                                    .tooltip(t!("panel.struct_tree.expand_all_tooltip").into_owned())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.expand_all(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("collapse-all-struct-btn")
-                                    .ghost()
-                                    .icon(IconName::Minimize)
-                                    .tooltip(t!("panel.struct_tree.collapse_all_tooltip").into_owned())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.collapse_all(cx);
-                                    })),
-                            ),
+                        h_flex()
+                            .id("protobuf-notice-banner")
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
+                            .child(Icon::new(IconName::TriangleAlert).size(px(13.0)).flex_shrink_0())
+                            .child(div().flex_1().min_w_0().truncate().child(error.clone())),
                     )
+                    .child(div().flex_shrink_0().child(close_btn))
                     .into_any_element(),
             )
+        } else if let Some(res) = visible_result.as_ref()
+            && let Some((summary, full_details)) = format_parse_error_banner(&res.errors, &address_map, hex_case)
+        {
+            let structure_generation = self.editor.as_ref().map(|ed| ed.read(cx).structure.generation).unwrap_or(0);
+            let notice_key = (
+                self.editor.as_ref().map(Entity::entity_id),
+                self.mode,
+                structure_generation,
+                full_details.clone(),
+            );
+            (self.dismissed_parse_notice_key.as_ref() != Some(&notice_key)).then(|| {
+                let dismiss_key = notice_key;
+                let close_btn = crate::ui::panels::panel_banner_close_button(
+                    "dismiss-struct-parse-notice",
+                    cx.listener(move |this, _, _, cx| {
+                        this.dismissed_parse_notice_key = Some(dismiss_key.clone());
+                        cx.notify();
+                    }),
+                );
+                h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .bg(theme.secondary)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(
+                        h_flex()
+                            .id("protobuf-notice-banner")
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
+                            .child(Icon::new(IconName::TriangleAlert).size(px(13.0)).flex_shrink_0())
+                            .child(div().flex_1().min_w_0().truncate().child(summary)),
+                    )
+                    .child(div().flex_shrink_0().child(close_btn))
+                    .into_any_element()
+            })
         } else {
             None
         };
 
-        let export_feedback = match &self.export_status {
-            StructureExportStatus::Idle => None,
-            StructureExportStatus::Copying => Some((
-                IconName::LoaderCircle,
-                t!("panel.struct_tree.preparing_text").into_owned(),
-                theme.secondary_foreground,
-            )),
-            StructureExportStatus::Exporting => Some((
-                IconName::LoaderCircle,
-                t!("panel.struct_tree.preparing_yaml").into_owned(),
-                theme.secondary_foreground,
-            )),
-            StructureExportStatus::Success(message) => Some((IconName::Check, message.clone(), theme.success)),
-            StructureExportStatus::Error(message) => Some((IconName::TriangleAlert, message.clone(), theme.danger)),
+        let export_feedback_banner: Option<AnyElement> = {
+            let feedback = match &self.export_status {
+                StructureExportStatus::Idle => None,
+                StructureExportStatus::Copying => Some((
+                    IconName::LoaderCircle,
+                    t!("panel.struct_tree.preparing_text").into_owned(),
+                    theme.secondary_foreground,
+                    false,
+                )),
+                StructureExportStatus::Exporting => Some((
+                    IconName::LoaderCircle,
+                    t!("panel.struct_tree.preparing_yaml").into_owned(),
+                    theme.secondary_foreground,
+                    false,
+                )),
+                StructureExportStatus::Success(message) => Some((IconName::Check, message.clone(), theme.success, true)),
+                StructureExportStatus::Error(message) => Some((IconName::TriangleAlert, message.clone(), theme.danger, true)),
+            };
+            feedback.map(|(icon, message, color, dismissible)| {
+                let mut bar = h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .bg(theme.secondary)
+                    .text_xs()
+                    .text_color(color)
+                    .child(Icon::new(icon).size(px(13.0)).flex_shrink_0())
+                    .child(div().flex_1().min_w_0().truncate().child(message));
+                if dismissible {
+                    bar = bar.child(div().flex_shrink_0().child(crate::ui::panels::panel_banner_close_button(
+                        "dismiss-struct-export-feedback",
+                        cx.listener(|this, _, _, cx| {
+                            this.export_status = StructureExportStatus::Idle;
+                            cx.notify();
+                        }),
+                    )));
+                }
+                bar.into_any_element()
+            })
         };
 
-        crate::ui::panels::panel_container(is_focused, &theme)
+        let body_content: AnyElement = if show_parsing_placeholder {
+            let (title, subtitle) = match self.mode {
+                StructureMode::Kaitai => (
+                    t!("panel.struct_tree.parsing_title").into_owned(),
+                    t!("panel.struct_tree.parsing_subtitle").into_owned(),
+                ),
+                StructureMode::Protobuf => (
+                    t!("panel.struct_tree.decoding_title").into_owned(),
+                    t!("panel.struct_tree.decoding_subtitle").into_owned(),
+                ),
+            };
+            crate::ui::panels::panel_empty_state_for(self.orientation, IconName::LoaderCircle, title, Some(subtitle), None, &theme).into_any_element()
+        } else if is_empty {
+            match self.mode {
+                StructureMode::Protobuf => {
+                    if !has_active_editor {
+                        crate::ui::panels::panel_empty_state_for(
+                            self.orientation,
+                            IconName::File,
+                            t!("panel.struct_tree.no_file_title").into_owned(),
+                            Some(t!("panel.struct_tree.no_file_proto_desc").into_owned()),
+                            None,
+                            &theme,
+                        )
+                        .into_any_element()
+                    } else {
+                        let proto_actions = h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("empty-proto-analyze-btn")
+                                    .label(t!("panel.struct_tree.proto_analyze_btn").into_owned())
+                                    .primary()
+                                    .with_size(gpui_kit::component::Size::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.trigger_protobuf_parse(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("empty-proto-load-btn")
+                                    .label(if self.proto_schema.is_some() {
+                                        t!("panel.struct_tree.proto_change_btn").into_owned()
+                                    } else {
+                                        t!("panel.struct_tree.proto_load_btn").into_owned()
+                                    })
+                                    .outline()
+                                    .with_size(gpui_kit::component::Size::Small)
+                                    .on_click(cx.listener(|_, _, window, cx| {
+                                        window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                                    })),
+                            )
+                            .into_any_element();
+                        let desc = if visible_result.is_some() {
+                            t!("panel.struct_tree.no_proto_range_desc").into_owned()
+                        } else {
+                            t!("panel.struct_tree.no_proto_initial_desc").into_owned()
+                        };
+                        crate::ui::panels::panel_empty_state_for(
+                            self.orientation,
+                            IconName::Braces,
+                            t!("panel.struct_tree.no_proto_title").into_owned(),
+                            Some(desc),
+                            Some(proto_actions),
+                            &theme,
+                        )
+                        .into_any_element()
+                    }
+                }
+                StructureMode::Kaitai => {
+                    let has_recents = !self.recent_definition_paths.is_empty();
+                    let recent_buttons: Vec<AnyElement> = if has_recents {
+                        self.recent_definition_paths
+                            .iter()
+                            .enumerate()
+                            .map(|(index, path)| {
+                                let path = path.to_string_lossy().into_owned();
+                                let label = path_from_string_file_name(&path);
+                                let tooltip_path = path.clone();
+                                let load_path = path.clone();
+                                let remove_path = path.clone();
+
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        h_flex()
+                                            .id(("recent-definition-item", index))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_5()
+                                            .items_center()
+                                            .gap_1()
+                                            .px_1()
+                                            .when(has_active_editor, |el| {
+                                                el.cursor_pointer().hover(|style| style.bg(theme.list_hover)).on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.focus_handle.focus(window, cx);
+                                                        window.dispatch_action(
+                                                            Box::new(crate::actions::LoadStructureDefinitionFromHistory { path: load_path.clone() }),
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                            })
+                                            .when(!has_active_editor, |el| el.opacity(0.55))
+                                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone()).build(window, cx))
+                                            .child(Icon::new(IconName::FileCode).with_size(gpui_kit::component::Size::XSmall))
+                                            .child(div().flex_1().min_w_0().text_xs().truncate().whitespace_nowrap().child(label)),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("remove-recent-definition-{index}")))
+                                            .ghost()
+                                            .icon(IconName::Close)
+                                            .with_size(gpui_kit::component::Size::XSmall)
+                                            .tooltip(t!("panel.common.remove_from_recents").into_owned())
+                                            .on_click(cx.listener(move |_, _, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(crate::actions::RemoveStructureDefinitionFromHistory { path: remove_path.clone() }),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .into_any_element()
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+
+                    if is_horizontal && has_recents {
+                        let (icon, title, desc, cta): (IconName, String, String, Option<AnyElement>) = if !has_active_editor {
+                            (
+                                IconName::File,
+                                t!("panel.struct_tree.no_file_title").into_owned(),
+                                t!("panel.struct_tree.no_file_kaitai_desc").into_owned(),
+                                None,
+                            )
+                        } else {
+                            let load_btn = Button::new("load-ksy-btn")
+                                .label(t!("panel.struct_tree.load_definition_btn").into_owned())
+                                .primary()
+                                .with_size(gpui_kit::component::Size::Small)
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
+                                }))
+                                .into_any_element();
+                            (
+                                IconName::Braces,
+                                t!("panel.struct_tree.no_structure_title").into_owned(),
+                                t!("panel.struct_tree.no_structure_desc").into_owned(),
+                                Some(load_btn),
+                            )
+                        };
+
+                        div()
+                            .flex()
+                            .flex_row()
+                            .size_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(
+                                v_flex()
+                                    .w(px(260.0))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .px_3()
+                                    .py_2()
+                                    .gap_2()
+                                    .child(Icon::new(icon).size(px(20.0)).text_color(theme.muted_foreground))
+                                    .child(div().text_xs().font_medium().text_color(theme.foreground).child(title))
+                                    .child(div().text_xs().text_center().text_color(theme.muted_foreground).child(desc))
+                                    .children(cta),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .border_l_1()
+                                    .border_color(theme.border)
+                                    .px_2()
+                                    .py_1p5()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .px_1()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(theme.muted_foreground)
+                                            .child(t!("panel.common.recents").into_owned()),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .id("recent-definitions-scroll")
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .overflow_y_scroll()
+                                            .gap_0p5()
+                                            .children(recent_buttons),
+                                    ),
+                            )
+                            .into_any_element()
+                    } else {
+                        let recent_section = has_recents.then(|| {
+                            h_flex()
+                                .w_full()
+                                .justify_start()
+                                .child(
+                                    v_flex()
+                                        .w(relative(0.95))
+                                        .mt_4()
+                                        .pt_3()
+                                        .border_t_1()
+                                        .border_color(theme.border)
+                                        .items_start()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(theme.muted_foreground)
+                                                .child(t!("panel.common.recents").into_owned()),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .id("recent-definitions-scroll")
+                                                .w_full()
+                                                .max_h(px(360.0))
+                                                .overflow_y_scroll()
+                                                .gap_1()
+                                                .children(recent_buttons),
+                                        ),
+                                )
+                                .into_any_element()
+                        });
+
+                        if !has_active_editor {
+                            crate::ui::panels::panel_empty_state_for(
+                                self.orientation,
+                                IconName::File,
+                                t!("panel.struct_tree.no_file_title").into_owned(),
+                                Some(t!("panel.struct_tree.no_file_kaitai_desc").into_owned()),
+                                recent_section,
+                                &theme,
+                            )
+                            .into_any_element()
+                        } else {
+                            let load_btn = Button::new("load-ksy-btn")
+                                .label(t!("panel.struct_tree.load_definition_btn").into_owned())
+                                .primary()
+                                .with_size(gpui_kit::component::Size::Small)
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
+                                }))
+                                .into_any_element();
+
+                            let mut load_actions = v_flex().w_full().items_center().child(load_btn);
+                            if let Some(recent_section) = recent_section {
+                                load_actions = load_actions.child(recent_section);
+                            }
+
+                            crate::ui::panels::panel_empty_state_for(
+                                self.orientation,
+                                IconName::Braces,
+                                t!("panel.struct_tree.no_structure_title").into_owned(),
+                                Some(t!("panel.struct_tree.no_structure_desc").into_owned()),
+                                Some(load_actions.into_any_element()),
+                                &theme,
+                            )
+                            .into_any_element()
+                        }
+                    }
+                }
+            }
+        } else {
+            div()
+                .size_full()
+                .child(DataTable::new(&self.table_state).bordered(false))
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.dismiss(&Dismiss, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .into_any_element()
+        };
+
+        let root = crate::ui::panels::panel_container(is_focused, &theme)
             .id("struct-tree-view")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
@@ -1932,288 +2269,527 @@ impl Render for StructTreePanel {
                         this.focus_handle.focus(window, cx);
                     }
                 }),
-            )
-            .child(header)
-            .child(mode_selector)
-            .when_some(protobuf_controls, |el, controls| el.child(controls))
-            .when_some(parse_notice, |el, (icon, summary, full_details, color)| {
-                el.child(
+            );
+
+        if is_horizontal {
+            let compact_pills =
+                h_flex()
+                    .p_0p5()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap_0p5()
+                    .children(StructureMode::ALL.into_iter().map(|mode| {
+                        let is_active = self.mode == mode;
+                        let pill_id = match mode {
+                            StructureMode::Kaitai => "seg_struct_mode_kaitai",
+                            StructureMode::Protobuf => "seg_struct_mode_protobuf",
+                        };
+                        let tooltip_text = mode.description();
+                        div()
+                            .id(pill_id)
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .when(is_active, |el| el.bg(theme.background).text_color(theme.foreground).font_semibold().shadow_xs())
+                            .when(!is_active, |el| el.text_color(theme.muted_foreground).hover(|h| h.text_color(theme.foreground)))
+                            .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+                            .child(mode.label())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_mode(mode, cx);
+                                }),
+                            )
+                    }));
+
+            let mut top_bar = h_flex()
+                .w_full()
+                .flex_wrap()
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .gap_x_2()
+                .gap_y_1()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(compact_pills);
+
+            if self.mode == StructureMode::Kaitai {
+                if let Some(badge) = definition_badge {
+                    top_bar = top_bar.child(badge);
+                }
+            } else {
+                let controls_disabled = !has_active_editor || is_parsing;
+                let has_selection = self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|ed| ed.read(cx).selection_range().is_some_and(|r| r.start < r.end));
+                let fill_label = if has_selection {
+                    t!("panel.struct_tree.proto_sel_btn").into_owned()
+                } else {
+                    t!("panel.struct_tree.proto_cursor_btn").into_owned()
+                };
+
+                top_bar = top_bar
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .child(t!("panel.struct_tree.proto_offset_label").into_owned()),
+                    )
+                    .child(
+                        div().w(px(76.0)).child(
+                            Input::new(&self.proto_offset_input)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .disabled(controls_disabled),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .whitespace_nowrap()
+                            .child(t!("panel.struct_tree.proto_len_label").into_owned()),
+                    )
+                    .child(
+                        div().w(px(58.0)).child(
+                            Input::new(&self.proto_length_input)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .disabled(controls_disabled),
+                        ),
+                    )
+                    .child(
+                        Button::new("proto-fill-range-btn")
+                            .outline()
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .disabled(controls_disabled)
+                            .label(fill_label)
+                            .tooltip(t!("panel.struct_tree.proto_fill_tooltip").into_owned())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.fill_range_from_cursor_or_selection(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("proto-analyze-btn")
+                            .primary()
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .disabled(controls_disabled)
+                            .label(t!("panel.struct_tree.proto_analyze_btn").into_owned())
+                            .tooltip(t!("panel.struct_tree.proto_analyze_tooltip").into_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trigger_protobuf_parse(cx);
+                            })),
+                    );
+
+                if let Some(schema) = &self.proto_schema {
+                    let schema_name = self
+                        .proto_schema_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path_from_string_file_name(&schema.source_name));
+                    let schema_tooltip = self
+                        .proto_schema_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| schema.source_name.clone());
+                    top_bar = top_bar
+                        .child(
+                            div()
+                                .id("proto-loaded-schema-label")
+                                .max_w(px(140.0))
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(theme.secondary)
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .whitespace_nowrap()
+                                .tooltip(move |window, cx| Tooltip::new(schema_tooltip.clone()).build(window, cx))
+                                .child(schema_name),
+                        )
+                        .child(
+                            Button::new("proto-replace-schema-btn")
+                                .ghost()
+                                .icon(IconName::FolderOpen)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .disabled(controls_disabled)
+                                .tooltip(t!("panel.struct_tree.proto_load_another_tooltip").into_owned())
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("proto-unload-schema-btn")
+                                .ghost()
+                                .icon(IconName::Close)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .disabled(is_parsing)
+                                .tooltip(t!("panel.struct_tree.proto_unload_tooltip").into_owned())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.unload_proto_schema(cx);
+                                })),
+                        );
+
+                    if !schema.all_messages.is_empty() {
+                        let active_root = self.proto_root_message.as_deref().or_else(|| schema.default_root_message()).map(str::to_string);
+                        let active_label = active_root
+                            .as_deref()
+                            .map(|fqdn| {
+                                schema
+                                    .messages
+                                    .get(fqdn)
+                                    .map(|m| m.short_name.clone())
+                                    .unwrap_or_else(|| fqdn.rsplit('.').next().unwrap_or(fqdn).to_string())
+                            })
+                            .unwrap_or_else(|| t!("panel.struct_tree.proto_select_message").into_owned());
+                        let top_level_set: HashSet<&str> = schema.top_level_messages.iter().map(String::as_str).collect();
+                        let top_level_items: Vec<(String, String)> = schema
+                            .top_level_messages
+                            .iter()
+                            .map(|fqdn| {
+                                let short = schema.messages.get(fqdn).map(|m| m.short_name.clone()).unwrap_or_else(|| fqdn.clone());
+                                (fqdn.clone(), short)
+                            })
+                            .collect();
+                        let nested_items: Vec<(String, String)> = schema
+                            .all_messages
+                            .iter()
+                            .filter(|fqdn| !top_level_set.contains(fqdn.as_str()))
+                            .map(|fqdn| (fqdn.clone(), fqdn.clone()))
+                            .collect();
+                        let context_focus = self.focus_handle.clone();
+                        top_bar = top_bar.child(
+                            Button::new("proto-root-msg-btn")
+                                .outline()
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .disabled(controls_disabled)
+                                .label(format!("{active_label} ▾"))
+                                .tooltip(t!("panel.struct_tree.proto_root_tooltip").into_owned())
+                                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _window, _cx| {
+                                    let mut menu = menu.action_context(context_focus.clone());
+                                    for (fqdn, label) in &top_level_items {
+                                        let is_active = active_root.as_deref() == Some(fqdn.as_str());
+                                        menu =
+                                            menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
+                                    }
+                                    if !top_level_items.is_empty() && !nested_items.is_empty() {
+                                        menu = menu.separator();
+                                    }
+                                    for (fqdn, label) in &nested_items {
+                                        let is_active = active_root.as_deref() == Some(fqdn.as_str());
+                                        menu =
+                                            menu.menu_with_check(label.clone(), is_active, Box::new(SelectProtobufRootMessage { message_name: fqdn.clone() }));
+                                    }
+                                    menu
+                                }),
+                        );
+                    }
+                } else {
+                    top_bar = top_bar.child(
+                        Button::new("proto-load-schema-btn")
+                            .outline()
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .disabled(controls_disabled)
+                            .icon(IconName::FolderOpen)
+                            .label(t!("panel.struct_tree.proto_load_btn").into_owned())
+                            .tooltip(t!("panel.struct_tree.proto_load_tooltip").into_owned())
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                            })),
+                    );
+                }
+            }
+
+            let mut rail_actions: Vec<AnyElement> = Vec::new();
+            match self.mode {
+                StructureMode::Kaitai => {
+                    if has_structure {
+                        rail_actions.push(
+                            Button::new("clear-structure-btn")
+                                .ghost()
+                                .icon(IconName::Eraser)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .disabled(export_is_busy)
+                                .tooltip(t!("panel.struct_tree.clear_definition_tooltip").into_owned())
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::ClearStructureDefinition), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    } else if has_active_editor {
+                        let shortcut = if cfg!(target_os = "macos") { "⌘⇧S" } else { "Ctrl+Shift+S" };
+                        rail_actions.push(
+                            Button::new("load-structure-header-btn")
+                                .ghost()
+                                .icon(IconName::FolderOpen)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .tooltip(t!("panel.struct_tree.load_definition_tooltip", shortcut = shortcut).into_owned())
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                StructureMode::Protobuf => {
+                    if can_clear_protobuf {
+                        rail_actions.push(
+                            Button::new("clear-protobuf-btn")
+                                .ghost()
+                                .icon(IconName::Eraser)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .disabled(export_is_busy)
+                                .tooltip(t!("panel.struct_tree.clear_protobuf_tooltip").into_owned())
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::ClearStructureDefinition), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    } else if has_active_editor {
+                        rail_actions.push(
+                            Button::new("load-proto-header-btn")
+                                .ghost()
+                                .icon(IconName::FolderOpen)
+                                .with_size(gpui_kit::component::Size::XSmall)
+                                .tooltip(t!("panel.struct_tree.load_proto_header_tooltip").into_owned())
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+
+            if has_structure {
+                if !rail_actions.is_empty() {
+                    rail_actions.push(div().w_4().h(px(1.0)).my_0p5().bg(theme.border).into_any_element());
+                }
+                rail_actions.push(
+                    Button::new("copy-structure-result-btn")
+                        .ghost()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .icon(IconName::Copy)
+                        .disabled(export_is_busy)
+                        .tooltip(t!("panel.struct_tree.copy_analysis").into_owned())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.copy_structure_result(&crate::actions::CopyStructureResult, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+                rail_actions.push(
+                    Button::new("export-structure-yaml-btn")
+                        .ghost()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .icon(IconName::HardDriveDownload)
+                        .disabled(export_is_busy)
+                        .tooltip(t!("panel.struct_tree.export_yaml").into_owned())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.export_structure_yaml(&crate::actions::ExportStructureYaml, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+                rail_actions.push(
+                    Button::new("expand-all-struct-btn")
+                        .ghost()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .icon(IconName::ListTree)
+                        .tooltip(t!("panel.struct_tree.expand_all_tooltip").into_owned())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.expand_all(cx);
+                        }))
+                        .into_any_element(),
+                );
+                rail_actions.push(
+                    Button::new("collapse-all-struct-btn")
+                        .ghost()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .icon(IconName::Minimize)
+                        .tooltip(t!("panel.struct_tree.collapse_all_tooltip").into_owned())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.collapse_all(cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+
+            let main_col = v_flex()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(top_bar)
+                .children(parse_notice_banner)
+                .children(export_feedback_banner)
+                .when_some(parse_progress, |el, (progress, parsed_bytes, total_bytes, is_finalizing)| {
+                    el.child(
+                        div()
+                            .id("structure-parse-progress")
+                            .h(px(3.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .bg(theme.secondary)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(progress))
+                                    .bg(if is_finalizing { theme.warning } else { theme.progress_bar }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .px_2()
+                            .py_0p5()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(if is_finalizing {
+                                t!("panel.struct_tree.finalizing_index").into_owned()
+                            } else if self.mode == StructureMode::Protobuf {
+                                t!("panel.struct_tree.decoding_protobuf").into_owned()
+                            } else {
+                                t!("panel.struct_tree.analyzing_binary").into_owned()
+                            })
+                            .child(format!("{} / {}", format_size_friendly(parsed_bytes), format_size_friendly(total_bytes))),
+                    )
+                })
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body_content));
+
+            root.child(crate::ui::panels::panel_with_action_rail(
+                crate::core::panel_layout::PanelId::Structure,
+                &theme,
+                main_col,
+                rail_actions,
+            ))
+        } else {
+            let mode_selector = self.render_mode_selector(&theme, cx);
+            let protobuf_controls = if self.mode == StructureMode::Protobuf {
+                Some(self.render_protobuf_controls(&theme, has_active_editor, is_parsing, cx))
+            } else {
+                None
+            };
+            let structure_toolbar = if has_structure {
+                Some(
                     h_flex()
-                        .id("protobuf-notice-banner")
                         .w_full()
+                        .justify_end()
                         .items_center()
                         .gap_1()
                         .px_2()
                         .py_1()
-                        .bg(theme.secondary)
                         .border_b_1()
                         .border_color(theme.border)
-                        .text_xs()
-                        .text_color(color)
-                        .tooltip(move |window, cx| Tooltip::new(full_details.clone()).build(window, cx))
-                        .child(Icon::new(icon).size(px(13.0)))
-                        .child(div().flex_1().truncate().child(summary)),
-                )
-            })
-            .when_some(structure_toolbar, |el, toolbar| el.child(toolbar))
-            .when_some(export_feedback, |el, (icon, message, color)| {
-                el.child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap_1()
-                        .px_3()
-                        .py_1()
-                        .bg(theme.secondary)
-                        .text_xs()
-                        .text_color(color)
-                        .child(Icon::new(icon).size(px(13.0)))
-                        .child(div().flex_1().truncate().child(message)),
-                )
-            })
-            .when_some(parse_progress, |el, (progress, parsed_bytes, total_bytes, is_finalizing)| {
-                el.child(
-                    div()
-                        .id("structure-parse-progress")
-                        .h(px(3.0))
-                        .w_full()
-                        .overflow_hidden()
-                        .bg(theme.secondary)
                         .child(
-                            div()
-                                .h_full()
-                                .w(relative(progress))
-                                .bg(if is_finalizing { theme.warning } else { theme.progress_bar }),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .items_center()
-                        .px_3()
-                        .py_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(if is_finalizing {
-                            t!("panel.struct_tree.finalizing_index").into_owned()
-                        } else if self.mode == StructureMode::Protobuf {
-                            t!("panel.struct_tree.decoding_protobuf").into_owned()
-                        } else {
-                            t!("panel.struct_tree.analyzing_binary").into_owned()
-                        })
-                        .child(format!("{} / {}", format_size_friendly(parsed_bytes), format_size_friendly(total_bytes))),
-                )
-            })
-            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(if show_parsing_placeholder {
-                let (title, subtitle) = match self.mode {
-                    StructureMode::Kaitai => (
-                        t!("panel.struct_tree.parsing_title").into_owned(),
-                        t!("panel.struct_tree.parsing_subtitle").into_owned(),
-                    ),
-                    StructureMode::Protobuf => (
-                        t!("panel.struct_tree.decoding_title").into_owned(),
-                        t!("panel.struct_tree.decoding_subtitle").into_owned(),
-                    ),
-                };
-                crate::ui::panels::panel_empty_state(IconName::LoaderCircle, title, Some(subtitle), None, &theme).into_any_element()
-            } else if is_empty {
-                match self.mode {
-                    StructureMode::Protobuf => {
-                        if !has_active_editor {
-                            crate::ui::panels::panel_empty_state(
-                                IconName::File,
-                                t!("panel.struct_tree.no_file_title").into_owned(),
-                                Some(t!("panel.struct_tree.no_file_proto_desc").into_owned()),
-                                None,
-                                &theme,
-                            )
-                            .into_any_element()
-                        } else {
-                            let proto_actions = h_flex()
-                                .items_center()
-                                .gap_2()
+                            Toolbar::new("structure-toolbar")
+                                .with_size(gpui_kit::component::Size::XSmall)
                                 .child(
-                                    Button::new("empty-proto-analyze-btn")
-                                        .label(t!("panel.struct_tree.proto_analyze_btn").into_owned())
-                                        .primary()
-                                        .with_size(gpui_kit::component::Size::Small)
+                                    Button::new("copy-structure-result-btn")
+                                        .ghost()
+                                        .icon(IconName::Copy)
+                                        .disabled(export_is_busy)
+                                        .tooltip(t!("panel.struct_tree.copy_analysis").into_owned())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.copy_structure_result(&crate::actions::CopyStructureResult, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("export-structure-yaml-btn")
+                                        .ghost()
+                                        .icon(IconName::HardDriveDownload)
+                                        .disabled(export_is_busy)
+                                        .tooltip(t!("panel.struct_tree.export_yaml").into_owned())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.export_structure_yaml(&crate::actions::ExportStructureYaml, window, cx);
+                                        })),
+                                )
+                                .content(div().w(px(1.0)).h(px(12.0)).mx_0p5().bg(theme.border))
+                                .child(
+                                    Button::new("expand-all-struct-btn")
+                                        .ghost()
+                                        .icon(IconName::ListTree)
+                                        .tooltip(t!("panel.struct_tree.expand_all_tooltip").into_owned())
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.trigger_protobuf_parse(cx);
+                                            this.expand_all(cx);
                                         })),
                                 )
                                 .child(
-                                    Button::new("empty-proto-load-btn")
-                                        .label(if self.proto_schema.is_some() {
-                                            t!("panel.struct_tree.proto_change_btn").into_owned()
-                                        } else {
-                                            t!("panel.struct_tree.proto_load_btn").into_owned()
-                                        })
-                                        .outline()
-                                        .with_size(gpui_kit::component::Size::Small)
-                                        .on_click(cx.listener(|_, _, window, cx| {
-                                            window.dispatch_action(Box::new(crate::actions::LoadProtobufSchema), cx);
+                                    Button::new("collapse-all-struct-btn")
+                                        .ghost()
+                                        .icon(IconName::Minimize)
+                                        .tooltip(t!("panel.struct_tree.collapse_all_tooltip").into_owned())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.collapse_all(cx);
                                         })),
-                                )
-                                .into_any_element();
-                            let desc = if visible_result.is_some() {
-                                t!("panel.struct_tree.no_proto_range_desc").into_owned()
-                            } else {
-                                t!("panel.struct_tree.no_proto_initial_desc").into_owned()
-                            };
-                            crate::ui::panels::panel_empty_state(
-                                IconName::Braces,
-                                t!("panel.struct_tree.no_proto_title").into_owned(),
-                                Some(desc),
-                                Some(proto_actions),
-                                &theme,
-                            )
-                            .into_any_element()
-                        }
-                    }
-                    StructureMode::Kaitai => {
-                        let recent_section = if !self.recent_definition_paths.is_empty() {
-                            let recent_buttons = self
-                                .recent_definition_paths
-                                .iter()
-                                .enumerate()
-                                .map(|(index, path)| {
-                                    let path = path.to_string_lossy().into_owned();
-                                    let label = path_from_string_file_name(&path);
-                                    let tooltip_path = path.clone();
-                                    let load_path = path.clone();
-                                    let remove_path = path.clone();
-
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            h_flex()
-                                                .id(("recent-definition-item", index))
-                                                .flex_1()
-                                                .min_w_0()
-                                                .h_5()
-                                                .items_center()
-                                                .gap_1()
-                                                .px_1()
-                                                .when(has_active_editor, |el| {
-                                                    el.cursor_pointer().hover(|style| style.bg(theme.list_hover)).on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.focus_handle.focus(window, cx);
-                                                            window.dispatch_action(
-                                                                Box::new(crate::actions::LoadStructureDefinitionFromHistory { path: load_path.clone() }),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                })
-                                                .when(!has_active_editor, |el| el.opacity(0.55))
-                                                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip_path.clone()).build(window, cx))
-                                                .child(Icon::new(IconName::FileCode).with_size(gpui_kit::component::Size::XSmall))
-                                                .child(div().flex_1().min_w_0().text_xs().truncate().whitespace_nowrap().child(label)),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!("remove-recent-definition-{index}")))
-                                                .ghost()
-                                                .icon(IconName::Close)
-                                                .with_size(gpui_kit::component::Size::XSmall)
-                                                .tooltip(t!("panel.common.remove_from_recents").into_owned())
-                                                .on_click(cx.listener(move |_, _, window, cx| {
-                                                    window.dispatch_action(
-                                                        Box::new(crate::actions::RemoveStructureDefinitionFromHistory { path: remove_path.clone() }),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .into_any_element()
-                                })
-                                .collect::<Vec<_>>();
-
-                            Some(
-                                h_flex()
-                                    .w_full()
-                                    .justify_start()
-                                    .child(
-                                        v_flex()
-                                            .w(relative(0.95))
-                                            .mt_4()
-                                            .pt_3()
-                                            .border_t_1()
-                                            .border_color(theme.border)
-                                            .items_start()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .px_1()
-                                                    .text_xs()
-                                                    .font_semibold()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(t!("panel.common.recents").into_owned()),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .id("recent-definitions-scroll")
-                                                    .w_full()
-                                                    .max_h(px(360.0))
-                                                    .overflow_y_scroll()
-                                                    .gap_1()
-                                                    .children(recent_buttons),
-                                            ),
-                                    )
-                                    .into_any_element(),
-                            )
-                        } else {
-                            None
-                        };
-
-                        if !has_active_editor {
-                            crate::ui::panels::panel_empty_state(
-                                IconName::File,
-                                t!("panel.struct_tree.no_file_title").into_owned(),
-                                Some(t!("panel.struct_tree.no_file_kaitai_desc").into_owned()),
-                                recent_section,
-                                &theme,
-                            )
-                            .into_any_element()
-                        } else {
-                            let load_btn = Button::new("load-ksy-btn")
-                                .label(t!("panel.struct_tree.load_definition_btn").into_owned())
-                                .primary()
-                                .with_size(gpui_kit::component::Size::Small)
-                                .on_click(cx.listener(|_, _, window, cx| {
-                                    window.dispatch_action(Box::new(crate::actions::LoadStructureDefinition), cx);
-                                }))
-                                .into_any_element();
-
-                            let mut load_actions = v_flex().w_full().items_center().child(load_btn);
-                            if let Some(recent_section) = recent_section {
-                                load_actions = load_actions.child(recent_section);
-                            }
-
-                            crate::ui::panels::panel_empty_state(
-                                IconName::Braces,
-                                t!("panel.struct_tree.no_structure_title").into_owned(),
-                                Some(t!("panel.struct_tree.no_structure_desc").into_owned()),
-                                Some(load_actions.into_any_element()),
-                                &theme,
-                            )
-                            .into_any_element()
-                        }
-                    }
-                }
+                                ),
+                        )
+                        .into_any_element(),
+                )
             } else {
-                div()
-                    .size_full()
-                    .child(DataTable::new(&self.table_state).bordered(false))
-                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            this.dismiss(&Dismiss, window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .into_any_element()
-            }))
+                None
+            };
+
+            let header = crate::ui::panels::panel_header_for(
+                crate::core::panel_layout::PanelId::Structure,
+                t!("panel.struct_tree.header").into_owned(),
+                is_focused,
+                &theme,
+                definition_badge,
+                header_actions,
+            );
+            root.child(header)
+                .child(mode_selector)
+                .when_some(protobuf_controls, |el, controls| el.child(controls))
+                .children(parse_notice_banner)
+                .when_some(structure_toolbar, |el, toolbar| el.child(toolbar))
+                .children(export_feedback_banner)
+                .when_some(parse_progress, |el, (progress, parsed_bytes, total_bytes, is_finalizing)| {
+                    el.child(
+                        div()
+                            .id("structure-parse-progress")
+                            .h(px(3.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .bg(theme.secondary)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(progress))
+                                    .bg(if is_finalizing { theme.warning } else { theme.progress_bar }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .px_3()
+                            .py_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(if is_finalizing {
+                                t!("panel.struct_tree.finalizing_index").into_owned()
+                            } else if self.mode == StructureMode::Protobuf {
+                                t!("panel.struct_tree.decoding_protobuf").into_owned()
+                            } else {
+                                t!("panel.struct_tree.analyzing_binary").into_owned()
+                            })
+                            .child(format!("{} / {}", format_size_friendly(parsed_bytes), format_size_friendly(total_bytes))),
+                    )
+                })
+                .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body_content))
+        }
     }
 }
 

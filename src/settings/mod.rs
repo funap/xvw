@@ -7,6 +7,7 @@ use crate::core::diff_export::DiffHtmlExportSettings;
 use crate::core::editor::OverwriteDeleteBehavior;
 use crate::core::encoding::Encoding;
 use crate::core::layout::{BytesPerRow, DEFAULT_BYTES_PER_ROW, MAX_BYTES_PER_ROW, MIN_BYTES_PER_ROW};
+pub use crate::core::panel_layout::PanelLayoutSettings;
 use crate::core::radix::{ByteCategoryColors, ByteColoring, ByteGroupSize, ByteOrder, DisplayRadix, HexCase};
 use crate::core::recent_history::{FileHistory, RecentFileEntry};
 pub use crate::core::scratch::ScratchpadMode;
@@ -14,6 +15,8 @@ use crate::core::structure::DefinitionHistory;
 pub use crate::core::structure::{DEFAULT_STRUCTURE_YAML_INCLUDE_OFFSETS, DEFAULT_STRUCTURE_YAML_SHA_THRESHOLD, MAX_STRUCTURE_YAML_SHA_THRESHOLD};
 use crate::core::yara::YaraSettings;
 use gpui_kit::component::theme::{Theme, ThemeMode};
+
+impl gpui_kit::Global for PanelLayoutSettings {}
 use gpui_kit::{App, BorrowAppContext};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -210,6 +213,14 @@ fn default_light_theme() -> String {
     DEFAULT_LIGHT_THEME.to_string()
 }
 
+fn deserialize_panel_layout<'de, D>(deserializer: D) -> Result<PanelLayoutSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(PanelLayoutSettings::deserialize(value).unwrap_or_default().sanitized())
+}
+
 fn default_dark_theme() -> String {
     DEFAULT_DARK_THEME.to_string()
 }
@@ -269,6 +280,8 @@ pub struct Settings {
     pub recent_files: Vec<RecentFileEntry>,
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub scratchpad: ScratchpadSettings,
+    #[serde(default, deserialize_with = "deserialize_panel_layout")]
+    pub panel_layout: PanelLayoutSettings,
     #[serde(default, deserialize_with = "deserialize_diff_html_export")]
     pub diff_html_export: DiffHtmlExportSettings,
     #[serde(default, deserialize_with = "deserialize_yara_settings")]
@@ -530,6 +543,7 @@ impl Default for Settings {
             recent_file_paths: Vec::new(),
             recent_files: Vec::new(),
             scratchpad: ScratchpadSettings::default(),
+            panel_layout: PanelLayoutSettings::default(),
             diff_html_export: DiffHtmlExportSettings::default(),
             yara: YaraSettings::default(),
             search: SearchSettings::default(),
@@ -607,6 +621,7 @@ impl Settings {
             recent_file_paths: recent_history.files.paths(),
             recent_files: recent_history.files.entries().to_vec(),
             scratchpad: cx.try_global::<ScratchpadSettings>().cloned().unwrap_or_default(),
+            panel_layout: cx.try_global::<PanelLayoutSettings>().cloned().unwrap_or_default(),
             diff_html_export: cx.try_global::<DiffHtmlExportSettings>().cloned().unwrap_or_default(),
             yara: cx.try_global::<YaraSettings>().cloned().unwrap_or_default(),
             search: cx.try_global::<SearchSettings>().copied().unwrap_or_default(),
@@ -697,6 +712,7 @@ impl Settings {
         if !self.scratchpad.panel_width.is_finite() || !(MIN_SCRATCHPAD_PANEL_WIDTH..=MAX_SCRATCHPAD_PANEL_WIDTH).contains(&self.scratchpad.panel_width) {
             self.scratchpad.panel_width = DEFAULT_SCRATCHPAD_PANEL_WIDTH;
         }
+        self.panel_layout = self.panel_layout.sanitized();
         self.diff_html_export.sanitize();
         self.yara = self.yara.sanitized();
         self.scan_limits = self.scan_limits.sanitized();
@@ -852,6 +868,16 @@ mod tests {
                 panel_width: 380.0,
                 last_open_file: Some(PathBuf::from("/tmp/saved_scratch.md")),
             },
+            panel_layout: {
+                use crate::core::panel_layout::{DockArea, PanelId};
+                let mut layout = PanelLayoutSettings::default();
+                layout.move_panel(PanelId::Search, DockArea::Bottom, None);
+                layout.move_panel(PanelId::Inspector, DockArea::Right, Some(0));
+                layout.activate_panel(PanelId::Search);
+                layout.set_dock_size(DockArea::Bottom, 320.0);
+                layout.set_dock_size(DockArea::Right, 400.0);
+                layout
+            },
             diff_html_export: DiffHtmlExportSettings {
                 scope: crate::core::diff_export::DiffHtmlScope::All,
                 context_rows: 8,
@@ -900,6 +926,15 @@ mod tests {
         assert_eq!(settings.recent_files[0].format, None);
         assert_eq!(settings.recent_files[1].path, PathBuf::from("legacy2.hex"));
         assert_eq!(settings.recent_files[1].format, None);
+    }
+
+    #[test]
+    fn missing_panel_layout_falls_back_to_default() {
+        let file = TestSettingsFile::new("missing-panel-layout");
+        fs::write(&file.path, "bytes_per_row = 16\n").expect("write settings");
+
+        let settings = Settings::load_from(&file.path).expect("load settings");
+        assert_eq!(settings.panel_layout, PanelLayoutSettings::default());
     }
 
     #[test]

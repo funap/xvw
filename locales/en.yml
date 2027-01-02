@@ -58,7 +58,8 @@ status_bar:
   desc_hex_address: "hex address %{addr}"
   desc_dec_address: "decimal address %{addr}"
   find_ellipsis: "Find..."
-  toggle_scratchpad: "Toggle Scratchpad"
+  toggle_bottom_panel: "Toggle Bottom Panel"
+  toggle_right_panel: "Toggle Right Panel"
 
 errors:
   fill:
@@ -487,7 +488,8 @@ menu:
     title: "View"
     command_palette: "Command Palette..."
     toggle_left_panel: "Toggle Left Panel"
-    toggle_right_panel: "Toggle Right Panel (Scratchpad)"
+    toggle_bottom_panel: "Toggle Bottom Panel"
+    toggle_right_panel: "Toggle Right Panel"
     focus_active_editor: "Focus Active Editor"
     panels: "Panels"
     panel_files: "Files"
@@ -501,6 +503,8 @@ menu:
     panel_bookmarks: "Bookmarks"
     panel_patterns: "Pattern Matching"
     panel_yara: "YARA Scan"
+    panel_scratchpad: "Scratchpad"
+    reset_panel_layout: "Reset Panel Layout"
     zoom_in: "Zoom In"
     zoom_out: "Zoom Out"
     reset_zoom: "Reset Zoom"
@@ -581,7 +585,8 @@ notification:
 
 title_bar:
   toggle_left_panel_tooltip: "Toggle Left Panel (%{shortcut})"
-  toggle_scratchpad_tooltip: "Toggle Scratchpad (%{shortcut})"
+  toggle_bottom_panel_tooltip: "Toggle Bottom Panel (%{shortcut})"
+  toggle_right_panel_tooltip: "Toggle Right Panel (%{shortcut})"
   settings_tooltip: "Settings (%{shortcut})"
   about_tooltip: "About xvw"
 
@@ -597,7 +602,18 @@ activity_bar:
   bookmarks: "Bookmarks"
   patterns: "Pattern Matching"
   yara: "YARA Scan"
-  settings: "Settings (%{shortcut})"
+  scratchpad: "Scratchpad"
+  drop_left: "Left"
+  drop_bottom: "Bottom"
+  drop_right: "Right"
+  menu_move_left: "Move to Left"
+  menu_move_bottom: "Move to Bottom"
+  menu_move_right: "Move to Right"
+  menu_move_up: "Move Up"
+  menu_move_down: "Move Down"
+  menu_show_panel: "Show Panel"
+  menu_hide_panel: "Hide Panel"
+  menu_reset_layout: "Reset Panel Layout"
 
 welcome:
   open_file: "Open File..."
@@ -1025,6 +1041,11 @@ panel_labels:
     extended: "Extended"
 
 panel:
+  dock:
+    maximize_tooltip: "Maximize Bottom Panel"
+    restore_tooltip: "Restore Bottom Panel"
+    close_tooltip: "Close Panel"
+    empty_hint: "No panels in this dock"
   common:
     no_active_file: "No Active File"
     no_active_file_lower: "No active file"
@@ -1085,7 +1106,7 @@ panel:
     mode_text: "Text"
     mode_regex: "Regex"
     encoding_auto: "Auto"
-    encoding_tooltip: "Cycle text encoding (Auto follows editor)"
+    encoding_tooltip: "Select text encoding (Auto follows editor)"
     line_break_none: "None"
     line_break_before: "Before"
     line_break_after: "After"
