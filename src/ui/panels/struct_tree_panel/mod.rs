@@ -148,7 +148,7 @@ pub struct StructTreePanel {
     last_selection_scan_len: usize,
     export_status: StructureExportStatus,
     export_request_id: u64,
-    dismissed_parse_notice_key: Option<(Option<EntityId>, StructureMode, String, String)>,
+    dismissed_parse_notice_key: Option<(Option<EntityId>, StructureMode, usize, String)>,
     is_panel_active: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
     needs_editor_sync: bool,
@@ -1842,10 +1842,11 @@ impl Render for StructTreePanel {
         } else if let Some(res) = visible_result.as_ref()
             && let Some((summary, full_details)) = format_parse_error_banner(&res.errors, &address_map, hex_case)
         {
+            let structure_generation = self.editor.as_ref().map(|ed| ed.read(cx).structure.generation).unwrap_or(0);
             let notice_key = (
                 self.editor.as_ref().map(Entity::entity_id),
                 self.mode,
-                res.definition_id.clone(),
+                structure_generation,
                 full_details.clone(),
             );
             (self.dismissed_parse_notice_key.as_ref() != Some(&notice_key)).then(|| {

@@ -20,9 +20,9 @@ pub(super) struct ScanSignature {
 }
 
 /// Tracks which result banners the user dismissed for the current scan result.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct YaraDismissedBanners {
-    pub stale: bool,
+    pub stale_signature: Option<ScanSignature>,
     pub diagnostics: bool,
     pub timed_out: bool,
     pub truncated: bool,

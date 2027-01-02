@@ -246,7 +246,7 @@ pub struct SearchPanel {
     pub is_searching: bool,
     pub results: Vec<SearchResultItem>,
     pub is_truncated: bool,
-    stale_notice_dismissed: bool,
+    dismissed_stale_content_state: Option<(usize, usize)>,
     truncation_notice_dismissed: bool,
     scan_max_results: usize,
     pub selected_index: Option<usize>,
@@ -353,7 +353,7 @@ impl SearchPanel {
             is_searching: false,
             results: Vec::new(),
             is_truncated: false,
-            stale_notice_dismissed: false,
+            dismissed_stale_content_state: None,
             truncation_notice_dismissed: false,
             scan_max_results: MAX_SEARCH_RESULTS,
             selected_index: None,
@@ -439,7 +439,7 @@ impl SearchPanel {
         self.editor = editor.clone();
         self.results.clear();
         self.is_truncated = false;
-        self.stale_notice_dismissed = false;
+        self.dismissed_stale_content_state = None;
         self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.is_searching = false;
@@ -457,7 +457,9 @@ impl SearchPanel {
                     return;
                 }
                 let selection_changed = this.sync_selected_index_from_editor(&ed, cx);
-                if selection_changed || this.is_results_stale(cx) {
+                let is_stale = this.is_results_stale(cx);
+                let cleared_stale_dismissal = !is_stale && this.dismissed_stale_content_state.take().is_some();
+                if selection_changed || is_stale || cleared_stale_dismissal {
                     cx.notify();
                 }
             }));
@@ -529,7 +531,7 @@ impl SearchPanel {
         self.is_searching = true;
         self.results.clear();
         self.is_truncated = false;
-        self.stale_notice_dismissed = false;
+        self.dismissed_stale_content_state = None;
         self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.search_content_state = self.current_content_state(cx);
@@ -682,7 +684,7 @@ impl SearchPanel {
         self.is_searching = false;
         self.results.clear();
         self.is_truncated = false;
-        self.stale_notice_dismissed = false;
+        self.dismissed_stale_content_state = None;
         self.truncation_notice_dismissed = false;
         self.selected_index = None;
         self.last_query.clear();
@@ -1002,8 +1004,13 @@ impl Render for SearchPanel {
             (Some(header), controls)
         };
 
+        let current_state = self.current_content_state(cx);
         let is_stale = !self.is_searching && self.is_results_stale(cx);
-        let stale_notice = (is_stale && !self.stale_notice_dismissed).then(|| {
+        if !is_stale {
+            self.dismissed_stale_content_state = None;
+        }
+        let stale_notice = (is_stale && self.dismissed_stale_content_state != current_state).then(|| {
+            let dismissed_state = current_state;
             h_flex()
                 .w_full()
                 .flex_shrink_0()
@@ -1041,8 +1048,8 @@ impl Render for SearchPanel {
                         )
                         .child(crate::ui::panels::panel_banner_close_button(
                             "dismiss-search-stale-notice",
-                            cx.listener(|this, _, _, cx| {
-                                this.stale_notice_dismissed = true;
+                            cx.listener(move |this, _, _, cx| {
+                                this.dismissed_stale_content_state = dismissed_state;
                                 cx.notify();
                             }),
                         )),

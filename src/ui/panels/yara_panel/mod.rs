@@ -283,7 +283,7 @@ impl YaraPanel {
                 expanded_patterns: std::mem::take(&mut self.expanded_patterns),
                 selected_row: self.selected_row.take(),
                 scroll_offset: self.results_scroll_offset(),
-                dismissed_banners: self.dismissed_banners,
+                dismissed_banners: std::mem::take(&mut self.dismissed_banners),
             };
             self.cached_states.insert(prev_id, snapshot);
         }
@@ -1162,16 +1162,21 @@ impl YaraPanel {
     fn render_results_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
 
+        let current_sig = self.current_signature(cx);
         let is_stale = self.has_scanned
-            && match (&self.scan_signature, self.current_signature(cx)) {
-                (Some(prev), Some(curr)) => prev != &curr,
+            && match (&self.scan_signature, &current_sig) {
+                (Some(prev), Some(curr)) => prev != curr,
                 _ => false,
             };
+        if !is_stale {
+            self.dismissed_banners.stale_signature = None;
+        }
 
         let mut container = v_flex().w_full().flex_1().min_h_0().overflow_hidden();
 
         // Stale banner
-        if is_stale && !self.dismissed_banners.stale {
+        if is_stale && self.dismissed_banners.stale_signature != current_sig {
+            let dismissed_sig = current_sig.clone();
             container = container.child(
                 h_flex()
                     .w_full()
@@ -1209,8 +1214,8 @@ impl YaraPanel {
                             )
                             .child(crate::ui::panels::panel_banner_close_button(
                                 "dismiss-yara-stale-banner",
-                                cx.listener(|this, _, _, cx| {
-                                    this.dismissed_banners.stale = true;
+                                cx.listener(move |this, _, _, cx| {
+                                    this.dismissed_banners.stale_signature = dismissed_sig.clone();
                                     cx.notify();
                                 }),
                             )),
