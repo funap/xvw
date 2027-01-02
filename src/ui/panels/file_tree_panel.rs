@@ -76,6 +76,32 @@ fn path_file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().to_string())
 }
 
+const LOADING_PLACEHOLDER_PREFIX: &str = "__loading__:";
+
+fn loading_placeholder_id(parent_id: &str) -> String {
+    format!("{LOADING_PLACEHOLDER_PREFIX}{parent_id}")
+}
+
+fn is_loading_placeholder_id(id: &str) -> bool {
+    id.starts_with(LOADING_PLACEHOLDER_PREFIX)
+}
+
+fn prune_loaded_paths_for_refresh(loaded_paths: &mut HashSet<String>, target: &Path) {
+    loaded_paths.retain(|p| !Path::new(p).starts_with(target));
+}
+
+fn should_open_file_on_click(is_placeholder: bool, is_multi_modifier: bool, next_selected_count: usize) -> bool {
+    !is_placeholder && !is_multi_modifier && next_selected_count == 1
+}
+
+fn effective_pending_compare_path(global_path: Option<String>, _local_path: Option<String>) -> Option<String> {
+    global_path
+}
+
+fn entry_display_label(path: &Path) -> String {
+    path_file_name(path)
+}
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some("FileTreePanel && !Input")),
@@ -206,6 +232,7 @@ pub struct FileTreePanel {
     pub pending_compare_path: Option<String>,
     orientation: crate::core::panel_layout::PanelOrientation,
     _language_subscription: Subscription,
+    _pending_compare_subscription: Subscription,
 }
 
 #[derive(Clone, Debug)]
@@ -224,7 +251,7 @@ fn scan_directory_entries(ignorer: &Ignorer, root: &Path, path: &Path) -> Vec<Sc
             if ignorer.is_ignored(&relative_path.to_string_lossy()) || relative_path.ends_with(".git") {
                 continue;
             }
-            let label = path.file_name().and_then(|n| n.to_str()).unwrap_or("Unknown").to_string();
+            let label = entry_display_label(&path);
             let id = path.to_string_lossy().to_string();
             let is_dir = path.is_dir();
             entries_out.push(ScannedFileEntry { id, label, is_dir });
@@ -240,7 +267,8 @@ fn scanned_entries_to_tree_items(entries: Vec<ScannedFileEntry>) -> Vec<TreeItem
         .into_iter()
         .map(|entry| {
             if entry.is_dir {
-                TreeItem::new(entry.id, entry.label).child(TreeItem::new("loading", loading_label.clone()))
+                let placeholder_id = loading_placeholder_id(&entry.id);
+                TreeItem::new(entry.id, entry.label).child(TreeItem::new(placeholder_id, loading_label.clone()))
             } else {
                 TreeItem::new(entry.id, entry.label)
             }
@@ -253,7 +281,7 @@ fn refresh_loading_labels(items: &mut [TreeItem], loading_label: &str) -> bool {
     let mut pending = vec![items];
     while let Some(slice) = pending.pop() {
         for item in slice.iter_mut() {
-            if item.id == "loading" && item.label.as_ref() != loading_label {
+            if is_loading_placeholder_id(item.id.as_ref()) && item.label.as_ref() != loading_label {
                 item.label = SharedString::from(loading_label.to_string());
                 changed = true;
             }
@@ -303,8 +331,37 @@ fn set_item_expanded(items: &mut [TreeItem], target_id: &str, expanded: bool) ->
     false
 }
 
+fn is_item_expanded_in_tree(items: &[TreeItem], target_id: &str) -> Option<bool> {
+    let mut stack: Vec<&TreeItem> = items.iter().collect();
+    while let Some(item) = stack.pop() {
+        if item.id == target_id {
+            return Some(item.is_expanded());
+        }
+        if item.is_folder() {
+            stack.extend(item.children.iter());
+        }
+    }
+    None
+}
+
+fn find_item_by_id(items: &[TreeItem], target_id: &str) -> Option<TreeItem> {
+    let mut stack: Vec<&TreeItem> = items.iter().collect();
+    while let Some(item) = stack.pop() {
+        if item.id == target_id {
+            return Some(item.clone());
+        }
+        if item.is_folder() {
+            stack.extend(item.children.iter());
+        }
+    }
+    None
+}
+
 /// Finds the parent item of `target_id` within `items`, if any.
 fn find_parent_item(items: &[TreeItem], target_id: &str) -> Option<TreeItem> {
+    if is_loading_placeholder_id(target_id) {
+        return None;
+    }
     let mut stack: Vec<(&TreeItem, Option<&TreeItem>)> = items.iter().rev().map(|i| (i, None)).collect();
     while let Some((item, parent)) = stack.pop() {
         if item.id == target_id {
@@ -312,7 +369,9 @@ fn find_parent_item(items: &[TreeItem], target_id: &str) -> Option<TreeItem> {
         }
         if item.is_expanded() {
             for child in item.children.iter().rev() {
-                stack.push((child, Some(item)));
+                if !is_loading_placeholder_id(child.id.as_ref()) {
+                    stack.push((child, Some(item)));
+                }
             }
         }
     }
@@ -346,6 +405,10 @@ impl FileTreePanel {
             cx.notify();
         });
 
+        let _pending_compare_subscription = cx.observe_global::<crate::app_state::PendingCompareState>(|_this, cx| {
+            cx.notify();
+        });
+
         Self {
             tree_state,
             selected_item: None,
@@ -360,6 +423,7 @@ impl FileTreePanel {
             pending_compare_path: None,
             orientation: crate::core::panel_layout::PanelOrientation::Vertical,
             _language_subscription,
+            _pending_compare_subscription,
         }
     }
 
@@ -421,46 +485,58 @@ impl FileTreePanel {
     }
 
     fn load_children(&mut self, item_id: &str, force: bool, cx: &mut Context<Self>) {
+        if is_loading_placeholder_id(item_id) {
+            return;
+        }
         if !force && self.loaded_paths.contains(item_id) {
             return;
         }
 
         let path = PathBuf::from(item_id);
-        if path.is_dir() {
-            let item_id_clone = item_id.to_string();
-            let Some(root_path) = self.root_path.clone() else {
-                return;
-            };
-            let generation = self.load_generation;
-            let dir_path = path.clone();
-            let bg_task = cx.background_executor().spawn(async move {
-                let ignorer = Ignorer::new(&root_path.to_string_lossy());
-                scan_directory_entries(&ignorer, &root_path, &dir_path)
-            });
-
-            self.loaded_paths.insert(item_id.to_string());
-
-            cx.spawn(move |view: WeakEntity<FileTreePanel>, cx: &mut AsyncApp| {
-                let mut cx = cx.clone();
-                async move {
-                    let scanned = bg_task.await;
-                    view.update(&mut cx, |this, cx| {
-                        if this.load_generation != generation {
-                            return;
-                        }
-                        let children = scanned_entries_to_tree_items(scanned);
-                        if update_item_children(&mut this.items, &item_id_clone, children) {
-                            this.tree_state.update(cx, |state, cx| {
-                                state.set_items(this.items.clone(), cx);
-                            });
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }
-            })
-            .detach();
+        let Some(root_path) = self.root_path.clone() else {
+            return;
+        };
+        if force {
+            prune_loaded_paths_for_refresh(&mut self.loaded_paths, &path);
         }
+        let item_id_clone = item_id.to_string();
+        let generation = self.load_generation;
+        let dir_path = path;
+        let bg_task = cx.background_executor().spawn(async move {
+            if !dir_path.is_dir() {
+                return None;
+            }
+            let ignorer = Ignorer::new(&root_path.to_string_lossy());
+            Some(scan_directory_entries(&ignorer, &root_path, &dir_path))
+        });
+
+        self.loaded_paths.insert(item_id.to_string());
+
+        cx.spawn(move |view: WeakEntity<FileTreePanel>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let scanned_opt = bg_task.await;
+                view.update(&mut cx, |this, cx| {
+                    if this.load_generation != generation {
+                        return;
+                    }
+                    let Some(scanned) = scanned_opt else {
+                        this.loaded_paths.remove(&item_id_clone);
+                        return;
+                    };
+                    let children = scanned_entries_to_tree_items(scanned);
+                    if update_item_children(&mut this.items, &item_id_clone, children) {
+                        set_item_expanded(&mut this.items, &item_id_clone, true);
+                        this.tree_state.update(cx, |state, cx| {
+                            state.set_items(this.items.clone(), cx);
+                        });
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn set_folder_expanded(&mut self, item_id: &str, expanded: bool, cx: &mut Context<Self>) {
@@ -483,11 +559,14 @@ impl FileTreePanel {
             .or_else(|| self.tree_state.read(cx).selected_entry().map(|entry| entry.item().clone()));
 
         if let Some(item) = item {
+            if is_loading_placeholder_id(item.id.as_ref()) {
+                return;
+            }
             if item.is_folder() {
                 let next_expanded = !item.is_expanded();
                 let item_id = item.id.to_string();
                 self.set_folder_expanded(&item_id, next_expanded, cx);
-                if let Some(updated) = self.visible_items().into_iter().find(|v| v.id == item.id) {
+                if let Some(updated) = find_item_by_id(&self.items, item.id.as_ref()) {
                     self.selected_item = Some(updated.clone());
                     self.selected_items = vec![updated];
                 }
@@ -518,14 +597,14 @@ impl FileTreePanel {
         if !item.is_expanded() {
             let item_id = item.id.to_string();
             self.set_folder_expanded(&item_id, true, cx);
-            if let Some(updated) = self.visible_items().into_iter().find(|v| v.id == item.id) {
+            if let Some(updated) = find_item_by_id(&self.items, item.id.as_ref()) {
                 self.selected_item = Some(updated.clone());
                 self.selected_items = vec![updated];
             }
             cx.notify();
-        } else if let Some(first_child) = item.children.first().cloned() {
-            let visible = self.visible_items();
-            if let Some(idx) = visible.iter().position(|v| v.id == first_child.id) {
+        } else if let Some(first_child) = item.children.first().filter(|c| !is_loading_placeholder_id(c.id.as_ref())).cloned() {
+            let visible_ids = self.visible_item_ids();
+            if let Some(idx) = visible_ids.iter().position(|id| id == &first_child.id) {
                 self.selected_item = Some(first_child.clone());
                 self.selected_items = vec![first_child];
                 self.tree_state.update(cx, |state, _| {
@@ -544,14 +623,14 @@ impl FileTreePanel {
         if item.is_folder() && item.is_expanded() {
             let item_id = item.id.to_string();
             self.set_folder_expanded(&item_id, false, cx);
-            if let Some(updated) = self.visible_items().into_iter().find(|v| v.id == item.id) {
+            if let Some(updated) = find_item_by_id(&self.items, item.id.as_ref()) {
                 self.selected_item = Some(updated.clone());
                 self.selected_items = vec![updated];
             }
             cx.notify();
         } else if let Some(parent) = find_parent_item(&self.items, &item.id) {
-            let visible = self.visible_items();
-            if let Some(idx) = visible.iter().position(|v| v.id == parent.id) {
+            let visible_ids = self.visible_item_ids();
+            if let Some(idx) = visible_ids.iter().position(|id| id == &parent.id) {
                 self.selected_item = Some(parent.clone());
                 self.selected_items = vec![parent];
                 self.tree_state.update(cx, |state, _| {
@@ -632,9 +711,13 @@ impl FileTreePanel {
         self.root_path = Some(path.clone());
         self.loaded_paths.clear();
         self.loaded_paths.insert(path.to_string_lossy().to_string());
+        self.items.clear();
         self.selected_item = None;
         self.selected_items.clear();
         self.clear_tree_selection(cx);
+        self.tree_state.update(cx, |state, cx| {
+            state.set_items(vec![], cx);
+        });
         self.load_root(path, cx);
         cx.notify();
     }
@@ -648,6 +731,22 @@ impl FileTreePanel {
         self.load_children(&action.path, false, cx);
     }
 
+    fn select_visible_id(&mut self, visible_ids: &[SharedString], next_index: usize, strategy: ScrollStrategy, cx: &mut Context<Self>) {
+        let Some(target_id) = visible_ids.get(next_index) else {
+            return;
+        };
+        let Some(item) = find_item_by_id(&self.items, target_id.as_ref()) else {
+            return;
+        };
+        self.selected_item = Some(item.clone());
+        self.selected_items = vec![item];
+        self.tree_state.update(cx, |state, _| {
+            state.scroll_to_item(next_index, strategy);
+        });
+        self.clear_tree_selection(cx);
+        cx.notify();
+    }
+
     fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
         self.move_cursor(-1, cx);
     }
@@ -657,122 +756,80 @@ impl FileTreePanel {
     }
 
     fn move_top(&mut self, _: &MoveTop, _: &mut Window, cx: &mut Context<Self>) {
-        let visible_items = self.visible_items();
-        if visible_items.is_empty() {
+        let visible_ids = self.visible_item_ids();
+        if visible_ids.is_empty() {
             return;
         }
-        let item = visible_items[0].clone();
-        self.selected_item = Some(item.clone());
-        self.selected_items = vec![item];
-        self.tree_state.update(cx, |state, _| {
-            state.scroll_to_item(0, ScrollStrategy::Top);
-        });
-        self.clear_tree_selection(cx);
-        cx.notify();
+        self.select_visible_id(&visible_ids, 0, ScrollStrategy::Top, cx);
     }
 
     fn move_bottom(&mut self, _: &MoveBottom, _: &mut Window, cx: &mut Context<Self>) {
-        let visible_items = self.visible_items();
-        if visible_items.is_empty() {
+        let visible_ids = self.visible_item_ids();
+        if visible_ids.is_empty() {
             return;
         }
-        let last_index = visible_items.len() - 1;
-        let item = visible_items[last_index].clone();
-        self.selected_item = Some(item.clone());
-        self.selected_items = vec![item];
-        self.tree_state.update(cx, |state, _| {
-            state.scroll_to_item(last_index, ScrollStrategy::Bottom);
-        });
-        self.clear_tree_selection(cx);
-        cx.notify();
+        self.select_visible_id(&visible_ids, visible_ids.len() - 1, ScrollStrategy::Bottom, cx);
     }
 
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
-        let visible_items = self.visible_items();
-        if visible_items.is_empty() {
+        let visible_ids = self.visible_item_ids();
+        if visible_ids.is_empty() {
             return;
         }
         let current_index = self
             .selected_item
             .as_ref()
-            .and_then(|selected| visible_items.iter().position(|item| item.id == selected.id))
+            .and_then(|selected| visible_ids.iter().position(|id| id == &selected.id))
             .unwrap_or(0);
         let next_index = current_index.saturating_sub(10);
-        let item = visible_items[next_index].clone();
-        self.selected_item = Some(item.clone());
-        self.selected_items = vec![item];
-        self.tree_state.update(cx, |state, _| {
-            state.scroll_to_item(next_index, ScrollStrategy::Top);
-        });
-        self.clear_tree_selection(cx);
-        cx.notify();
+        self.select_visible_id(&visible_ids, next_index, ScrollStrategy::Top, cx);
     }
 
     fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
-        let visible_items = self.visible_items();
-        if visible_items.is_empty() {
+        let visible_ids = self.visible_item_ids();
+        if visible_ids.is_empty() {
             return;
         }
         let current_index = self
             .selected_item
             .as_ref()
-            .and_then(|selected| visible_items.iter().position(|item| item.id == selected.id))
+            .and_then(|selected| visible_ids.iter().position(|id| id == &selected.id))
             .unwrap_or(0);
-        let last_index = visible_items.len() - 1;
-        let next_index = (current_index + 10).min(last_index);
-        let item = visible_items[next_index].clone();
-        self.selected_item = Some(item.clone());
-        self.selected_items = vec![item];
-        self.tree_state.update(cx, |state, _| {
-            state.scroll_to_item(next_index, ScrollStrategy::Bottom);
-        });
-        self.clear_tree_selection(cx);
-        cx.notify();
+        let next_index = (current_index + 10).min(visible_ids.len() - 1);
+        self.select_visible_id(&visible_ids, next_index, ScrollStrategy::Bottom, cx);
     }
 
     fn move_cursor(&mut self, direction: i8, cx: &mut Context<Self>) {
-        let visible_items = self.visible_items();
-        if visible_items.is_empty() {
+        let visible_ids = self.visible_item_ids();
+        if visible_ids.is_empty() {
             return;
         }
 
         let current_index = self
             .selected_item
             .as_ref()
-            .and_then(|selected| visible_items.iter().position(|item| item.id == selected.id));
-        let last_index = visible_items.len() - 1;
+            .and_then(|selected| visible_ids.iter().position(|id| id == &selected.id));
+        let last_index = visible_ids.len() - 1;
         let next_index = match (current_index, direction) {
             (Some(index), -1) => index.saturating_sub(1),
             (Some(index), 1) => (index + 1).min(last_index),
             (Some(index), _) => index,
             (None, _) => 0,
         };
-        let item = visible_items[next_index].clone();
-
-        self.selected_item = Some(item.clone());
-        self.selected_items = vec![item];
-        self.tree_state.update(cx, |state, _| {
-            let strategy = if direction < 0 { ScrollStrategy::Top } else { ScrollStrategy::Bottom };
-            state.scroll_to_item(next_index, strategy);
-        });
-        self.clear_tree_selection(cx);
-        cx.notify();
+        let strategy = if direction < 0 { ScrollStrategy::Top } else { ScrollStrategy::Bottom };
+        self.select_visible_id(&visible_ids, next_index, strategy, cx);
     }
 
-    fn visible_items(&self) -> Vec<TreeItem> {
-        let mut visible_items = Vec::new();
-        Self::collect_visible_items(&self.items, &mut visible_items);
-        visible_items
-    }
-
-    fn collect_visible_items(items: &[TreeItem], visible_items: &mut Vec<TreeItem>) {
-        let mut pending: Vec<&TreeItem> = items.iter().rev().collect();
+    fn visible_item_ids(&self) -> Vec<SharedString> {
+        let mut ids = Vec::new();
+        let mut pending: Vec<&TreeItem> = self.items.iter().rev().collect();
         while let Some(item) = pending.pop() {
-            visible_items.push(item.clone());
+            ids.push(item.id.clone());
             if item.is_expanded() {
                 pending.extend(item.children.iter().rev());
             }
         }
+        ids
     }
 
     fn clear_tree_selection(&mut self, cx: &mut Context<Self>) {
@@ -784,6 +841,9 @@ impl FileTreePanel {
     }
 
     fn toggle_selection(&mut self, item: TreeItem, cx: &mut Context<Self>) {
+        if is_loading_placeholder_id(item.id.as_ref()) {
+            return;
+        }
         if let Some(pos) = self.selected_items.iter().position(|i| i.id == item.id) {
             self.selected_items.remove(pos);
         } else {
@@ -798,7 +858,7 @@ impl Render for FileTreePanel {
         let is_empty = self.root_path.is_none();
         let is_focused = self.focus_handle.is_focused(window);
         let theme = cx.theme().clone();
-        let pending_compare = crate::app_state::PendingCompareState::path(cx).or_else(|| self.pending_compare_path.clone());
+        let pending_compare = effective_pending_compare_path(crate::app_state::PendingCompareState::path(cx), self.pending_compare_path.clone());
 
         let is_horizontal = self.orientation == crate::core::panel_layout::PanelOrientation::Horizontal;
         let header_action_elements: Vec<AnyElement> = if !is_empty {
@@ -1024,9 +1084,12 @@ impl Render for FileTreePanel {
                     .min_h_0()
                     .child(
                         v_flex()
+                            .id("file-tree-empty-left")
                             .w(px(250.0))
                             .flex_shrink_0()
                             .h_full()
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .items_center()
                             .justify_center()
                             .px_3()
@@ -1125,9 +1188,13 @@ impl Render for FileTreePanel {
                 let selected_ids: HashSet<_> = self.selected_items.iter().map(|i| i.id.clone()).collect();
                 let focus_handle = self.focus_handle.clone();
                 let loaded_paths = self.loaded_paths.clone();
+                let items_snapshot = self.items.clone();
                 move |ix, entry, _selected, window, cx| {
                     let item = entry.item();
-                    let icon = if !entry.is_folder() {
+                    let is_placeholder = is_loading_placeholder_id(item.id.as_ref());
+                    let icon = if is_placeholder {
+                        IconName::LoaderCircle
+                    } else if !entry.is_folder() {
                         IconName::File
                     } else if entry.is_expanded() {
                         IconName::FolderOpen
@@ -1135,12 +1202,27 @@ impl Render for FileTreePanel {
                         IconName::Folder
                     };
 
-                    let is_multi_selected = selected_ids.contains(&item.id);
+                    let is_multi_selected = !is_placeholder && selected_ids.contains(&item.id);
                     let is_focused = focus_handle.is_focused(window);
 
-                    if entry.is_expanded() && entry.is_folder() && !loaded_paths.contains(&item.id.to_string()) {
+                    if !is_placeholder && entry.is_folder() {
                         let item_id = item.id.to_string();
-                        window.dispatch_action(Box::new(crate::actions::LoadChildren { path: item_id }), cx);
+                        let expanded_now = entry.is_expanded();
+                        let expanded_synced = is_item_expanded_in_tree(&items_snapshot, &item_id) == Some(expanded_now);
+                        let needs_load = expanded_now && !loaded_paths.contains(&item_id);
+                        if !expanded_synced || needs_load {
+                            let view_for_sync = view.clone();
+                            cx.defer(move |cx| {
+                                view_for_sync.update(cx, |this, cx| {
+                                    if !expanded_synced {
+                                        set_item_expanded(&mut this.items, &item_id, expanded_now);
+                                    }
+                                    if needs_load {
+                                        this.load_children(&item_id, false, cx);
+                                    }
+                                });
+                            });
+                        }
                     }
 
                     let selection_bg = crate::theme::selection_background(cx.theme().selection, is_focused);
@@ -1167,6 +1249,9 @@ impl Render for FileTreePanel {
                                     let is_folder = item.is_folder();
                                     let context_focus = focus_handle.clone();
                                     move |menu, window, cx| {
+                                        if is_loading_placeholder_id(item_id.as_ref()) {
+                                            return menu;
+                                        }
                                         let (can_compare, left_path, right_path, pending_compare) = view.update(cx, |this, cx| {
                                             let can_compare = this.selected_items.len() == 2 && this.selected_items.iter().all(|item| !item.is_folder());
                                             let (lp, rp) = if can_compare {
@@ -1174,7 +1259,10 @@ impl Render for FileTreePanel {
                                             } else {
                                                 (None, None)
                                             };
-                                            let pending = crate::app_state::PendingCompareState::path(cx).or_else(|| this.pending_compare_path.clone());
+                                            let pending = effective_pending_compare_path(
+                                                crate::app_state::PendingCompareState::path(cx),
+                                                this.pending_compare_path.clone(),
+                                            );
                                             (can_compare, lp, rp, pending)
                                         });
 
@@ -1279,14 +1367,19 @@ impl Render for FileTreePanel {
                             let focus_handle = focus_handle.clone();
                             move |this, event: &ClickEvent, window, cx| {
                                 focus_handle.focus(window, cx);
-                                if event.modifiers().control || event.modifiers().platform {
+                                if is_placeholder {
+                                    this.clear_tree_selection(cx);
+                                    return;
+                                }
+                                let is_multi = event.modifiers().control || event.modifiers().platform || event.modifiers().shift;
+                                if is_multi {
                                     this.toggle_selection(item.clone(), cx);
                                 } else {
                                     this.selected_items = vec![item.clone()];
                                     this.selected_item = Some(item.clone());
                                 }
 
-                                if !item.is_folder() && this.selected_items.len() == 1 {
+                                if !item.is_folder() && should_open_file_on_click(is_placeholder, is_multi, this.selected_items.len()) {
                                     cx.emit(FileTreePanelEvent::OpenFile {
                                         path: PathBuf::from(item.id.to_string()),
                                         format: None,
@@ -1580,5 +1673,76 @@ mod tests {
         match tree_event {
             FileTreePanelEvent::OpenFile { record_recent, .. } => assert!(record_recent),
         }
+    }
+
+    #[test]
+    fn test_prune_loaded_paths_removes_descendants_not_siblings() {
+        use super::prune_loaded_paths_for_refresh;
+        use std::collections::HashSet;
+        use std::path::Path;
+
+        let mut loaded: HashSet<String> = [
+            "/root".to_string(),
+            "/root/dir".to_string(),
+            "/root/dir/sub".to_string(),
+            "/root/dir2".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        prune_loaded_paths_for_refresh(&mut loaded, Path::new("/root/dir"));
+        assert!(loaded.contains("/root"));
+        assert!(loaded.contains("/root/dir2"));
+        assert!(!loaded.contains("/root/dir"));
+        assert!(!loaded.contains("/root/dir/sub"));
+    }
+
+    #[test]
+    fn test_should_open_file_on_click_rejects_placeholders_and_multi_select() {
+        use super::should_open_file_on_click;
+
+        assert!(should_open_file_on_click(false, false, 1));
+        assert!(!should_open_file_on_click(true, false, 1));
+        assert!(!should_open_file_on_click(false, true, 1));
+        assert!(!should_open_file_on_click(false, true, 2));
+        assert!(!should_open_file_on_click(false, false, 0));
+    }
+
+    #[test]
+    fn test_loading_placeholder_id_is_unique_per_folder() {
+        use super::{is_loading_placeholder_id, loading_placeholder_id};
+
+        let a = loading_placeholder_id("/root/a");
+        let b = loading_placeholder_id("/root/b");
+        assert_ne!(a, b);
+        assert!(is_loading_placeholder_id(&a));
+        assert!(is_loading_placeholder_id(&b));
+        assert!(!is_loading_placeholder_id("/root/a/file.bin"));
+    }
+
+    #[test]
+    fn test_effective_pending_compare_path_does_not_resurrect_cleared_global() {
+        use super::effective_pending_compare_path;
+
+        assert_eq!(effective_pending_compare_path(None, Some("/stale.bin".to_string())), None);
+        assert_eq!(
+            effective_pending_compare_path(Some("/live.bin".to_string()), Some("/stale.bin".to_string())),
+            Some("/live.bin".to_string())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_entry_display_label_handles_non_utf8_filename_lossily() {
+        use super::entry_display_label;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        let path = Path::new("/root").join(OsStr::from_bytes(b"bad_\xff.bin"));
+        let label = entry_display_label(&path);
+        assert_ne!(label, "Unknown");
+        assert!(label.starts_with("bad_"));
+        assert!(label.ends_with(".bin"));
     }
 }
