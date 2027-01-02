@@ -77,7 +77,7 @@ pub enum SearchPanelEvent {
 }
 
 pub struct SearchTableDelegate {
-    results: Vec<SearchResultItem>,
+    results: Arc<[SearchResultItem]>,
     editor: Option<Entity<Editor>>,
     selected_index: Option<usize>,
     focus_handle: FocusHandle,
@@ -112,35 +112,45 @@ impl TableDelegate for SearchTableDelegate {
 
     fn fit_column(&mut self, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<Pixels> {
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
-        let (encoding, buffer, address_map) = if let Some(ed) = &self.editor {
+        let max_len = if let Some(ed) = &self.editor {
             let ed_ref = ed.read(cx);
+            let encoding = ed_ref.options.encoding;
             let doc = ed_ref.document.read().ok();
-            let buf = doc.as_ref().map(|d| d.buffer().clone());
-            let map = doc.as_ref().map(|d| d.address_map.clone()).unwrap_or_default();
-            (ed_ref.options.encoding, buf, map)
+            self.results
+                .iter()
+                .take(128)
+                .map(|item| match col_ix {
+                    0 => {
+                        let addr = doc.as_ref().map(|d| d.address_map.offset_to_address(item.offset)).unwrap_or(item.offset);
+                        hex_case.format_prefixed_pad(addr, 8).chars().count()
+                    }
+                    1 => {
+                        if let Some(d) = doc.as_ref() {
+                            let seg_end = d.address_map.segment_at_offset(item.offset).map(|s| s.end_buffer_offset());
+                            format_row_hex_preview(Some(d.buffer().data()), seg_end, item.offset, item.len, hex_case)
+                                .chars()
+                                .count()
+                        } else {
+                            0
+                        }
+                    }
+                    2 => {
+                        if let Some(d) = doc.as_ref() {
+                            let seg_end = d.address_map.segment_at_offset(item.offset).map(|s| s.end_buffer_offset());
+                            format_row_text_preview(Some(d.buffer().data()), seg_end, item.offset, item.len, encoding)
+                                .chars()
+                                .count()
+                        } else {
+                            0
+                        }
+                    }
+                    _ => 0,
+                })
+                .max()
+                .unwrap_or(0)
         } else {
-            (Encoding::Ascii, None, crate::core::address_map::AddressMap::default())
+            0
         };
-        let buffer_slice = buffer.as_ref().map(|b| b.data());
-
-        let max_len = self
-            .results
-            .iter()
-            .take(128)
-            .map(|item| match col_ix {
-                0 => hex_case.format_prefixed_pad(address_map.offset_to_address(item.offset), 8).chars().count(),
-                1 => {
-                    let (hex, _) = format_row_previews(buffer_slice, item.offset, item.len, encoding, hex_case);
-                    hex.chars().count()
-                }
-                2 => {
-                    let (_, text) = format_row_previews(buffer_slice, item.offset, item.len, encoding, hex_case);
-                    text.chars().count()
-                }
-                _ => 0,
-            })
-            .max()
-            .unwrap_or(0);
 
         Some(px(max_len as f32 * 7.5 + 24.0))
     }
@@ -152,18 +162,20 @@ impl TableDelegate for SearchTableDelegate {
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let offset = item.offset;
         let match_len = item.len;
-        let (encoding, buffer, address_map) = if let Some(ed) = &self.editor {
+        let (offset_value, preview_hex, preview_text) = if let Some(ed) = &self.editor {
             let ed_ref = ed.read(cx);
-            let doc = ed_ref.document.read().ok();
-            let buf = doc.as_ref().map(|d| d.buffer().clone());
-            let map = doc.as_ref().map(|d| d.address_map.clone()).unwrap_or_default();
-            (ed_ref.options.encoding, buf, map)
+            let encoding = ed_ref.options.encoding;
+            if let Ok(doc) = ed_ref.document.read() {
+                let addr = doc.address_map.offset_to_address(offset);
+                let seg_end = doc.address_map.segment_at_offset(offset).map(|s| s.end_buffer_offset());
+                let (hex, text) = format_row_previews_in_segment(Some(doc.buffer().data()), seg_end, offset, match_len, encoding, hex_case);
+                (hex_case.format_prefixed_pad(addr, 8), hex, text)
+            } else {
+                (hex_case.format_prefixed_pad(offset, 8), String::new(), String::new())
+            }
         } else {
-            (Encoding::Ascii, None, crate::core::address_map::AddressMap::default())
+            (hex_case.format_prefixed_pad(offset, 8), String::new(), String::new())
         };
-        let offset_value = hex_case.format_prefixed_pad(address_map.offset_to_address(offset), 8);
-        let buffer_data = buffer.as_ref().map(|b| b.data());
-        let (preview_hex, preview_text) = format_row_previews(buffer_data, offset, match_len, encoding, hex_case);
 
         let hex_empty = preview_hex.is_empty();
         let text_empty = preview_text.is_empty();
@@ -188,49 +200,75 @@ impl TableDelegate for SearchTableDelegate {
             )
     }
 
-    fn render_td(&mut self, row_ix: usize, col_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_td(&mut self, row_ix: usize, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let Some(item) = self.results.get(row_ix) else {
             return div().into_any_element();
         };
         let theme = cx.theme();
         let hex_case = cx.try_global::<HexCase>().copied().unwrap_or_default();
         let font_family = cx.global::<Appearance>().font_family.clone();
-        let (encoding, buffer, address_map) = if let Some(ed) = &self.editor {
-            let ed_ref = ed.read(cx);
-            let doc = ed_ref.document.read().ok();
-            let buf = doc.as_ref().map(|d| d.buffer().clone());
-            let map = doc.as_ref().map(|d| d.address_map.clone()).unwrap_or_default();
-            (ed_ref.options.encoding, buf, map)
-        } else {
-            (Encoding::Ascii, None, crate::core::address_map::AddressMap::default())
-        };
-        let buffer_data = buffer.as_ref().map(|b| b.data());
         let offset = item.offset;
-        let offset_value = hex_case.format_prefixed_pad(address_map.offset_to_address(offset), 8);
-        let (preview_hex, preview_text) = format_row_previews(buffer_data, offset, item.len, encoding, hex_case);
-
+        let match_len = item.len;
         let is_selected = self.selected_index == Some(row_ix);
+        let is_focused = self.focus_handle.contains_focused(window, cx);
 
         match col_ix {
-            0 => div()
-                .text_xs()
-                .font_family(font_family)
-                .font_semibold()
-                .text_color(if is_selected { theme.accent_foreground } else { theme.muted_foreground })
-                .child(offset_value)
-                .into_any_element(),
-            1 => div()
-                .text_xs()
-                .font_family(font_family)
-                .text_color(theme.muted_foreground)
-                .child(preview_hex)
-                .into_any_element(),
-            2 => div()
-                .text_xs()
-                .font_family(font_family)
-                .text_color(theme.foreground)
-                .child(preview_text)
-                .into_any_element(),
+            0 => {
+                let addr = self
+                    .editor
+                    .as_ref()
+                    .and_then(|ed| ed.read(cx).document.read().ok().map(|d| d.address_map.offset_to_address(offset)))
+                    .unwrap_or(offset);
+                let offset_value = hex_case.format_prefixed_pad(addr, 8);
+                div()
+                    .text_xs()
+                    .font_family(font_family)
+                    .font_semibold()
+                    .text_color(if is_selected && is_focused {
+                        theme.accent_foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(offset_value)
+                    .into_any_element()
+            }
+            1 => {
+                let preview_hex = self
+                    .editor
+                    .as_ref()
+                    .and_then(|ed| {
+                        let ed_ref = ed.read(cx);
+                        let doc = ed_ref.document.read().ok()?;
+                        let seg_end = doc.address_map.segment_at_offset(offset).map(|s| s.end_buffer_offset());
+                        Some(format_row_hex_preview(Some(doc.buffer().data()), seg_end, offset, match_len, hex_case))
+                    })
+                    .unwrap_or_default();
+                div()
+                    .text_xs()
+                    .font_family(font_family)
+                    .text_color(theme.muted_foreground)
+                    .child(preview_hex)
+                    .into_any_element()
+            }
+            2 => {
+                let preview_text = self
+                    .editor
+                    .as_ref()
+                    .and_then(|ed| {
+                        let ed_ref = ed.read(cx);
+                        let encoding = ed_ref.options.encoding;
+                        let doc = ed_ref.document.read().ok()?;
+                        let seg_end = doc.address_map.segment_at_offset(offset).map(|s| s.end_buffer_offset());
+                        Some(format_row_text_preview(Some(doc.buffer().data()), seg_end, offset, match_len, encoding))
+                    })
+                    .unwrap_or_default();
+                div()
+                    .text_xs()
+                    .font_family(font_family)
+                    .text_color(theme.foreground)
+                    .child(preview_text)
+                    .into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }
@@ -244,9 +282,9 @@ pub struct SearchPanel {
     pub mode: SearchMode,
     pub flags: TextSearchFlags,
     pub is_searching: bool,
-    pub results: Vec<SearchResultItem>,
+    pub results: Arc<[SearchResultItem]>,
     pub is_truncated: bool,
-    dismissed_stale_content_state: Option<(usize, usize)>,
+    dismissed_stale_content_state: Option<ContentStateKey>,
     truncation_notice_dismissed: bool,
     scan_max_results: usize,
     pub selected_index: Option<usize>,
@@ -254,7 +292,7 @@ pub struct SearchPanel {
     pub error_message: Option<SearchParseError>,
     pub search_task: Option<Task<()>>,
     cancel_flag: Option<Arc<AtomicBool>>,
-    search_content_state: Option<(usize, usize)>,
+    search_content_state: Option<ContentStateKey>,
     is_panel_active: bool,
     needs_editor_sync: bool,
     orientation: crate::core::panel_layout::PanelOrientation,
@@ -266,13 +304,19 @@ pub struct SearchPanel {
     _search_settings_subscription: Subscription,
 }
 
+impl Drop for SearchPanel {
+    fn drop(&mut self) {
+        self.cancel_active_task();
+    }
+}
+
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
 
 impl SearchPanel {
     pub fn new(editor: Option<Entity<Editor>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let delegate = SearchTableDelegate {
-            results: Vec::new(),
+            results: Arc::from([]),
             editor: None,
             selected_index: None,
             focus_handle: focus_handle.clone(),
@@ -351,7 +395,7 @@ impl SearchPanel {
                 ..TextSearchFlags::default()
             },
             is_searching: false,
-            results: Vec::new(),
+            results: Arc::from([]),
             is_truncated: false,
             dismissed_stale_content_state: None,
             truncation_notice_dismissed: false,
@@ -384,10 +428,11 @@ impl SearchPanel {
         }
     }
 
-    fn current_content_state(&self, cx: &App) -> Option<(usize, usize)> {
-        let editor = self.editor.as_ref()?.read(cx);
-        let doc = editor.document.read().ok()?;
-        Some((doc.history().state_id(), doc.buffer().len()))
+    fn current_content_state(&self, cx: &App) -> Option<ContentStateKey> {
+        let ed_ref = self.editor.as_ref()?.read(cx);
+        let encoding = ed_ref.options.encoding;
+        let doc = ed_ref.document.read().ok()?;
+        Some(content_state_key(doc.history().state_id(), doc.buffer().len(), self.mode, encoding))
     }
 
     fn is_results_stale(&self, cx: &App) -> bool {
@@ -422,6 +467,13 @@ impl SearchPanel {
         self.search_task = None;
     }
 
+    fn replace_results(&mut self, next: Arc<[SearchResultItem]>) {
+        let old = std::mem::replace(&mut self.results, next);
+        if !old.is_empty() {
+            crate::core::dealloc::discard_in_background(old);
+        }
+    }
+
     pub fn cancel_search(&mut self, cx: &mut Context<Self>) {
         if !self.is_searching {
             return;
@@ -430,14 +482,29 @@ impl SearchPanel {
         self.is_searching = false;
         self.last_query.clear();
         self.search_content_state = None;
+        if let Some(ed) = &self.editor {
+            ed.update(cx, |editor, cx| {
+                editor.search_state_mut().clear();
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
     pub fn set_editor(&mut self, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) {
+        let same_editor = match (&self.editor, &editor) {
+            (Some(current), Some(next)) => current.entity_id() == next.entity_id(),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_editor && self._editor_subscription.is_some() == editor.is_some() {
+            return;
+        }
+
         self._editor_subscription = None;
         self.cancel_active_task();
         self.editor = editor.clone();
-        self.results.clear();
+        self.replace_results(Arc::from([]));
         self.is_truncated = false;
         self.dismissed_stale_content_state = None;
         self.truncation_notice_dismissed = false;
@@ -452,13 +519,13 @@ impl SearchPanel {
 
         if let Some(ed) = &editor {
             self._editor_subscription = Some(cx.observe(ed, |this, ed, cx| {
+                let is_stale = this.is_results_stale(cx);
+                let cleared_stale_dismissal = update_dismissed_stale_state(is_stale, &mut this.dismissed_stale_content_state, this.is_panel_active);
                 if !this.is_panel_active {
                     this.needs_editor_sync = true;
                     return;
                 }
                 let selection_changed = this.sync_selected_index_from_editor(&ed, cx);
-                let is_stale = this.is_results_stale(cx);
-                let cleared_stale_dismissal = !is_stale && this.dismissed_stale_content_state.take().is_some();
                 if selection_changed || is_stale || cleared_stale_dismissal {
                     cx.notify();
                 }
@@ -529,7 +596,7 @@ impl SearchPanel {
         self.last_query = query.clone();
         self.error_message = None;
         self.is_searching = true;
-        self.results.clear();
+        self.results = Arc::from([]);
         self.is_truncated = false;
         self.dismissed_stale_content_state = None;
         self.truncation_notice_dismissed = false;
@@ -538,9 +605,11 @@ impl SearchPanel {
         self.sync_table_state(cx);
 
         // Update editor search query so visible ranges in HexView are highlighted
-        editor_entity.update(cx, |editor, cx| {
+        let launch_editor_id = editor_entity.entity_id();
+        let launch_generation = editor_entity.update(cx, |editor, cx| {
             editor.search_state_mut().set_query_mode_and_flags(query.clone(), mode, flags);
             cx.notify();
+            editor.search_state.generation
         });
 
         let (buffer_data, segment_ranges) = {
@@ -580,25 +649,32 @@ impl SearchPanel {
 
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
+                    if this.editor.as_ref().map(Entity::entity_id) != Some(launch_editor_id) {
+                        return;
+                    }
                     this.is_searching = false;
                     this.cancel_flag = None;
                     match result {
                         Ok(output) => {
-                            let items: Vec<SearchResultItem> = output.ranges.iter().map(|r| SearchResultItem { offset: r.start, len: r.len() }).collect();
+                            let items: Arc<[SearchResultItem]> = output
+                                .ranges
+                                .iter()
+                                .map(|r| SearchResultItem { offset: r.start, len: r.len() })
+                                .collect::<Vec<_>>()
+                                .into();
                             this.error_message = None;
                             this.is_truncated = output.truncated;
-                            this.results = items;
+                            this.replace_results(items);
                             if !this.results.is_empty() {
                                 this.selected_index = Some(0);
                             }
                             this.sync_table_state(cx);
                             if let Some(ed) = &this.editor {
-                                let generation = ed.read(cx).search_state.generation;
                                 ed.update(cx, |editor, cx| {
                                     editor.search_state_mut().set_result_ranges_with_overview(
                                         output.ranges,
                                         output.overview_tail_ranges,
-                                        generation,
+                                        launch_generation,
                                         !output.truncated,
                                     );
                                     cx.notify();
@@ -607,7 +683,7 @@ impl SearchPanel {
                         }
                         Err(err) => {
                             this.error_message = Some(err);
-                            this.results.clear();
+                            this.replace_results(Arc::from([]));
                             this.is_truncated = false;
                             this.selected_index = None;
                             this.sync_table_state(cx);
@@ -632,6 +708,9 @@ impl SearchPanel {
             let table_state = self.table_state.clone();
             cx.defer(move |cx| {
                 table_state.update(cx, |table, cx| {
+                    if index >= table.delegate().results.len() {
+                        return;
+                    }
                     table.delegate_mut().selected_index = Some(index);
                     if table.selected_row() != Some(index) {
                         table.set_selected_row(index, cx);
@@ -682,7 +761,7 @@ impl SearchPanel {
     fn clear_results(&mut self, cx: &mut Context<Self>) {
         self.cancel_active_task();
         self.is_searching = false;
-        self.results.clear();
+        self.replace_results(Arc::from([]));
         self.is_truncated = false;
         self.dismissed_stale_content_state = None;
         self.truncation_notice_dismissed = false;
@@ -701,13 +780,16 @@ impl SearchPanel {
     }
 
     fn sync_table_state(&mut self, cx: &mut Context<Self>) {
-        let results = self.results.clone();
+        let results = Arc::clone(&self.results);
         let editor = self.editor.clone();
         let selected_index = self.selected_index;
 
         self.table_state.update(cx, |table, cx| {
             let delegate = table.delegate_mut();
-            delegate.results = results;
+            let old = std::mem::replace(&mut delegate.results, results);
+            if !old.is_empty() {
+                crate::core::dealloc::discard_in_background(old);
+            }
             delegate.editor = editor;
             delegate.selected_index = selected_index;
             table.refresh(cx);
@@ -789,25 +871,74 @@ fn find_matching_result_index(results: &[SearchResultItem], selection_start: Opt
     selection_start.and_then(lookup).or_else(|| lookup(cursor_offset))
 }
 
-fn format_row_previews(buffer_data: Option<&[u8]>, offset: usize, match_len: usize, encoding: Encoding, hex_case: HexCase) -> (String, String) {
-    let snippet_len = match_len.clamp(4, 16);
-    if let Some(data) = buffer_data {
-        let end = (offset + snippet_len).min(data.len());
-        let slice = if offset < data.len() { &data[offset..end] } else { &[] };
-        let digits = hex_case.digits();
-        let mut hex = String::with_capacity(slice.len() * 3);
-        for (i, &b) in slice.iter().enumerate() {
-            if i > 0 {
-                hex.push(' ');
-            }
-            hex.push(digits[(b >> 4) as usize] as char);
-            hex.push(digits[(b & 0x0F) as usize] as char);
-        }
-        let text = encoding.format_preview(data, offset, snippet_len);
-        (hex, text)
-    } else {
-        (String::new(), String::new())
+type ContentStateKey = (usize, usize, Option<Encoding>);
+
+fn content_state_key(state_id: usize, byte_len: usize, mode: SearchMode, encoding: Encoding) -> ContentStateKey {
+    let text_encoding = (mode == SearchMode::Text).then_some(encoding);
+    (state_id, byte_len, text_encoding)
+}
+
+fn update_dismissed_stale_state(is_stale: bool, dismissed: &mut Option<ContentStateKey>, _is_panel_active: bool) -> bool {
+    if !is_stale {
+        return dismissed.take().is_some();
     }
+    false
+}
+
+fn preview_slice_bounds(data_len: usize, segment_end: Option<usize>, offset: usize, match_len: usize) -> (usize, usize) {
+    let snippet_len = match_len.clamp(4, 16);
+    let max_end = segment_end.map_or(data_len, |seg| seg.min(data_len));
+    let end = offset.saturating_add(snippet_len).min(max_end);
+    (offset, end)
+}
+
+fn format_row_hex_preview(buffer_data: Option<&[u8]>, segment_end: Option<usize>, offset: usize, match_len: usize, hex_case: HexCase) -> String {
+    let Some(data) = buffer_data else {
+        return String::new();
+    };
+    let (start, end) = preview_slice_bounds(data.len(), segment_end, offset, match_len);
+    let slice = if start < end { &data[start..end] } else { &[] };
+    let digits = hex_case.digits();
+    let mut hex = String::with_capacity(slice.len() * 3);
+    for (i, &b) in slice.iter().enumerate() {
+        if i > 0 {
+            hex.push(' ');
+        }
+        hex.push(digits[(b >> 4) as usize] as char);
+        hex.push(digits[(b & 0x0F) as usize] as char);
+    }
+    hex
+}
+
+fn format_row_text_preview(buffer_data: Option<&[u8]>, segment_end: Option<usize>, offset: usize, match_len: usize, encoding: Encoding) -> String {
+    let Some(data) = buffer_data else {
+        return String::new();
+    };
+    let (start, end) = preview_slice_bounds(data.len(), segment_end, offset, match_len);
+    if start < end {
+        encoding.format_preview(&data[..end], start, end - start)
+    } else {
+        String::new()
+    }
+}
+
+fn format_row_previews_in_segment(
+    buffer_data: Option<&[u8]>,
+    segment_end: Option<usize>,
+    offset: usize,
+    match_len: usize,
+    encoding: Encoding,
+    hex_case: HexCase,
+) -> (String, String) {
+    (
+        format_row_hex_preview(buffer_data, segment_end, offset, match_len, hex_case),
+        format_row_text_preview(buffer_data, segment_end, offset, match_len, encoding),
+    )
+}
+
+#[cfg(test)]
+fn format_row_previews(buffer_data: Option<&[u8]>, offset: usize, match_len: usize, encoding: Encoding, hex_case: HexCase) -> (String, String) {
+    format_row_previews_in_segment(buffer_data, None, offset, match_len, encoding, hex_case)
 }
 
 impl Render for SearchPanel {
@@ -968,6 +1099,8 @@ impl Render for SearchPanel {
             let bar = h_flex()
                 .id("search-horizontal-toolbar")
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .px_2()
                 .py_1()
                 .gap_1p5()
@@ -1185,8 +1318,8 @@ impl Render for SearchPanel {
 }
 
 impl Focusable for SearchPanel {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.read(cx).focus_handle(cx)
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
 }
 
@@ -1287,5 +1420,61 @@ mod tests {
         assert_eq!(find_matching_result_index(&results, Some(0x41), 0x80), Some(1));
         assert_eq!(find_matching_result_index(&results, None, 0x42), None);
         assert_eq!(find_matching_result_index(&results, Some(0x20), 0x85), Some(2));
+    }
+
+    #[test]
+    fn test_text_search_content_state_includes_encoding() {
+        use super::content_state_key;
+        use crate::core::search::SearchMode;
+
+        let utf8 = content_state_key(1, 100, SearchMode::Text, Encoding::Utf8);
+        let utf16 = content_state_key(1, 100, SearchMode::Text, Encoding::Utf16Le);
+        assert_ne!(utf8, utf16);
+
+        let hex_utf8 = content_state_key(1, 100, SearchMode::Hex, Encoding::Utf8);
+        let hex_utf16 = content_state_key(1, 100, SearchMode::Hex, Encoding::Utf16Le);
+        assert_eq!(hex_utf8, hex_utf16);
+    }
+
+    #[test]
+    fn test_hidden_non_stale_transition_clears_dismissed_stale_state() {
+        use super::update_dismissed_stale_state;
+
+        let mut dismissed = Some((2, 100, None));
+        let cleared = update_dismissed_stale_state(false, &mut dismissed, false);
+        assert!(cleared);
+        assert_eq!(dismissed, None);
+    }
+
+    #[test]
+    fn test_format_row_previews_does_not_bleed_across_sparse_segment_gap() {
+        use super::format_row_previews_in_segment;
+
+        let data = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let (hex, _text) = format_row_previews_in_segment(Some(&data), Some(2), 0, 2, Encoding::Ascii, HexCase::Upper);
+        assert_eq!(hex, "AA BB");
+    }
+
+    #[test]
+    fn test_search_state_rejects_stale_launch_generation_after_encoding_change() {
+        use crate::core::buffer::Buffer;
+        use crate::core::document::Document;
+        use crate::core::editor::Editor;
+        use crate::core::search::{SearchMode, TextSearchFlags};
+        use std::path::PathBuf;
+        use std::sync::{Arc, RwLock};
+
+        let doc = Arc::new(RwLock::new(Document::new(PathBuf::from("test.bin"), Buffer::new(b"hello world".to_vec()))));
+        let mut editor = Editor::new(doc);
+        editor
+            .search_state_mut()
+            .set_query_mode_and_flags("hello".to_string(), SearchMode::Text, TextSearchFlags::default());
+        let launch_gen = editor.search_state.generation;
+        editor.set_encoding(Encoding::Utf16Le);
+        assert_ne!(editor.search_state.generation, launch_gen);
+        editor
+            .search_state_mut()
+            .set_result_ranges_with_overview(vec![0..5, 6..11], vec![], launch_gen, true);
+        assert!(editor.search_state.result_ranges.is_empty());
     }
 }

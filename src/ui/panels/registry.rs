@@ -102,6 +102,9 @@ impl PanelRegistry {
             self.scratchpad_panel.update(cx, |sp, cx| {
                 sp.focus(window, cx);
             });
+        } else if id == PanelId::Search {
+            let input_handle = self.search_panel.read(cx).input.read(cx).focus_handle(cx);
+            input_handle.focus(window, cx);
         } else {
             let handle = self.focus_handle(id, cx);
             handle.focus(window, cx);
@@ -112,7 +115,6 @@ impl PanelRegistry {
         vec![
             self.file_tree.read(cx).focus_handle(cx),
             self.search_panel.read(cx).focus_handle(cx),
-            self.search_panel.read(cx).focus_handle.clone(),
             self.strings_panel.read(cx).focus_handle(cx),
             self.compression_panel.read(cx).focus_handle(cx),
             self.struct_tree.read(cx).focus_handle(cx),
